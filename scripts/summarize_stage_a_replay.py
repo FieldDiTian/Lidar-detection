@@ -29,6 +29,10 @@ import yaml
 DIAGNOSTIC_NAME = "lidar_detection/point_cloud_segmentation"
 DIAGNOSTICS_TOPIC = "/lidar_detection/segmentation_diagnostics"
 LATENCY_TOPIC = "/lidar_detection/segmentation_latency_ms"
+PIXEL_COLLISION_POLICY = "highest_reflectance_unique_return"
+COLUMN_HOLE_FILL_POLICY = (
+    "nearest_same_column_non_empty_arithmetic_mean"
+)
 
 INPUT_TOPICS = {
     "front": "/luminar_front/points",
@@ -348,6 +352,8 @@ def _latest_complete_diagnostic(
     diagnostics: Sequence[DiagnosticObservation],
 ) -> DiagnosticObservation | None:
     required_keys = {
+        "pixel_collision_policy",
+        "column_hole_fill_policy",
         "front.received_messages",
         "left.received_messages",
         "right.received_messages",
@@ -362,6 +368,74 @@ def _latest_complete_diagnostic(
         if required_keys.issubset(diagnostic.values)
     ]
     return max(candidates, key=lambda item: item.timestamp_ns) if candidates else None
+
+
+def _paper_semantics(
+    diagnostics: Sequence[DiagnosticObservation],
+) -> dict[str, Any]:
+    """Verify the strict Section III-A policy and point accounting per frame."""
+
+    accounting_frames = 0
+    policy_frames = 0
+    failures: list[str] = []
+    collision_total = 0
+    discarded_total = 0
+    for frame_index, diagnostic in enumerate(diagnostics):
+        values = diagnostic.values
+        policies_match = (
+            values.get("pixel_collision_policy") == PIXEL_COLLISION_POLICY
+            and values.get("column_hole_fill_policy")
+            == COLUMN_HOLE_FILL_POLICY
+        )
+        if policies_match:
+            policy_frames += 1
+        else:
+            failures.append(f"diagnostic {frame_index} policy mismatch")
+
+        frame_accounting = True
+        for sensor in INPUT_TOPICS:
+            valid = _parse_counter(values, f"{sensor}.valid_points")
+            clustered = _parse_counter(values, f"{sensor}.clustered_points")
+            ground = _parse_counter(values, f"{sensor}.ground_points")
+            collisions = _parse_counter(values, f"{sensor}.pixel_collisions")
+            discarded = _parse_counter(
+                values, f"{sensor}.discarded_collision_points"
+            )
+            if (
+                valid is None
+                or clustered is None
+                or ground is None
+                or collisions is None
+                or discarded is None
+                or valid != clustered + ground + discarded
+                or collisions != discarded
+            ):
+                frame_accounting = False
+                failures.append(
+                    f"diagnostic {frame_index} {sensor} accounting mismatch"
+                )
+                continue
+            collision_total += collisions
+            discarded_total += discarded
+        if frame_accounting:
+            accounting_frames += 1
+
+    return {
+        "pixel_collision_policy": PIXEL_COLLISION_POLICY,
+        "column_hole_fill_policy": COLUMN_HOLE_FILL_POLICY,
+        "diagnostic_frames": len(diagnostics),
+        "policy_verified_frames": policy_frames,
+        "accounting_verified_frames": accounting_frames,
+        "pixel_collisions_total": collision_total,
+        "discarded_collision_points_total": discarded_total,
+        "all_verified": (
+            bool(diagnostics)
+            and policy_frames == len(diagnostics)
+            and accounting_frames == len(diagnostics)
+            and not failures
+        ),
+        "failures": failures,
+    }
 
 
 def _check(
@@ -473,6 +547,7 @@ def build_summary(
 
     checks: dict[str, dict[str, Any]] = {}
     failures: list[str] = []
+    paper_semantics = _paper_semantics(diagnostics)
     for sensor, count in node_input_counts.items():
         _check(
             checks,
@@ -622,9 +697,20 @@ def build_summary(
         error_diagnostic_count == 0,
         f"recording contains {error_diagnostic_count} ERROR diagnostics",
     )
+    _check(
+        checks,
+        failures,
+        "strict_paper_semantics",
+        paper_semantics["all_verified"],
+        "==",
+        True,
+        paper_semantics["all_verified"] is True,
+        "strict Section III-A policy/accounting diagnostics are incomplete "
+        f"or inconsistent: {paper_semantics['failures']}",
+    )
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "acceptance_scope": {
             "performance_and_data_flow": True,
             "perception_quality_ground_truth_evaluated": False,
@@ -660,6 +746,7 @@ def build_summary(
             "error_diagnostic_messages": error_diagnostic_count,
         },
         "algorithm_latency": latency_statistics,
+        "paper_semantics": paper_semantics,
         "thresholds": asdict(thresholds),
         "checks": checks,
         "accepted": not failures,

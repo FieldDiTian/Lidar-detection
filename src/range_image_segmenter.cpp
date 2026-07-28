@@ -437,9 +437,13 @@ SegmentationResult RangeImageSegmenter::segment(
   }
   result.stats.empty_pixels = pixel_count - result.stats.populated_pixels;
 
-  // Fill holes column-wise for slope estimation. Bounded holes are linearly
-  // interpolated between the nearest observed rows; edge holes copy their only
-  // neighbor and consequently do not create a spurious geometric slope.
+  // Fill holes column-wise for slope estimation. The paper specifies a mean
+  // filter over non-empty neighbors in the same column, but does not publish
+  // its kernel size. Use the minimal deterministic interpretation: every
+  // bounded hole takes the arithmetic mean of its nearest observed upper and
+  // lower neighbors, while an edge hole copies its only observed neighbor.
+  // Reconstruct XYZ from the resulting range/elevation at the column-center
+  // azimuth so the synthetic spherical and Cartesian representations agree.
   std::vector<std::size_t> nearest_above(rows, kNoInputOffset);
   std::vector<std::size_t> nearest_below(rows, kNoInputOffset);
   for (std::size_t column = 0U; column < config_.columns; ++column) {
@@ -472,25 +476,20 @@ SegmentationResult RangeImageSegmenter::segment(
       if (upper != kNoInputOffset && lower != kNoInputOffset) {
         const Cell &first = cells[flatIndex(upper, column, config_.columns)];
         const Cell &second = cells[flatIndex(lower, column, config_.columns)];
-        const double fraction = static_cast<double>(row - upper) /
-                                static_cast<double>(lower - upper);
-        cell.x = first.x + fraction * (second.x - first.x);
-        cell.y = first.y + fraction * (second.y - first.y);
-        cell.z = first.z + fraction * (second.z - first.z);
-        cell.range = first.range + fraction * (second.range - first.range);
-        cell.elevation =
-            first.elevation + fraction * (second.elevation - first.elevation);
+        cell.range = 0.5 * (first.range + second.range);
+        cell.elevation = 0.5 * (first.elevation + second.elevation);
       } else {
         const std::size_t source_row = upper != kNoInputOffset ? upper : lower;
         const Cell &source =
             cells[flatIndex(source_row, column, config_.columns)];
-        cell.x = source.x;
-        cell.y = source.y;
-        cell.z = source.z;
         cell.range = source.range;
         cell.elevation = source.elevation;
       }
       cell.azimuth = columnAzimuth(column, config_);
+      const double cos_elevation = std::cos(cell.elevation);
+      cell.x = cell.range * cos_elevation * std::cos(cell.azimuth);
+      cell.y = cell.range * cos_elevation * std::sin(cell.azimuth);
+      cell.z = cell.range * std::sin(cell.elevation);
       cell.column_supported = true;
       ++result.stats.column_hole_fills;
     }
@@ -717,19 +716,20 @@ SegmentationResult RangeImageSegmenter::segment(
       continue;
     }
     const Cell &cell = cells[pixel];
+    if (cell.representative_input_offset != offset) {
+      // The paper requires a unique Range Image value and retains only the
+      // largest-intensity return. Keep every other valid collision explicitly
+      // invalid instead of inheriting the representative pixel's class/label.
+      ++result.stats.discarded_collision_input_points;
+      continue;
+    }
     // NGRIR replaces a ground/empty range-image cell with a synthetic range
     // solely to reconnect nearby non-ground components.  An observed return
     // in that virtual bridge remains ground: mapping a synthetic bridge label
     // back to the original XYZ turns a suspension/wing gap into a car-to-wall
-    // connection.  Only the original non-ground endpoints inherit the unified
-    // BFS label.  The depth check additionally prevents a lower-intensity
-    // collision at a different range from inheriting the representative
-    // pixel's label.
-    const bool label_depth_consistent =
-        cell.label >= 0 && finite(cell.range) &&
-        std::abs(resolved[offset].range - cell.range) <
-            config_.ngrir_max_range_difference_m;
-    if (cell.original_non_ground && label_depth_consistent) {
+    // connection. Only the original non-ground representative endpoints
+    // inherit the unified BFS label.
+    if (cell.original_non_ground && cell.label >= 0) {
       result.labels_by_input[offset] = cell.label;
       result.classes_by_input[offset] = InputPointClass::kNonGround;
       SegmentationCluster &cluster =
@@ -742,6 +742,14 @@ SegmentationResult RangeImageSegmenter::segment(
       result.classes_by_input[offset] = InputPointClass::kGround;
       ++result.stats.ground_input_points;
     }
+  }
+  if (result.stats.valid_points !=
+          result.stats.clustered_input_points +
+              result.stats.ground_input_points +
+              result.stats.discarded_collision_input_points ||
+      result.stats.pixel_collisions !=
+          result.stats.discarded_collision_input_points) {
+    throw std::logic_error("valid point accounting invariant violated");
   }
   result.stats.clusters = result.clusters.size();
 

@@ -84,6 +84,9 @@ def test_laguna_topics_and_output_contract(parameters):
     assert outputs == {
         "segmented_points_topic": "/lidar_detection/segmented_points",
         "non_ground_points_topic": "/lidar_detection/non_ground_points",
+        "clustered_non_ground_points_topic": (
+            "/lidar_detection/clustered_non_ground_points"
+        ),
         "cluster_markers_topic": "/lidar_detection/cluster_markers",
         "diagnostics_topic": "/lidar_detection/segmentation_diagnostics",
         "latency_topic": "/lidar_detection/segmentation_latency_ms",

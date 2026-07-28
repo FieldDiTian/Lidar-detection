@@ -295,6 +295,13 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors) const {
   for (const auto &sensor : sensors) {
     for (std::size_t input_offset = 0U; input_offset < sensor.points.size();
          ++input_offset) {
+      if (sensor.segmentation.classes_by_input[input_offset] ==
+          InputPointClass::kInvalid) {
+        // Section III-A retains only one return per Range Image pixel.
+        // Invalid inputs include the explicitly accounted weaker collision
+        // returns and must not reappear in the merged segmented Point Cloud.
+        continue;
+      }
       const auto &input = sensor.points[input_offset];
       const auto transformed =
           sensor.transform_to_output.apply(input.x, input.y, input.z);

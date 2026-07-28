@@ -1,10 +1,25 @@
 # Stage A acceptance record
 
-Status: **ACCEPTED**
+Status: **ACCEPTED — STRICT-PAPER CORRECTIVE REPLAY**
 
 This is the tracked acceptance record for **A. Point Cloud Segmentation**.
-Stage B is permitted only after committing this exact Stage A source,
-configuration, tests, and evidence record.
+The earlier Laguna engineering run passed its then-declared gates, but a later
+line-by-line comparison with paper Section III-A found two semantic
+differences:
+
+- the paper retains only the highest-intensity return when multiple returns
+  collide in one Range Image pixel, whereas the accepted implementation also
+  mapped weaker colliding returns back into the output;
+- the paper describes a same-column mean filter for empty Range Image pixels,
+  whereas the accepted implementation used arbitrary-gap linear
+  interpolation.
+
+Both semantics are now corrected. The ambiguity of the unpublished
+mean-filter kernel is disclosed below, the source passed a fresh Laguna
+performance replay and ten-window quality replay, the combined fail-closed
+verdict is `accepted=true`, and the exact Stage A-only candidate passed its
+isolated build and test suite. Stage B is permitted only after the dedicated
+corrective Stage A commit containing this record.
 
 The quality references are deliberately scoped:
 
@@ -48,8 +63,13 @@ the Stage A verdict.
   top-to-bottom using each frame's all-ray median elevation, including
   depth-zero placeholders. Valid-return medians are only a missing-metadata
   fallback.
-- The largest-reflectance return represents a range-image pixel, while every
-  valid collided return remains accounted in the output.
+- Only the largest-reflectance return is retained for a range-image pixel.
+  Every weaker collision return is counted as discarded but is not labelled
+  ground/non-ground and is not emitted in the segmented Point Cloud.
+- Empty range-image cells use the arithmetic mean of the nearest non-empty
+  same-column neighbors; a single available boundary neighbor is copied. The
+  paper does not publish the mean-filter kernel size, so this is a documented
+  minimal interpretation rather than a claim about unpublished author code.
 - Ground slope uses the angle to the horizontal plane, SG window `5`, and the
   paper threshold `20 deg`.
 - NGRIR window `9` tests equal offsets `k=1..4`. Only original non-ground
@@ -71,52 +91,79 @@ the Stage A verdict.
 |---|---|---|
 | Exact `perception-ws` schema/reuse boundary | PASS | final assumptions audit, no decoder failures |
 | Three topics, timestamps, FOV, frames, and AV-24 extrinsics | PASS | final assumptions audit, Stage A verdict `PASS` |
-| Formula-level segmentation tests | PASS | 13 range-image tests |
+| Formula-level segmentation tests | PASS | 18 range-image tests |
 | All-ray/depth-zero adapter tests | PASS | 3 adapter tests |
-| Cross-sensor seam/transform tests | PASS | 4 merger tests |
+| Cross-sensor seam/transform/collision-output tests | PASS | 5 merger tests |
 | All three paper-neighbor seams active on the real bag | PASS | 500-frame rear-seam A/B audit; 412 additional unions |
-| Config, audit, evaluator, summary, and combined-gate tests | PASS | 49 Python tests across six CTest suites |
-| Complete build and test result | PASS | 9 CTest entries; `78 tests, 0 errors, 0 failures, 0 skipped` |
+| Config, audit, evaluator, summary, and combined-gate tests | PASS | six Python CTest suites |
+| Exact Stage A-only candidate build and test | PASS | 9 CTest entries; `86 tests, 0 errors, 0 failures, 0 skipped` |
 | Node receives and accounts all three real inputs; every required output is recorded | PASS | ten-second final performance recording and diagnostic counters |
+| Declared unique-return/column-mean policies and point accounting | PASS | runtime diagnostics on 100/100 formal and 500/500 broad-window frames; formula-level tests bind the declarations to implementation |
 | Latency, synchronization, queue, and error gates | PASS | replay summary `accepted=true` |
-| Broad normal+KNN proxy | PASS | 100 frames and 11,975,435 evaluated points |
-| Five broad normal-reference sensitivities | PASS | F1 span `0.005897 <= 0.03` |
+| Broad normal+KNN proxy | PASS | 100 frames and 11,975,397 evaluated points |
+| Five broad normal-reference sensitivities | PASS | F1 span `0.005860 <= 0.03` |
 | Broad opponent compactness/mix proxy | PASS | 100 total frames, 51 evidence-sufficient frames, zero probable mix |
 | Conservative local-plane proxy | RECORDED, ADVISORY FAIL | disclosed below; not the paper's normal+KNN method and not a Stage A gate |
-| Combined fail-closed verdict | PASS | `accepted=true`, `failures=[]` |
+| Combined fail-closed verdict | PASS | schema 2, `accepted=true`, `failures=[]` |
 
 ## Real-replay performance and data flow
 
-Final performance artifact:
-`stage_a_artifacts/stage_a_perf_rear_seam_v2_acceptance.json`.
+Final corrective performance artifact:
+`stage_a_artifacts/stage_a_perf_strict_paper_v3_acceptance.json`.
 
 | Metric | Measured |
 |---|---:|
-| Recording duration | `10.019081087 s` |
+| Recording duration | `10.029983678 s` |
 | Node diagnostic received counters, front / left / right | `100 / 100 / 100` |
 | Synchronized / processed sets | `100 / 100` |
 | Segmented / non-ground / marker outputs | `20 / 20 / 20` |
 | Processing queue drops / errors | `0 / 0` |
 | Maximum processing queue depth | `1` |
 | Maximum synchronization skew | `0.19232 ms` |
-| Algorithm latency mean | `32.06317068 ms` |
-| Algorithm latency median | `32.4025905 ms` |
-| Algorithm latency p95 / maximum | `38.15707565 / 53.956861 ms` |
+| Algorithm latency mean | `34.28569871 ms` |
+| Algorithm latency median | `34.298589 ms` |
+| Algorithm latency p95 / maximum | `40.62972390 / 44.9612 ms` |
+| Declared policy/accounting diagnostic frames | `100 / 100` |
+| Pixel collisions / explicitly discarded returns | `22 / 22` |
 | Replay-summary verdict | `accepted=true` |
 
 The p95 algorithm latency is below the measured Laguna input period of about
 `100 ms`; all node-received input sets were processed with no backlog. The paper reports
-`26 ms` for its complete A+B+C pipeline. This `32.1 ms` result is Stage A only,
+`26 ms` for its complete A+B+C pipeline. This `34.3 ms` result is Stage A only,
 so it is close in magnitude but is not an exact full-pipeline reproduction.
 
 The supplemental ten-window recording processed `500/500` sets with zero
-drops/errors, maximum skew `0.192989 ms`, and p95 `80.951673 ms`. It recorded
-only the segmented visualization cloud, so its replay-summary verdict is
-correctly `false`; it is used only as the broad multi-scene quality input.
+drops/errors, maximum skew `0.192989 ms`, p95 `83.126168 ms`, and reported
+the declared policy/accounting consistently on `500/500` frames (`181/181`
+collisions discarded). It recorded only the segmented cloud, full-rate compact cluster
+cloud, diagnostics, and latency, intentionally omitting the decimated
+non-ground and marker visualization topics; its replay-summary verdict is
+therefore correctly `false` and it is used only as the broad multi-scene
+quality input.
+
+The runtime diagnostic strings are not independent semantic ground truth.
+They establish that the replayed node declared the frozen policies and that
+every frame satisfied the valid = clustered + ground + discarded and
+collision = discarded invariants. Synthetic unit tests establish which return
+is retained and the numerical same-column fill behavior; the tracked source
+and artifact hashes bind those two evidence types. The replayed
+`segmentation_node` binary SHA-256 is
+`7a6b035b4d83fe9686216944e61f95155d5206b172a5e97ad87ebcd92953caf5`;
+the formal and broad MCAP SHA-256 values are respectively
+`4399b3c263d99e7754940251a2a33783bb2f5558201588d57c038eb9b0ccd539`
+and
+`7a6480ea9c8da2a62dc63c90024f89b4ea54d4dcde1e5a590647992201276954`.
+The isolated Stage A-only candidate rebuild has SHA-256
+`5e77f2b758d40c8db2f805687c7a267a5a9f59d8568c88d8ef278eecba80765a`;
+it differs bitwise because the in-progress main-worktree link graph also
+contains uncommitted Stage B dependencies, while the committed algorithm,
+configuration, and Stage A source inputs are identical.
 
 ## Rear-seam paper-alignment audit
 
-The original Stage A acceptance had disabled the left-right rear seam. Paper
+This is a supporting historical A/B audit from before the strict-pixel
+corrective replay. The original Stage A acceptance had disabled the
+left-right rear seam. Paper
 Section III-A instead applies `thmrg` to every pair of neighboring LiDARs, so
 the corrected configuration enables that seam and was replayed over the same
 ten source windows.
@@ -142,18 +189,18 @@ over-merging is still an engineering audit rather than a ground-truth proof.
 
 ## Broad normal/PCA plus KNN geometric proxy
 
-Primary artifact:
-`stage_a_artifacts/stage_a_rear_seam_normal_knn.json`.
+Primary corrective artifact:
+`stage_a_artifacts/stage_a_strict_paper_v3_normal_default.json`.
 
 | Metric | Overall | Front | Left | Right |
 |---|---:|---:|---:|---:|
 | Coverage | `0.948411` | `0.933302` | `0.971876` | `0.945169` |
-| Non-ground TPR | `0.791153` | `0.746751` | `0.845418` | `0.773445` |
-| Non-ground PPV | `0.929533` | `0.913897` | `0.956031` | `0.909588` |
-| Non-ground F1 | `0.854779` | `0.821912` | `0.897329` | `0.836010` |
+| Non-ground TPR | `0.789221` | `0.743511` | `0.843676` | `0.773131` |
+| Non-ground PPV | `0.929728` | `0.913794` | `0.956124` | `0.910332` |
+| Non-ground F1 | `0.853732` | `0.819905` | `0.896387` | `0.836141` |
 
 The primary report evaluated all `100` recorded broad-window clouds and
-`11,975,435` points with resolved proxy labels. It constructed the reference
+`11,975,397` points with resolved proxy labels. It constructed the reference
 from XYZ only, ignored cluster `label`, and used prediction `class` only after
 the reference was frozen for scoring.
 
@@ -161,15 +208,15 @@ All five sensitivity configurations used the same 100-frame bag:
 
 | Configuration | Coverage | TPR | PPV | F1 | Minimum sensor F1 |
 |---|---:|---:|---:|---:|---:|
-| Default | `0.948411` | `0.791153` | `0.929533` | `0.854779` | `0.821912` |
-| Strict orientation | `0.930410` | `0.790530` | `0.933289` | `0.855998` | `0.821147` |
-| Looser orientation | `0.957738` | `0.794669` | `0.913847` | `0.850101` | `0.819106` |
-| 16 neighbours / 2 m | `0.949902` | `0.784172` | `0.932563` | `0.851954` | `0.821285` |
-| 32 neighbours / 3 m | `0.947821` | `0.797219` | `0.923363` | `0.855667` | `0.822083` |
+| Default | `0.948411` | `0.789221` | `0.929728` | `0.853732` | `0.819905` |
+| Strict orientation | `0.930410` | `0.788537` | `0.933542` | `0.854934` | `0.819098` |
+| Looser orientation | `0.957738` | `0.792736` | `0.914033` | `0.849074` | `0.817127` |
+| 16 neighbours / 2 m | `0.949903` | `0.782278` | `0.932800` | `0.850934` | `0.819189` |
+| 32 neighbours / 3 m | `0.947821` | `0.795266` | `0.923580` | `0.854634` | `0.820154` |
 
 The worst values passed the frozen engineering gates: coverage `>=0.90`,
 TPR/PPV/F1 `>=0.75/0.90/0.80`, minimum sensor F1 `>=0.80`, and F1 span
-`0.005897 <= 0.03`.
+`0.005860 <= 0.03`.
 
 Known limitations remain: horizontal vehicle surfaces may appear ground-like;
 normals are weak at edges, mixed surfaces, and sparse far range; unresolved
@@ -178,20 +225,20 @@ local seed. These are reasons not to call this human ground truth.
 
 ## Opponent transponder-pose proxy
 
-Final artifact:
-`stage_a_artifacts/stage_a_rear_seam_opponent_proxy.json`.
+Final corrective artifact:
+`stage_a_artifacts/stage_a_strict_paper_v3_opponent_proxy.json`.
 
 | Metric | Measured | Gate |
 |---|---:|---:|
 | Total / reference-aligned frames | `100 / 94` | alignment fraction `>=0.5` |
 | Evidence-sufficient usable frames | `51` | `>=10` |
 | Rejected for ROI `<100` / pose gap | `43 / 6` | explicitly excluded before mix judgment |
-| Median non-ground ROI coverage | `0.552795` | `>=0.5` |
+| Median non-ground ROI coverage | `0.546584` | `>=0.5` |
 | Significant vehicle-cluster count p90 | `3.0` | `<=3.0` |
 | Maximum dominant extent X / Y | `5.154483 / 3.450736 m` | `<=8 / 4 m` |
 | Maximum outside inflated-prism fraction | `0.093264` | `<=0.10` |
 | Probable vehicle/environment mix frames | `0` | `<=0` |
-| Dominant share median / p10 | `0.957447 / 0.655797` | advisory only |
+| Dominant share median / p10 | `0.952514 / 0.657559` | advisory only |
 | Proxy verdict | `PASS` | failures `[]` |
 
 This gate follows the paper's Figure 10 interpretation: moderate vehicle
@@ -201,9 +248,9 @@ insufficient evidence rather than counted as passes or failures.
 
 ## Advisory local-plane proxy
 
-The historical 20-frame anchor-connected local-plane report measured coverage
-`0.481494` and non-ground TPR/PPV/F1
-`0.424877 / 0.447897 / 0.436083`, so its project-specific advisory gate failed.
+The fresh 100-frame anchor-connected local-plane report measured coverage
+`0.419485` and non-ground TPR/PPV/F1
+`0.836346 / 0.751903 / 0.791879`, so its project-specific advisory gate failed.
 That reference is much more sensor/scene selective, is not the Section V
 normal/PCA plus KNN construction, and cannot independently accept or reject
 Stage A. The failure is retained here to avoid cherry-picking evidence.
@@ -220,19 +267,19 @@ colcon test:
   100% CTest entries passed, 0 failed out of 9
 
 colcon test-result --verbose:
-  Summary: 78 tests, 0 errors, 0 failures, 0 skipped
+  Summary: 86 tests, 0 errors, 0 failures, 0 skipped
 
-assumption_audit_final.json:
+assumption_audit_strict_paper_v3.json:
   Stage A PASS
   Stage B/later map preflight PASS, excluded from Stage A gate
 
-stage_a_rear_seam_acceptance_final.json:
+stage_a_strict_paper_v3_acceptance.json:
   accepted=true
   failures=[]
 ```
 
 The final combined report SHA-256 is
-`ac5dcfc435db8580709e4a148fe3b946d19abde7d591f83dba85ea04cd8e2c95`.
+`ba6645156b02aeacd09d9f038b3f9067b88781d1d5c922892c7a41fb0d64acc5`.
 Its concise, tracked counterpart is `docs/stage_a_acceptance.json`.
 
 ## Section V boundary

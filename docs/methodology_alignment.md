@@ -1,9 +1,10 @@
 # Paper methodology and Laguna contract
 
-Status: **Stage A accepted.** Values marked “measured” below were read from the
-current local artifacts and must be re-audited if the bag, `perception-ws`, or
-`race_common` checkout changes. See `docs/stage_a_acceptance.md` for the final
-Stage A evidence and the boundary on claims made from automated proxies.
+Status: **Stage A accepted after strict-paper correction.** Values marked
+“measured” below were read from the current local artifacts and must be
+re-audited if the bag, `perception-ws`, or `race_common` checkout changes.
+See `docs/stage_a_acceptance.md` for the corrected collision/hole-fill
+semantics, fresh Laguna evidence, and the exact claim boundary.
 
 ## Source
 
@@ -159,9 +160,15 @@ Per sensor, in parallel:
 2. Order layers top-to-bottom by all-ray median elevation, then build an
    azimuth-layer Range Image and an Elevation Image using each valid point's
    real `line_index`, azimuth, elevation, and depth.
-3. For collisions in one pixel, use the largest-reflectance point as the
-   representative and account for every collision explicitly.
-4. Fill missing pixels from non-empty neighbors in the same image column.
+3. For collisions in one pixel, retain only the largest-reflectance point for
+   segmentation and output, while accounting explicitly for every discarded
+   collision return.
+4. Fill missing pixels from non-empty neighbors in the same image column using
+   an arithmetic mean. The paper does not publish a kernel size; this package
+   therefore discloses and tests the minimal deterministic interpretation:
+   use the nearest observed point above and below, or copy the sole available
+   side at a column boundary. This interpretation is not claimed to be the
+   authors' unique unpublished implementation.
 5. Compute adjacent-layer ground slope and apply a column-wise
    Savitzky–Golay window.
 6. Mark slopes above `thgnd` as non-ground; the final row is ground by default.
@@ -249,11 +256,76 @@ Only then is the Stage A commit allowed.
 
 ## Later stage gates
 
+The paper's dimensional contract is mixed rather than uniformly 2D or 3D:
+
+- Stage A consumes and segments a 3D point cloud. Its range/elevation images
+  are 2D indexing structures that retain a reversible mapping to 3D points.
+- Stage B consumes those 3D cluster points, but its vehicle model and output
+  are only the planar `{x, y, psi, W, L}` rectangle. Classification, rectangle
+  fitting, evaluation, and this package's wire schema are planar. Input Z is
+  retained at the Stage A/B boundary but is not serialized as an estimated
+  height; detection Z is zero, and no vehicle-height gate is permitted.
+- Stage C uses the paper's planar CVTR state
+  `[x, y, v, course, yaw_rate]`.
+
+This is stated directly in the paper rather than inferred from our wire format:
+the introduction calls the pipeline output the target's “2D pose”; Section
+III-B asks for `{x, y, psi}` from the “3D scan points” and defines the fitted
+rectangle by `{x, y, psi, W, L}`; Section III-C says CVTR describes a rigid
+body “on a plane.” Figure 12 likewise reports map/vehicle-frame `x` and `y`,
+heading `psi`, and tracked speed `V`, with no `z`, height, roll, pitch, or 3D
+box error. Its distributions are visually cropped to the 95th percentile, but
+the paper does not state a numeric p95 position-error acceptance threshold.
+Project-created numeric gates must therefore be identified as engineering
+checks or comparison aids and must not be attributed to the paper.
+
 Stage B will implement size and track-surface filtering, fixed-dimension
 rectangle fitting, and the paper’s centerline-reference/variance-minimization
 dual heading estimator. It must report detection range and pose errors against
 the eligible Laguna pose reference before its commit, without calling the
 transponder-derived stream independent perception ground truth.
+
+The vehicle classifier must not add a configurable minimum-return threshold:
+paper Section III-B lists only the longest planar cluster dimension and
+track-surface membership. Fewer than three points remain structurally
+insufficient to define a planar rectangle, but that mathematical degeneracy is
+not a tunable detection gate.
+
+For each REF or VAR heading hypothesis, fixed-rectangle placement follows
+Zhang et al. Algorithm 5. The cluster XY points are projected onto the two
+orthogonal rectangle axes. On each axis, the minimum or maximum boundary whose
+full point-distance vector has the smaller L2 norm is the unique visible edge.
+The intersection of those two selected edges is the observed corner `p_c`.
+Known `L` and `W` are then imposed once from `p_c` to obtain the geometrical
+center. Rectangle translation must not enumerate all four corners or maximize
+the later Equation (5) inlier count.
+
+The variance search estimates an orthogonal axis pair. Its fitted projection
+with the larger observed span determines the vehicle long axis and therefore
+`psi_VAR`; `psi_REF` may only resolve that long axis's remaining pi-direction
+ambiguity. It must not use the reference direction to replace the fitted long
+axis with its perpendicular axis. Equation (5) then counts points inside the
+two exact fixed-size rectangles with zero inlier margin: select `psi_REF` when
+`|P_REF| >= |P_VAR|`, including an exact tie, and select `psi_VAR` otherwise.
+
+Laguna path direction is defined by the order of the timestamp-paired `/bmp`
+path points; their stored pose quaternions do not provide a heading. The
+fixed-bag direction audit, restricted to ego samples within 5 m of the path,
+measured a directed path-tangent versus odometry-yaw error of `0.41 deg`
+median and `4.20 deg` p95. That measured ordering is the Laguna direction
+contract. Reversing the path to reduce a particular target's heading error is
+forbidden because it would hide a non-nominal target orientation and corrupt
+the directed `psi_REF` assumption.
+
+The configured `L` and `W` are the scaled raw `x`/`z` axis spans of the
+`race_common` body mesh, interpreted as an operational planar width/length
+prior. They are not surveyed body truth, collision geometry, a Laguna
+measurement, or the transformed envelope produced by the current AV-24
+`model_joint` (whose visual orientation would place the long mesh axis
+vertically). The prior is therefore valid only for the paper's configurable
+fixed rectangle; it cannot authorize a self mask. The Stage B report must
+include a sensitivity analysis showing how plausible dimension changes affect
+position, heading selection, and detection metrics.
 
 Stage C will implement the variable-step CVTR EKF state
 `[x, y, v, course, yaw_rate]`, map-frame position-only measurements,
@@ -324,13 +396,20 @@ Use `/localization/global/odom` (`map -> cg`) for ego pose. Do not substitute
 `/gps_p1/filtered_odom` for heading: a material subset has a roughly 141-degree
 yaw disagreement even though position usually agrees.
 
-The race-stack `map` is the Laguna TTL ENU frame with origin
-`(36.5869133, -121.7559026, 231.9349051)`. It is not the Laguna GLIM mapping
-datum `(36.5847892, -121.7551128, 232.913)` used with
-`laguna26_master_consistent.pcd`. Data carrying those two frames must never be
-subtracted merely because both frame IDs say `map`; detection operates in the
-map's frame, while reference evaluation must apply and validate an explicit
-TTL-to-map re-anchor.
+The race-stack `map` is the Laguna TTL local ENU frame. The exact
+`laguna26_master_consistent.pcd` named above was converted into that same
+TTL/map-native frame when it was exported. Raw `/localization/global/odom`,
+the timestamp-paired `/bmp` paths, the transponder-derived reference, and this
+PCD can therefore be compared directly in XY. Applying the older GLIM-datum
+re-anchor a second time is forbidden; the live identity check is the required
+guard against that regression.
+
+The XYZ PCD has no semantic road label. Stage B uses this TTL-native artifact
+only as the fixed geometry and coordinate-frame authority, and audits every
+accepted `/bmp` path against it. The timestamp-paired left/right `/bmp`
+boundaries are the semantic track-surface source required by the paper. PCD
+nearest distance is diagnostic, not an undocumented vehicle classifier, and
+reports must preserve that distinction.
 
 This recording covers candidate longitudinal positions from roughly `-113 m`
 to `+94 m`, but only 41 reference samples lie ahead of `+75 m`. Results must

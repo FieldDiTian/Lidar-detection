@@ -15,6 +15,18 @@ Development is intentionally gated:
 4. Export and verify a Foxglove layout showing point segmentation, detections,
    target position, target velocity, and tracking diagnostics during replay.
 
+The paper is not uniformly “2D” or “3D.” This package follows its stage
+boundary exactly:
+
+- Stage A segments 3D LiDAR points through reversible 2D range/elevation
+  image indices.
+- Stage B consumes the 3D clusters but estimates only the planar rectangle
+  `{x, y, psi, W, L}`. It has no vehicle-height gate or 3D box output.
+- Stage C uses the planar CVTR state `[x, y, v, course, yaw_rate]`.
+
+Detection and tracking markers therefore remain planar; a marker `z=0` is a
+visualization convention, not a hidden height estimate.
+
 The authoritative dataset root is:
 
 ```text
@@ -53,11 +65,14 @@ See [the methodology alignment](docs/methodology_alignment.md) for the frozen
 paper interpretation, measured Laguna input contract, known evidence gaps, and
 stage gates.
 
-Current status: **Stage A is accepted.** Its input-contract, real-replay,
-quality-proxy, sensitivity, and test evidence are recorded in
-[the Stage A acceptance record](docs/stage_a_acceptance.md) and the accompanying
-[machine-readable summary](docs/stage_a_acceptance.json). Stage B may start only
-from the dedicated Stage A Git commit.
+Current status: **Stage A is accepted after a strict-paper corrective
+replay.** Each Range Image pixel now retains only its highest-reflectance
+return, empty cells use the disclosed same-column arithmetic-mean policy, and
+fresh Laguna replay, quality-proxy, sensitivity, and isolated Stage A tests
+all pass. See
+[the Stage A acceptance record](docs/stage_a_acceptance.md) for the exact
+scope and evidence. Stage B may proceed only from the dedicated corrective
+Stage A commit.
 
 ## Reproducible Stage A commands
 

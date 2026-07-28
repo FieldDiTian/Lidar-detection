@@ -345,6 +345,9 @@ private:
     non_ground_topic_ =
         declare_parameter<std::string>("outputs.non_ground_points_topic",
                                        "/lidar_detection/non_ground_points");
+    clustered_non_ground_topic_ = declare_parameter<std::string>(
+        "outputs.clustered_non_ground_points_topic",
+        "/lidar_detection/clustered_non_ground_points");
     markers_topic_ = declare_parameter<std::string>(
         "outputs.cluster_markers_topic", "/lidar_detection/cluster_markers");
     diagnostics_topic_ = declare_parameter<std::string>(
@@ -396,6 +399,14 @@ private:
         create_publisher<Cloud>(segmented_topic_, visualization_cloud_qos);
     non_ground_publisher_ =
         create_publisher<Cloud>(non_ground_topic_, visualization_cloud_qos);
+    // Stage A exposes its compact non-ground XYZ+label cluster cloud at the
+    // algorithm rate. It is distinct from the decimated visualization topic,
+    // so Foxglove/recording traffic cannot silently reduce downstream update
+    // rates. This is an algorithm boundary, not a visualization stream.
+    // Reliable delivery plus the compact schema below prevents large
+    // best-effort DDS samples from silently reducing detector input rate.
+    clustered_non_ground_publisher_ = create_publisher<Cloud>(
+        clustered_non_ground_topic_, rclcpp::QoS(8U).reliable());
     marker_publisher_ = create_publisher<visualization_msgs::msg::MarkerArray>(
         markers_topic_, rclcpp::QoS(1U).reliable());
     diagnostics_publisher_ =
@@ -645,6 +656,9 @@ private:
       const bool publish_visualization =
           (sequence - 1U) % visualization_publish_every_n_sets_ == 0U;
       const auto output_start = std::chrono::steady_clock::now();
+      const auto clustered_non_ground_cloud =
+          make_cluster_input_cloud(merged, header);
+      clustered_non_ground_publisher_->publish(clustered_non_ground_cloud);
       if (publish_visualization) {
         segmented_publisher_->publish(make_cloud(merged, header, false));
         non_ground_publisher_->publish(make_cloud(merged, header, true));
@@ -747,6 +761,45 @@ private:
     return cloud;
   }
 
+  Cloud make_cluster_input_cloud(const MultiSensorMergeResult &merged,
+                                 const std_msgs::msg::Header &header) const {
+    using sensor_msgs::msg::PointField;
+    constexpr std::uint32_t kPointStep = 16U;
+    const auto point_count = static_cast<std::size_t>(std::count_if(
+        merged.points.begin(), merged.points.end(),
+        [](const MergedPoint &point) { return point.label >= 0; }));
+
+    Cloud cloud;
+    cloud.header = header;
+    cloud.height = 1U;
+    cloud.width = static_cast<std::uint32_t>(point_count);
+    cloud.fields = {
+        point_field("x", 0U, PointField::FLOAT32),
+        point_field("y", 4U, PointField::FLOAT32),
+        point_field("z", 8U, PointField::FLOAT32),
+        point_field("label", 12U, PointField::INT32),
+    };
+    cloud.is_bigendian = false;
+    cloud.point_step = kPointStep;
+    cloud.row_step = cloud.point_step * cloud.width;
+    cloud.data.resize(static_cast<std::size_t>(cloud.row_step), 0U);
+    cloud.is_dense = true;
+
+    std::size_t output_index = 0U;
+    for (const auto &point : merged.points) {
+      if (point.label < 0) {
+        continue;
+      }
+      auto *output = cloud.data.data() + output_index * kPointStep;
+      write_value(output, 0U, static_cast<float>(point.x));
+      write_value(output, 4U, static_cast<float>(point.y));
+      write_value(output, 8U, static_cast<float>(point.z));
+      write_value(output, 12U, point.label);
+      ++output_index;
+    }
+    return cloud;
+  }
+
   visualization_msgs::msg::MarkerArray
   make_markers(const MultiSensorMergeResult &merged,
                const std_msgs::msg::Header &header) const {
@@ -821,6 +874,10 @@ private:
         latency_ms < latency_warning_ms_
             ? "three-LiDAR set segmented"
             : "segmentation exceeded the 100 ms Laguna frame period";
+    add_value(status, "pixel_collision_policy",
+              "highest_reflectance_unique_return");
+    add_value(status, "column_hole_fill_policy",
+              "nearest_same_column_non_empty_arithmetic_mean");
 
     for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
       const auto prefix = sensors_[sensor].name + ".";
@@ -849,6 +906,18 @@ private:
       add_value(status, prefix + "clustered_points",
                 count_string(sensor_results[sensor]
                                  .segmentation.stats.clustered_input_points));
+      add_value(
+          status, prefix + "ground_points",
+          count_string(
+              sensor_results[sensor].segmentation.stats.ground_input_points));
+      add_value(
+          status, prefix + "pixel_collisions",
+          count_string(
+              sensor_results[sensor].segmentation.stats.pixel_collisions));
+      add_value(status, prefix + "discarded_collision_points",
+                count_string(
+                    sensor_results[sensor]
+                        .segmentation.stats.discarded_collision_input_points));
     }
 
     add_value(status, "synchronized_sets",
@@ -891,6 +960,8 @@ private:
     add_value(status, "cross_sensor_cluster_unions",
               count_string(merged.stats.cluster_unions));
     add_value(status, "merged_valid_points",
+              count_string(merged.points.size()));
+    add_value(status, "merged_retained_points",
               count_string(merged.points.size()));
     message.status.push_back(std::move(status));
     diagnostics_publisher_->publish(message);
@@ -936,6 +1007,7 @@ private:
 
   std::string segmented_topic_;
   std::string non_ground_topic_;
+  std::string clustered_non_ground_topic_;
   std::string markers_topic_;
   std::string diagnostics_topic_;
   std::string latency_topic_;
@@ -944,6 +1016,7 @@ private:
       subscriptions_;
   rclcpp::Publisher<Cloud>::SharedPtr segmented_publisher_;
   rclcpp::Publisher<Cloud>::SharedPtr non_ground_publisher_;
+  rclcpp::Publisher<Cloud>::SharedPtr clustered_non_ground_publisher_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
       marker_publisher_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr

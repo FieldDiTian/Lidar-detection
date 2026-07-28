@@ -153,6 +153,22 @@ def assess(
         True,
     )
     exact("real_replay_performance_and_data_flow", replay.get("accepted"), True)
+    exact("replay_schema_with_strict_paper_semantics", replay.get("schema_version"), 2)
+    exact(
+        "strict_paper_semantics_verified",
+        replay.get("paper_semantics", {}).get("all_verified"),
+        True,
+    )
+    exact(
+        "unique_highest_reflectance_collision_policy",
+        replay.get("paper_semantics", {}).get("pixel_collision_policy"),
+        "highest_reflectance_unique_return",
+    )
+    exact(
+        "same_column_arithmetic_mean_hole_policy",
+        replay.get("paper_semantics", {}).get("column_hole_fill_policy"),
+        "nearest_same_column_non_empty_arithmetic_mean",
+    )
     exact(
         "replay_does_not_claim_quality_ground_truth",
         replay.get("acceptance_scope", {}).get(
@@ -390,7 +406,7 @@ def assess(
         if not check["passed"]
     ]
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "stage": "A - Point Cloud Segmentation",
         "accepted": not failures,
         "evidence_scope": {

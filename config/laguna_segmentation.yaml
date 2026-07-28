@@ -73,6 +73,10 @@ laguna_segmentation:
     outputs:
       segmented_points_topic: /lidar_detection/segmented_points
       non_ground_points_topic: /lidar_detection/non_ground_points
+      # Stage A's compact XYZ+label cluster output at the full 10 Hz algorithm
+      # rate. It is not a decoder output and remains separate from decimated
+      # Foxglove clouds; downstream stages consume this explicit boundary.
+      clustered_non_ground_points_topic: /lidar_detection/clustered_non_ground_points
       cluster_markers_topic: /lidar_detection/cluster_markers
       diagnostics_topic: /lidar_detection/segmentation_diagnostics
       latency_topic: /lidar_detection/segmentation_latency_ms

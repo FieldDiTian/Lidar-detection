@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -69,13 +70,22 @@ void appendGroundPair(std::vector<PointXYZIR> &points,
                       std::size_t column, double first_planar_range,
                       std::size_t first_input_index) {
   const double azimuth = azimuthForColumn(config, column);
-  points.push_back(makePoint(first_planar_range, 0.0, azimuth, 0U, 10.0,
-                             first_input_index));
+  points.push_back(
+      makePoint(first_planar_range, 0.0, azimuth, 0U, 10.0, first_input_index));
   points.push_back(makePoint(first_planar_range + 5.0, 0.0, azimuth, 1U, 10.0,
                              first_input_index + 1U));
 }
 
-TEST(RangeImageSegmenterTest, HighestIntensityRepresentsPixelWithoutPointLoss) {
+void expectValidPointAccounting(const SegmentationResult &result) {
+  EXPECT_EQ(result.stats.valid_points,
+            result.stats.clustered_input_points +
+                result.stats.ground_input_points +
+                result.stats.discarded_collision_input_points);
+  EXPECT_EQ(result.stats.input_points,
+            result.stats.valid_points + result.stats.invalid_input_points);
+}
+
+TEST(RangeImageSegmenterTest, OnlyHighestIntensityReturnIsRetainedPerPixel) {
   const RangeImageSegmentationConfig config = testConfig();
   const double azimuth = azimuthForColumn(config, 5U);
   std::vector<PointXYZIR> points{
@@ -91,12 +101,164 @@ TEST(RangeImageSegmenterTest, HighestIntensityRepresentsPixelWithoutPointLoss) {
   ASSERT_EQ(result.labels_by_input.size(), points.size());
   EXPECT_EQ(result.stats.pixel_collisions, 1U);
   EXPECT_EQ(result.stats.intensity_replacements, 1U);
+  EXPECT_EQ(result.stats.discarded_collision_input_points, 1U);
   EXPECT_EQ(result.debug.representative_input_offsets[pixel], 1U);
-  ASSERT_GE(result.labels_by_input[0U], 0);
-  EXPECT_EQ(result.labels_by_input[0U], result.labels_by_input[1U]);
+  EXPECT_EQ(result.labels_by_input[0U], kInvalidLabel);
+  EXPECT_EQ(result.classes_by_input[0U], InputPointClass::kInvalid);
+  ASSERT_GE(result.labels_by_input[1U], 0);
+  EXPECT_EQ(result.labels_by_input[2U], kGroundLabel);
   ASSERT_EQ(result.clusters.size(), 1U);
   EXPECT_EQ(result.clusters.front().input_indices,
-            (std::vector<std::size_t>{100U, 101U}));
+            (std::vector<std::size_t>{101U}));
+  expectValidPointAccounting(result);
+}
+
+TEST(RangeImageSegmenterTest,
+     EqualIntensityCollisionDeterministicallyRetainsFirstInput) {
+  const RangeImageSegmentationConfig config = testConfig();
+  const double azimuth = azimuthForColumn(config, 5U);
+  const std::vector<PointXYZIR> points{
+      makePoint(20.0, 2.0, azimuth, 0U, 50.0, 200U),
+      makePoint(20.0, 2.0, azimuth, 0U, 50.0, 201U),
+      makePoint(20.0, 0.0, azimuth, 1U, 10.0, 202U),
+  };
+
+  const SegmentationResult result = RangeImageSegmenter(config).segment(points);
+
+  EXPECT_EQ(result.stats.pixel_collisions, 1U);
+  EXPECT_EQ(result.stats.intensity_replacements, 0U);
+  EXPECT_EQ(result.stats.discarded_collision_input_points, 1U);
+  EXPECT_EQ(result.debug.representative_input_offsets[5U], 0U);
+  ASSERT_GE(result.labels_by_input[0U], 0);
+  EXPECT_EQ(result.labels_by_input[1U], kInvalidLabel);
+  EXPECT_EQ(result.classes_by_input[1U], InputPointClass::kInvalid);
+  ASSERT_EQ(result.clusters.size(), 1U);
+  EXPECT_EQ(result.clusters.front().input_indices,
+            (std::vector<std::size_t>{200U}));
+  expectValidPointAccounting(result);
+}
+
+TEST(RangeImageSegmenterTest,
+     BoundedMultiRowHolesUseNearestEndpointArithmeticMean) {
+  const RangeImageSegmentationConfig config = testConfig(4U, 8U);
+  const std::size_t column = 3U;
+  const double center_azimuth = azimuthForColumn(config, column);
+  const double resolution = (config.max_azimuth_rad - config.min_azimuth_rad) /
+                            static_cast<double>(config.columns);
+  const std::vector<PointXYZIR> points{
+      makePoint(10.0, 3.0, center_azimuth + 0.2 * resolution, 0U, 10.0, 300U),
+      makePoint(40.0, 0.0, center_azimuth - 0.2 * resolution, 3U, 10.0, 301U),
+  };
+  const std::vector<double> layer_medians{0.3, 0.2, 0.1, 0.0};
+
+  const SegmentationResult result =
+      RangeImageSegmenter(config).segment(points, layer_medians);
+
+  ASSERT_EQ(result.rows, 4U);
+  ASSERT_EQ(result.stats.column_hole_fills, 2U);
+  const double expected_range = 0.5 * (points[0U].range + points[1U].range);
+  const double expected_elevation =
+      0.5 * (points[0U].elevation + points[1U].elevation);
+  const std::size_t first_hole = config.columns + column;
+  const std::size_t second_hole = 2U * config.columns + column;
+  EXPECT_NEAR(result.debug.range_m[first_hole], expected_range, 1.0e-12);
+  EXPECT_NEAR(result.debug.range_m[second_hole], expected_range, 1.0e-12);
+  EXPECT_NEAR(result.debug.elevation_rad[first_hole], expected_elevation,
+              1.0e-12);
+  EXPECT_NEAR(result.debug.elevation_rad[second_hole], expected_elevation,
+              1.0e-12);
+
+  const double cos_elevation = std::cos(expected_elevation);
+  const double filled_x =
+      expected_range * cos_elevation * std::cos(center_azimuth);
+  const double filled_y =
+      expected_range * cos_elevation * std::sin(center_azimuth);
+  const double filled_z = expected_range * std::sin(expected_elevation);
+  const double expected_slope =
+      std::atan2(std::abs(points[0U].z - filled_z),
+                 std::hypot(points[0U].x - filled_x, points[0U].y - filled_y));
+  EXPECT_NEAR(result.debug.raw_slope_rad[column], expected_slope, 1.0e-12);
+  EXPECT_FALSE(std::isfinite(result.debug.raw_slope_rad[first_hole]));
+  expectValidPointAccounting(result);
+}
+
+TEST(RangeImageSegmenterTest, EdgeHolesCopyOnlyObservedSameColumnNeighbor) {
+  const RangeImageSegmentationConfig config = testConfig(4U, 8U);
+  const std::size_t column = 3U;
+  const double center_azimuth = azimuthForColumn(config, column);
+  const double resolution = (config.max_azimuth_rad - config.min_azimuth_rad) /
+                            static_cast<double>(config.columns);
+  const std::vector<PointXYZIR> points{
+      makePoint(20.0, 2.0, center_azimuth + 0.25 * resolution, 2U, 10.0, 400U),
+  };
+  const std::vector<double> layer_medians{0.3, 0.2, 0.1, 0.0};
+
+  const SegmentationResult result =
+      RangeImageSegmenter(config).segment(points, layer_medians);
+
+  ASSERT_EQ(result.rows, 4U);
+  EXPECT_EQ(result.stats.column_hole_fills, 3U);
+  for (const std::size_t row : {0U, 1U, 3U}) {
+    const std::size_t pixel = row * config.columns + column;
+    EXPECT_NEAR(result.debug.range_m[pixel], points[0U].range, 1.0e-12);
+    EXPECT_NEAR(result.debug.elevation_rad[pixel], points[0U].elevation,
+                1.0e-12);
+  }
+  // Synthetic copies are reconstructed at the column-center azimuth. They
+  // therefore have a finite zero slope to the same-range/elevation observed
+  // return even though that return lies away from the bin center.
+  EXPECT_NEAR(result.debug.raw_slope_rad[config.columns + column], 0.0,
+              1.0e-12);
+  EXPECT_NEAR(result.debug.raw_slope_rad[2U * config.columns + column], 0.0,
+              1.0e-12);
+  expectValidPointAccounting(result);
+}
+
+TEST(RangeImageSegmenterTest, FinalBottomRowAlwaysRemainsGround) {
+  const RangeImageSegmentationConfig config = testConfig(2U, 8U);
+  const std::size_t column = 3U;
+  const double azimuth = azimuthForColumn(config, column);
+  const std::vector<PointXYZIR> points{
+      makePoint(20.0, 3.0, azimuth, 0U, 10.0, 500U),
+      makePoint(20.0, 0.0, azimuth, 1U, 10.0, 501U),
+  };
+
+  const SegmentationResult result = RangeImageSegmenter(config).segment(points);
+  const std::size_t bottom_pixel = config.columns + column;
+
+  ASSERT_GE(result.labels_by_input[0U], 0);
+  EXPECT_EQ(result.labels_by_input[1U], kGroundLabel);
+  EXPECT_EQ(result.classes_by_input[1U], InputPointClass::kGround);
+  EXPECT_TRUE(result.debug.observed[bottom_pixel]);
+  EXPECT_FALSE(result.debug.non_ground[bottom_pixel]);
+  expectValidPointAccounting(result);
+}
+
+TEST(RangeImageSegmenterTest,
+     AccountingSeparatesInvalidInputsFromDiscardedCollisions) {
+  const RangeImageSegmentationConfig config = testConfig();
+  const double azimuth = azimuthForColumn(config, 5U);
+  std::vector<PointXYZIR> points{
+      makePoint(20.0, 2.0, azimuth, 0U, 2.0, 600U),
+      makePoint(20.0, 2.0, azimuth, 0U, 50.0, 601U),
+      makePoint(20.0, 0.0, azimuth, 1U, 10.0, 602U),
+      makePoint(30.0, 0.0, azimuth, 1U, 10.0, 603U),
+  };
+  points.back().x = std::numeric_limits<double>::quiet_NaN();
+
+  const SegmentationResult result = RangeImageSegmenter(config).segment(points);
+
+  EXPECT_EQ(result.stats.input_points, 4U);
+  EXPECT_EQ(result.stats.valid_points, 3U);
+  EXPECT_EQ(result.stats.invalid_input_points, 1U);
+  EXPECT_EQ(result.stats.clustered_input_points, 1U);
+  EXPECT_EQ(result.stats.ground_input_points, 1U);
+  EXPECT_EQ(result.stats.discarded_collision_input_points, 1U);
+  EXPECT_EQ(result.labels_by_input[0U], kInvalidLabel);
+  EXPECT_EQ(result.classes_by_input[0U], InputPointClass::kInvalid);
+  EXPECT_EQ(result.labels_by_input[3U], kInvalidLabel);
+  EXPECT_EQ(result.classes_by_input[3U], InputPointClass::kInvalid);
+  expectValidPointAccounting(result);
 }
 
 TEST(RangeImageSegmenterTest, GeometricSlopeSeparatesGroundFromWall) {
@@ -226,8 +388,7 @@ TEST(RangeImageSegmenterTest,
   EXPECT_FALSE(outside.debug.ngrir_repaired[6U]);
 }
 
-TEST(RangeImageSegmenterTest,
-     NgrirMeanUsesOnlyEligibleSymmetricPairMembers) {
+TEST(RangeImageSegmenterTest, NgrirMeanUsesOnlyEligibleSymmetricPairMembers) {
   RangeImageSegmentationConfig config = testConfig(2U, 13U);
   std::vector<PointXYZIR> points;
   appendVerticalPair(points, config, 4U, 100.0, points.size());

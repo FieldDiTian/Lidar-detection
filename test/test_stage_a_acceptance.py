@@ -91,7 +91,17 @@ def accepted_report(**normal_overrides) -> dict:
             "map": {"failures": ["not relevant to Stage A"]},
         },
         {
+            "schema_version": 2,
             "accepted": True,
+            "paper_semantics": {
+                "all_verified": True,
+                "pixel_collision_policy": (
+                    "highest_reflectance_unique_return"
+                ),
+                "column_hole_fill_policy": (
+                    "nearest_same_column_non_empty_arithmetic_mean"
+                ),
+            },
             "acceptance_scope": {
                 "perception_quality_ground_truth_evaluated": False
             },
@@ -132,7 +142,17 @@ def test_proxy_must_not_be_presented_as_human_ground_truth():
     report = stage_a_acceptance.assess(
         {"stage_a_passed": True},
         {
+            "schema_version": 2,
             "accepted": True,
+            "paper_semantics": {
+                "all_verified": True,
+                "pixel_collision_policy": (
+                    "highest_reflectance_unique_return"
+                ),
+                "column_hole_fill_policy": (
+                    "nearest_same_column_non_empty_arithmetic_mean"
+                ),
+            },
             "acceptance_scope": {
                 "perception_quality_ground_truth_evaluated": False
             },
@@ -154,7 +174,17 @@ def test_sensitivity_instability_is_rejected():
     report = stage_a_acceptance.assess(
         {"stage_a_passed": True},
         {
+            "schema_version": 2,
             "accepted": True,
+            "paper_semantics": {
+                "all_verified": True,
+                "pixel_collision_policy": (
+                    "highest_reflectance_unique_return"
+                ),
+                "column_hole_fill_policy": (
+                    "nearest_same_column_non_empty_arithmetic_mean"
+                ),
+            },
             "acceptance_scope": {
                 "perception_quality_ground_truth_evaluated": False
             },
@@ -174,7 +204,17 @@ def test_opponent_evidence_must_use_at_least_one_hundred_roi_points():
     report = stage_a_acceptance.assess(
         {"stage_a_passed": True},
         {
+            "schema_version": 2,
             "accepted": True,
+            "paper_semantics": {
+                "all_verified": True,
+                "pixel_collision_policy": (
+                    "highest_reflectance_unique_return"
+                ),
+                "column_hole_fill_policy": (
+                    "nearest_same_column_non_empty_arithmetic_mean"
+                ),
+            },
             "acceptance_scope": {
                 "perception_quality_ground_truth_evaluated": False
             },
@@ -199,7 +239,17 @@ def test_sensitivity_reports_must_have_unique_parameters_and_same_bag():
     report = stage_a_acceptance.assess(
         {"stage_a_passed": True},
         {
+            "schema_version": 2,
             "accepted": True,
+            "paper_semantics": {
+                "all_verified": True,
+                "pixel_collision_policy": (
+                    "highest_reflectance_unique_return"
+                ),
+                "column_hole_fill_policy": (
+                    "nearest_same_column_non_empty_arithmetic_mean"
+                ),
+            },
             "acceptance_scope": {
                 "perception_quality_ground_truth_evaluated": False
             },
@@ -226,7 +276,17 @@ def test_opponent_report_must_expose_every_hard_check():
     report = stage_a_acceptance.assess(
         {"stage_a_passed": True},
         {
+            "schema_version": 2,
             "accepted": True,
+            "paper_semantics": {
+                "all_verified": True,
+                "pixel_collision_policy": (
+                    "highest_reflectance_unique_return"
+                ),
+                "column_hole_fill_policy": (
+                    "nearest_same_column_non_empty_arithmetic_mean"
+                ),
+            },
             "acceptance_scope": {
                 "perception_quality_ground_truth_evaluated": False
             },
@@ -244,3 +304,31 @@ def test_opponent_report_must_expose_every_hard_check():
         report["checks"]["opponent_required_hard_checks_present"]["passed"]
         is False
     )
+
+
+def test_old_replay_without_strict_paper_semantics_cannot_be_reused():
+    report = stage_a_acceptance.assess(
+        {"stage_a_passed": True},
+        {
+            "schema_version": 1,
+            "accepted": True,
+            "acceptance_scope": {
+                "perception_quality_ground_truth_evaluated": False
+            },
+        },
+        normal_report(),
+        [
+            normal_report(variant=f"variant-{index}")
+            for index in range(5)
+        ],
+        opponent_report(),
+    )
+
+    assert report["accepted"] is False
+    assert (
+        report["checks"]["replay_schema_with_strict_paper_semantics"][
+            "passed"
+        ]
+        is False
+    )
+    assert report["checks"]["strict_paper_semantics_verified"]["passed"] is False

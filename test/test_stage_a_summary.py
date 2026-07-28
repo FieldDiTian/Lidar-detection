@@ -41,11 +41,28 @@ def make_diagnostic(
     max_skew_ms=0.2,
     level=0,
 ):
+    sensor_values = {}
+    for sensor in ("front", "left", "right"):
+        sensor_values.update(
+            {
+                f"{sensor}.valid_points": "1000",
+                f"{sensor}.clustered_points": "399",
+                f"{sensor}.ground_points": "600",
+                f"{sensor}.pixel_collisions": "1",
+                f"{sensor}.discarded_collision_points": "1",
+            }
+        )
     return stage_a_summary.DiagnosticObservation(
         timestamp_ns=123,
         level=level,
         message="three-LiDAR set segmented",
         values={
+            "pixel_collision_policy": (
+                stage_a_summary.PIXEL_COLLISION_POLICY
+            ),
+            "column_hole_fill_policy": (
+                stage_a_summary.COLUMN_HOLE_FILL_POLICY
+            ),
             "front.received_messages": str(received),
             "left.received_messages": str(received),
             "right.received_messages": str(received),
@@ -55,6 +72,7 @@ def make_diagnostic(
             "processing_errors": str(processing_errors),
             "maximum_processing_queue_depth": "2",
             "maximum_sync_skew_ms": str(max_skew_ms),
+            **sensor_values,
         },
     )
 
@@ -129,6 +147,8 @@ def test_performance_and_data_flow_acceptance_is_not_quality_claim():
     assert summary["data_flow"]["sync_rate"] == pytest.approx(0.99)
     assert summary["data_flow"]["processing_rate"] == pytest.approx(1.0)
     assert summary["algorithm_latency"]["p95_ms"] < 100.0
+    assert summary["paper_semantics"]["all_verified"] is True
+    assert summary["paper_semantics"]["pixel_collisions_total"] == 3
     assert (
         summary["acceptance_scope"][
             "perception_quality_ground_truth_evaluated"
@@ -204,6 +224,27 @@ def test_missing_complete_diagnostic_fails_closed():
         "right": None,
     }
     assert not summary["checks"]["front_input_messages"]["passed"]
+
+
+def test_strict_paper_policy_or_collision_accounting_mismatch_fails_closed():
+    wrong_policy = make_diagnostic()
+    wrong_policy.values["pixel_collision_policy"] = "retain_every_return"
+    wrong_accounting = make_diagnostic()
+    wrong_accounting.values["front.discarded_collision_points"] = "0"
+    observations = stage_a_summary.BagObservations(
+        latencies_ms=[25.0] * 99,
+        diagnostics=[wrong_policy, wrong_accounting],
+    )
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        observations,
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    assert summary["checks"]["strict_paper_semantics"]["passed"] is False
+    assert summary["paper_semantics"]["all_verified"] is False
 
 
 def test_main_returns_two_for_threshold_rejection(monkeypatch, capsys):

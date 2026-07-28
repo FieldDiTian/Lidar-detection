@@ -79,8 +79,9 @@ struct SegmentationCluster {
   std::int32_t label{kInvalidLabel};
 
   /// Offsets into the vector passed to RangeImageSegmenter::segment().
-  /// Every valid return is retained, including non-representative returns that
-  /// collided with a stronger return in the same range-image pixel.
+  /// Only the highest-intensity representative of each range-image pixel can
+  /// be retained. Other valid returns in that pixel stay explicitly invalid
+  /// and are accounted by SegmentationStats::discarded_collision_input_points.
   std::vector<std::size_t> input_offsets;
 
   /// PointXYZIR::input_index values in the same order as input_offsets.
@@ -117,6 +118,9 @@ struct SegmentationStats {
   std::size_t clustered_pixels{0U};
   std::size_t clustered_input_points{0U};
   std::size_t ground_input_points{0U};
+  /// Valid inputs discarded because another return was the final
+  /// highest-intensity representative of the same range-image pixel.
+  std::size_t discarded_collision_input_points{0U};
   std::size_t invalid_input_points{0U};
 };
 
