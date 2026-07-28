@@ -50,6 +50,16 @@ def make_diagnostic(
                 f"{sensor}.ground_points": "600",
                 f"{sensor}.pixel_collisions": "1",
                 f"{sensor}.discarded_collision_points": "1",
+                f"{sensor}.raw_slope_samples": "1000",
+                (
+                    f"{sensor}."
+                    "observed_ground_pairs_below_minimum_distance"
+                ): "1",
+                (
+                    f"{sensor}."
+                    "ground_guard_zero_support_observed_pixels"
+                ): "0",
+                f"{sensor}.smoothed_slope_samples": "1000",
             }
         )
     return stage_a_summary.DiagnosticObservation(
@@ -63,6 +73,10 @@ def make_diagnostic(
             "column_hole_fill_policy": (
                 stage_a_summary.COLUMN_HOLE_FILL_POLICY
             ),
+            "ground_pair_observability_policy": (
+                stage_a_summary.GROUND_PAIR_OBSERVABILITY_POLICY
+            ),
+            "minimum_ground_pair_distance_m": "0.007500",
             "front.received_messages": str(received),
             "left.received_messages": str(received),
             "right.received_messages": str(received),
@@ -149,6 +163,12 @@ def test_performance_and_data_flow_acceptance_is_not_quality_claim():
     assert summary["algorithm_latency"]["p95_ms"] < 100.0
     assert summary["paper_semantics"]["all_verified"] is True
     assert summary["paper_semantics"]["pixel_collisions_total"] == 3
+    assert (
+        summary["paper_semantics"][
+            "ground_guard_zero_support_observed_pixels_total"
+        ]
+        == 0
+    )
     assert (
         summary["acceptance_scope"][
             "perception_quality_ground_truth_evaluated"
@@ -245,6 +265,52 @@ def test_strict_paper_policy_or_collision_accounting_mismatch_fails_closed():
     assert summary["accepted"] is False
     assert summary["checks"]["strict_paper_semantics"]["passed"] is False
     assert summary["paper_semantics"]["all_verified"] is False
+
+
+def test_ground_pair_guard_fraction_and_zero_support_fail_closed():
+    unsafe = make_diagnostic()
+    unsafe.values[
+        "front.observed_ground_pairs_below_minimum_distance"
+    ] = "50"
+    unsafe.values[
+        "front.ground_guard_zero_support_observed_pixels"
+    ] = "1"
+    observations = stage_a_summary.BagObservations(
+        latencies_ms=[25.0] * 99,
+        diagnostics=[unsafe],
+    )
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        observations,
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    assert (
+        summary["checks"][
+            "observed_ground_pair_guard_maximum_fraction"
+        ]["passed"]
+        is False
+    )
+    assert (
+        summary["checks"][
+            "ground_guard_zero_support_observed_pixels"
+        ]["passed"]
+        is False
+    )
+
+
+def test_threshold_zero_baseline_can_be_requested_explicitly():
+    arguments = stage_a_summary.create_argument_parser().parse_args(
+        [
+            "/tmp/example",
+            "--expected-minimum-ground-pair-distance-m",
+            "0",
+        ]
+    )
+
+    assert arguments.expected_minimum_ground_pair_distance_m == 0.0
 
 
 def test_main_returns_two_for_threshold_rejection(monkeypatch, capsys):

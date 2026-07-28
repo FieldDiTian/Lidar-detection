@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Combine the independent Stage A acceptance evidence.
 
-This script deliberately keeps three different claims separate:
+This script deliberately keeps four different claims separate:
 
 * the Laguna input/extrinsic contract;
 * real-replay data flow and latency;
 * two automated quality proxies.
+* the same-cohort ground-pair observability A/B audit, including a
+  bit-for-bit threshold-zero compatibility run.
 
 Neither quality proxy is manually labelled ground truth.  Exit status 0 means
 that every frozen engineering gate below passed, 2 means that assessment
@@ -45,6 +47,15 @@ class Thresholds:
     minimum_opponent_frames: int = 50
     minimum_opponent_usable_frames: int = 10
     minimum_opponent_roi_points: int = 100
+    broad_replay_frames: int = 500
+    ground_pair_audit_frames: int = 40
+    ground_pair_baseline_distance_m: float = 0.0
+    ground_pair_guarded_distance_m: float = 0.0075
+    maximum_ground_pair_guard_p95_fraction: float = 0.01
+    maximum_ground_pair_guard_fraction: float = 0.02
+    maximum_ground_pair_changed_xyz_p95_fraction: float = 0.01
+    maximum_ground_pair_changed_xyz_fraction: float = 0.02
+    maximum_ground_pair_zero_support_pixels: int = 0
 
 
 def _finite_number(value: Any) -> float | None:
@@ -60,6 +71,29 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _object(value: Any) -> dict[str, Any]:
+    """Return a JSON object or an empty object for fail-closed traversal."""
+
+    return value if isinstance(value, dict) else {}
+
+
+def _valid_sha256(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
+def _resolved_path(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return str(Path(value).expanduser().resolve())
+    except (OSError, RuntimeError):
+        return None
 
 
 def load_report(path: Path) -> dict[str, Any]:
@@ -113,20 +147,29 @@ def _minimum_sensor_f1(report: dict[str, Any]) -> tuple[float | None, int]:
 def assess(
     assumptions: dict[str, Any],
     replay: dict[str, Any],
+    broad_replay: dict[str, Any],
     normal_primary: dict[str, Any],
     normal_sensitivity: Sequence[dict[str, Any]],
     opponent: dict[str, Any],
+    ground_pair_audit: dict[str, Any],
     thresholds: Thresholds = Thresholds(),
 ) -> dict[str, Any]:
     """Build one fail-closed Stage A verdict from precomputed reports."""
     checks: dict[str, dict[str, Any]] = {}
 
     def exact(name: str, actual: Any, expected: Any) -> None:
+        if isinstance(expected, bool):
+            passed = actual is expected
+        elif isinstance(expected, (int, float)):
+            numeric = _finite_number(actual)
+            passed = numeric is not None and numeric == float(expected)
+        else:
+            passed = actual == expected
         checks[name] = {
             "actual": actual,
             "operator": "==",
             "threshold": expected,
-            "passed": actual == expected,
+            "passed": passed,
         }
 
     def at_least(name: str, actual: Any, threshold: float) -> None:
@@ -145,6 +188,23 @@ def assess(
             "operator": "<=",
             "threshold": threshold,
             "passed": numeric is not None and numeric <= threshold,
+        }
+
+    def numeric_exact(name: str, actual: Any, expected: float) -> None:
+        numeric = _finite_number(actual)
+        checks[name] = {
+            "actual": actual,
+            "operator": "==",
+            "threshold": expected,
+            "passed": (
+                numeric is not None
+                and math.isclose(
+                    numeric,
+                    expected,
+                    rel_tol=0.0,
+                    abs_tol=1.0e-12,
+                )
+            ),
         }
 
     exact(
@@ -175,6 +235,412 @@ def assess(
             "perception_quality_ground_truth_evaluated"
         ),
         False,
+    )
+    replay_paper_semantics = _object(replay.get("paper_semantics"))
+    exact(
+        "replay_ground_pair_observability_policy",
+        replay_paper_semantics.get("ground_pair_observability_policy"),
+        "minimum_3d_connecting_vector_distance",
+    )
+    numeric_exact(
+        "replay_ground_pair_distance_m",
+        replay_paper_semantics.get("minimum_ground_pair_distance_m"),
+        thresholds.ground_pair_guarded_distance_m,
+    )
+    at_least(
+        "replay_ground_pair_observability_verified_frames",
+        replay_paper_semantics.get("observability_verified_frames"),
+        1,
+    )
+    exact(
+        "replay_ground_pair_observability_covers_all_diagnostics",
+        replay_paper_semantics.get("observability_verified_frames"),
+        replay_paper_semantics.get("diagnostic_frames"),
+    )
+    at_least(
+        "replay_observed_ground_pair_guard_activated",
+        replay_paper_semantics.get(
+            "observed_ground_pairs_below_minimum_distance_total"
+        ),
+        1,
+    )
+    at_most(
+        "replay_ground_pair_guard_p95_fraction",
+        replay_paper_semantics.get(
+            "observed_ground_pair_guard_fraction_p95"
+        ),
+        thresholds.maximum_ground_pair_guard_p95_fraction,
+    )
+    at_most(
+        "replay_ground_pair_guard_maximum_fraction",
+        replay_paper_semantics.get(
+            "observed_ground_pair_guard_fraction_maximum"
+        ),
+        thresholds.maximum_ground_pair_guard_fraction,
+    )
+    exact(
+        "replay_ground_pair_zero_support_pixels",
+        replay_paper_semantics.get(
+            "ground_guard_zero_support_observed_pixels_total"
+        ),
+        thresholds.maximum_ground_pair_zero_support_pixels,
+    )
+
+    broad_source = _object(broad_replay.get("source_bag"))
+    broad_data_flow = _object(broad_replay.get("data_flow"))
+    broad_topics = _object(
+        _object(broad_replay.get("topic_counts")).get(
+            "all_recorded_topics"
+        )
+    )
+    broad_semantics = _object(broad_replay.get("paper_semantics"))
+    exact(
+        "broad_replay_schema",
+        broad_replay.get("schema_version"),
+        2,
+    )
+    exact(
+        "broad_replay_accepted",
+        broad_replay.get("accepted"),
+        True,
+    )
+    exact(
+        "broad_replay_failures_empty",
+        broad_replay.get("failures"),
+        [],
+    )
+    exact(
+        "broad_replay_diagnostic_frames",
+        broad_semantics.get("diagnostic_frames"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_observability_frames",
+        broad_semantics.get("observability_verified_frames"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_accounting_frames",
+        broad_semantics.get("accounting_verified_frames"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_processed_sets",
+        broad_data_flow.get("processed_sets"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_diagnostic_messages",
+        broad_data_flow.get("diagnostic_observations_deserialized"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_clustered_clouds",
+        broad_topics.get(
+            "/lidar_detection/clustered_non_ground_points"
+        ),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_diagnostic_topic_messages",
+        broad_topics.get(
+            "/lidar_detection/segmentation_diagnostics"
+        ),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_ground_pair_observability_policy",
+        broad_semantics.get("ground_pair_observability_policy"),
+        "minimum_3d_connecting_vector_distance",
+    )
+    numeric_exact(
+        "broad_replay_ground_pair_distance_m",
+        broad_semantics.get("minimum_ground_pair_distance_m"),
+        thresholds.ground_pair_guarded_distance_m,
+    )
+    at_least(
+        "broad_replay_ground_pair_guard_activated",
+        broad_semantics.get(
+            "observed_ground_pairs_below_minimum_distance_total"
+        ),
+        1,
+    )
+    at_most(
+        "broad_replay_ground_pair_guard_p95_fraction",
+        broad_semantics.get(
+            "observed_ground_pair_guard_fraction_p95"
+        ),
+        thresholds.maximum_ground_pair_guard_p95_fraction,
+    )
+    at_most(
+        "broad_replay_ground_pair_guard_maximum_fraction",
+        broad_semantics.get(
+            "observed_ground_pair_guard_fraction_maximum"
+        ),
+        thresholds.maximum_ground_pair_guard_fraction,
+    )
+    exact(
+        "broad_replay_ground_pair_zero_support_pixels",
+        broad_semantics.get(
+            "ground_guard_zero_support_observed_pixels_total"
+        ),
+        thresholds.maximum_ground_pair_zero_support_pixels,
+    )
+    for field in (
+        "processing_errors",
+        "processing_queue_drops",
+        "error_diagnostic_messages",
+    ):
+        exact(
+            f"broad_replay_{field}",
+            broad_data_flow.get(field),
+            0,
+        )
+    exact(
+        "broad_replay_source_path_present",
+        _resolved_path(broad_source.get("path")) is not None,
+        True,
+    )
+
+    ground_thresholds = _object(ground_pair_audit.get("thresholds"))
+    ground_metrics = _object(ground_pair_audit.get("metrics"))
+    ground_checks = _object(ground_pair_audit.get("checks"))
+    ground_hashes = _object(
+        ground_pair_audit.get("cloud_data_sequence_sha256")
+    )
+    zero_compatibility = _object(
+        ground_pair_audit.get("zero_threshold_compatibility")
+    )
+    zero_hashes = _object(
+        zero_compatibility.get("cloud_data_sequence_sha256")
+    )
+
+    exact(
+        "ground_pair_audit_schema",
+        ground_pair_audit.get("schema_version"),
+        2,
+    )
+    exact(
+        "ground_pair_audit_kind",
+        ground_pair_audit.get("artifact_kind"),
+        "stage_a_ground_pair_observability_ab",
+    )
+    exact(
+        "ground_pair_audit_accepted",
+        ground_pair_audit.get("accepted"),
+        True,
+    )
+    exact(
+        "ground_pair_audit_failures_empty",
+        ground_pair_audit.get("failures"),
+        [],
+    )
+    exact(
+        "ground_pair_audit_paired_frames",
+        ground_pair_audit.get("paired_frames"),
+        thresholds.ground_pair_audit_frames,
+    )
+    exact(
+        "ground_pair_same_semantic_stamp_cohort",
+        ground_checks.get("same_semantic_stamp_cohort"),
+        True,
+    )
+    first_stamp = ground_pair_audit.get("first_stamp_ns")
+    last_stamp = ground_pair_audit.get("last_stamp_ns")
+    exact(
+        "ground_pair_audit_stamp_bounds_valid",
+        (
+            isinstance(first_stamp, int)
+            and not isinstance(first_stamp, bool)
+            and isinstance(last_stamp, int)
+            and not isinstance(last_stamp, bool)
+            and first_stamp < last_stamp
+        ),
+        True,
+    )
+
+    numeric_exact(
+        "ground_pair_baseline_distance_m",
+        ground_thresholds.get("baseline_distance_m"),
+        thresholds.ground_pair_baseline_distance_m,
+    )
+    numeric_exact(
+        "ground_pair_guarded_distance_m",
+        ground_thresholds.get("guarded_distance_m"),
+        thresholds.ground_pair_guarded_distance_m,
+    )
+    exact(
+        "ground_pair_audit_minimum_frames",
+        ground_thresholds.get("minimum_frames"),
+        thresholds.ground_pair_audit_frames,
+    )
+    numeric_exact(
+        "ground_pair_audit_guard_p95_gate",
+        ground_thresholds.get("maximum_guard_p95_fraction"),
+        thresholds.maximum_ground_pair_guard_p95_fraction,
+    )
+    numeric_exact(
+        "ground_pair_audit_guard_maximum_gate",
+        ground_thresholds.get("maximum_guard_fraction"),
+        thresholds.maximum_ground_pair_guard_fraction,
+    )
+    numeric_exact(
+        "ground_pair_audit_changed_xyz_p95_gate",
+        ground_thresholds.get("maximum_changed_xyz_p95_fraction"),
+        thresholds.maximum_ground_pair_changed_xyz_p95_fraction,
+    )
+    numeric_exact(
+        "ground_pair_audit_changed_xyz_maximum_gate",
+        ground_thresholds.get("maximum_changed_xyz_fraction"),
+        thresholds.maximum_ground_pair_changed_xyz_fraction,
+    )
+    exact(
+        "ground_pair_audit_zero_support_gate",
+        ground_thresholds.get("maximum_zero_support_pixels"),
+        thresholds.maximum_ground_pair_zero_support_pixels,
+    )
+
+    at_most(
+        "ground_pair_guard_p95_fraction",
+        ground_metrics.get("guard_fraction_p95"),
+        thresholds.maximum_ground_pair_guard_p95_fraction,
+    )
+    at_most(
+        "ground_pair_guard_maximum_fraction",
+        ground_metrics.get("guard_fraction_maximum"),
+        thresholds.maximum_ground_pair_guard_fraction,
+    )
+    at_most(
+        "ground_pair_changed_xyz_p95_fraction",
+        ground_metrics.get("changed_xyz_fraction_p95"),
+        thresholds.maximum_ground_pair_changed_xyz_p95_fraction,
+    )
+    at_most(
+        "ground_pair_changed_xyz_maximum_fraction",
+        ground_metrics.get("changed_xyz_fraction_maximum"),
+        thresholds.maximum_ground_pair_changed_xyz_fraction,
+    )
+    exact(
+        "ground_pair_zero_support_pixels",
+        ground_metrics.get("zero_support_pixels"),
+        thresholds.maximum_ground_pair_zero_support_pixels,
+    )
+    per_sensor = _object(ground_metrics.get("per_sensor"))
+    exact(
+        "ground_pair_sensor_set",
+        sorted(per_sensor),
+        ["front", "left", "right"],
+    )
+    exact(
+        "ground_pair_per_sensor_zero_support",
+        {
+            sensor: _finite_number(
+                _object(per_sensor.get(sensor)).get(
+                    "zero_support_pixels"
+                )
+            )
+            for sensor in ("front", "left", "right")
+        },
+        {"front": 0.0, "left": 0.0, "right": 0.0},
+    )
+    at_least(
+        "ground_pair_observability_guard_activated",
+        sum(
+            value
+            for sensor in ("front", "left", "right")
+            if (
+                value := _finite_number(
+                    _object(per_sensor.get(sensor)).get(
+                        "observed_guarded_pairs"
+                    )
+                )
+            )
+            is not None
+        ),
+        1,
+    )
+
+    required_ground_checks = {
+        "zero_threshold_bit_for_bit_compatibility",
+        "same_semantic_stamp_cohort",
+        "minimum_paired_frames",
+        "guard_p95_fraction",
+        "guard_maximum_fraction",
+        "changed_xyz_p95_fraction",
+        "changed_xyz_maximum_fraction",
+        "zero_support_pixels",
+        "diagnostic_contract",
+    }
+    exact(
+        "ground_pair_required_checks_present_and_passed",
+        sorted(
+            name
+            for name in required_ground_checks
+            if ground_checks.get(name) is True
+        ),
+        sorted(required_ground_checks),
+    )
+    exact(
+        "ground_pair_all_reported_checks_passed",
+        bool(ground_checks)
+        and all(value is True for value in ground_checks.values()),
+        True,
+    )
+
+    exact(
+        "ground_pair_zero_threshold_compatibility_accepted",
+        zero_compatibility.get("accepted"),
+        True,
+    )
+    exact(
+        "ground_pair_zero_threshold_paired_frames",
+        zero_compatibility.get("paired_frames"),
+        thresholds.ground_pair_audit_frames,
+    )
+    exact(
+        "ground_pair_zero_threshold_same_semantic_stamp_cohort",
+        zero_compatibility.get("same_semantic_stamp_cohort"),
+        True,
+    )
+    exact(
+        "ground_pair_zero_threshold_bit_for_bit_cloud_data",
+        zero_compatibility.get("bit_for_bit_cloud_data_identical"),
+        True,
+    )
+    exact(
+        "ground_pair_zero_threshold_mismatched_stamps_empty",
+        zero_compatibility.get("mismatched_cloud_stamps"),
+        [],
+    )
+    exact(
+        "ground_pair_zero_threshold_failures_empty",
+        zero_compatibility.get("failures"),
+        [],
+    )
+    exact(
+        "ground_pair_cloud_hashes_well_formed",
+        {
+            "baseline": _valid_sha256(ground_hashes.get("baseline")),
+            "guarded": _valid_sha256(ground_hashes.get("guarded")),
+            "reference": _valid_sha256(zero_hashes.get("reference")),
+            "current": _valid_sha256(zero_hashes.get("current")),
+        },
+        {
+            "baseline": True,
+            "guarded": True,
+            "reference": True,
+            "current": True,
+        },
+    )
+    exact(
+        "ground_pair_zero_threshold_sequence_hashes_identical",
+        zero_hashes.get("current"),
+        zero_hashes.get("reference"),
+    )
+    exact(
+        "ground_pair_ab_baseline_hash_matches_compatible_current",
+        ground_hashes.get("baseline"),
+        zero_hashes.get("current"),
     )
 
     method = normal_primary.get("method", {})
@@ -282,12 +748,27 @@ def assess(
     primary_source_path = (
         primary_source.get("path") if isinstance(primary_source, dict) else None
     )
+    resolved_broad_source = _resolved_path(broad_source.get("path"))
     exact(
         "normal_sensitivity_same_source_bag",
         bool(normal_sensitivity)
         and primary_source_path is not None
         and all(path == primary_source_path for path in sensitivity_sources),
         True,
+    )
+    exact(
+        "normal_primary_matches_broad_replay_source",
+        _resolved_path(primary_source_path),
+        resolved_broad_source,
+    )
+    exact(
+        "normal_sensitivity_matches_broad_replay_source",
+        sorted(
+            path
+            for source in sensitivity_sources
+            if (path := _resolved_path(source)) is not None
+        ),
+        [resolved_broad_source] * len(normal_sensitivity),
     )
     exact(
         "normal_sensitivity_unique_parameter_sets",
@@ -396,6 +877,12 @@ def assess(
         opponent_thresholds.get("maximum_probable_mix_frames"),
         0,
     )
+    opponent_inputs = _object(opponent.get("inputs"))
+    exact(
+        "opponent_matches_broad_replay_source",
+        _resolved_path(opponent_inputs.get("stage_a_bag")),
+        resolved_broad_source,
+    )
 
     failures = [
         (
@@ -413,6 +900,8 @@ def assess(
             "human_labelled_ground_truth_available": False,
             "normal_knn_is_automated_geometric_proxy": True,
             "opponent_pose_is_transponder_derived_proxy": True,
+            "ground_pair_observability_is_same_cohort_ab_audit": True,
+            "zero_threshold_output_is_bit_for_bit_reference_checked": True,
             "map_required_for_stage_a": False,
         },
         "thresholds": asdict(thresholds),
@@ -435,6 +924,7 @@ def argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--assumptions", type=Path, required=True)
     parser.add_argument("--replay", type=Path, required=True)
+    parser.add_argument("--broad-replay", type=Path, required=True)
     parser.add_argument("--normal-primary", type=Path, required=True)
     parser.add_argument(
         "--normal-sensitivity",
@@ -444,6 +934,7 @@ def argument_parser() -> argparse.ArgumentParser:
         help="repeat for every frozen normal/PCA/KNN sensitivity report",
     )
     parser.add_argument("--opponent", type=Path, required=True)
+    parser.add_argument("--ground-pair-audit", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     return parser
 
@@ -451,9 +942,11 @@ def argument_parser() -> argparse.ArgumentParser:
 def _report_paths(arguments: argparse.Namespace) -> Iterable[Path]:
     yield arguments.assumptions
     yield arguments.replay
+    yield arguments.broad_replay
     yield arguments.normal_primary
     yield from arguments.normal_sensitivity
     yield arguments.opponent
+    yield arguments.ground_pair_audit
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -466,9 +959,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = assess(
             loaded[arguments.assumptions],
             loaded[arguments.replay],
+            loaded[arguments.broad_replay],
             loaded[arguments.normal_primary],
             [loaded[path] for path in arguments.normal_sensitivity],
             loaded[arguments.opponent],
+            loaded[arguments.ground_pair_audit],
         )
         result["inputs"] = [
             {"path": str(path.resolve()), "sha256": _sha256(path)}

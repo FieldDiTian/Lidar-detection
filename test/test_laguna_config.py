@@ -173,6 +173,11 @@ def test_laguna_range_image_and_paper_parameters(parameters):
     assert segmentation["ground_slope_threshold_rad"] == pytest.approx(
         math.radians(20.0)
     )
+    # Dataset/sensor observability adapter; this is deliberately separate from
+    # the paper's 20-degree semantic threshold.
+    assert segmentation["minimum_ground_pair_distance_m"] == pytest.approx(
+        0.0075
+    )
     assert segmentation["segment_beta_threshold_rad"] == pytest.approx(
         math.radians(2.5)
     )

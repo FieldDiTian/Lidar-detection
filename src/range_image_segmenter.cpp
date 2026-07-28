@@ -43,6 +43,7 @@ struct Cell {
   bool original_non_ground{false};
   bool ngrir_repaired{false};
   bool traversable{false};
+  bool ground_pair_below_minimum_distance{false};
 
   std::size_t representative_input_offset{kNoInputOffset};
   double x{std::numeric_limits<double>::quiet_NaN()};
@@ -91,6 +92,11 @@ void validateConfig(const RangeImageSegmentationConfig &config) {
       config.ground_slope_threshold_rad > kPi / 2.0) {
     throw std::invalid_argument(
         "ground_slope_threshold_rad must be in [0, pi/2]");
+  }
+  if (!finite(config.minimum_ground_pair_distance_m) ||
+      config.minimum_ground_pair_distance_m < 0.0) {
+    throw std::invalid_argument(
+        "minimum_ground_pair_distance_m must be finite and non-negative");
   }
   if (!finite(config.segment_beta_threshold_rad) ||
       config.segment_beta_threshold_rad < 0.0 ||
@@ -206,6 +212,27 @@ double localSavitzkyGolay(const std::vector<Cell> &cells,
   }
 
   return clampSlope(augmented[0U][3U]);
+}
+
+bool localWindowContainsGuardedPair(const std::vector<Cell> &cells,
+                                    std::size_t target_row, std::size_t column,
+                                    std::size_t rows, std::size_t columns,
+                                    std::size_t window) {
+  if (rows < 2U) {
+    return false;
+  }
+  const std::size_t angle_rows = rows - 1U;
+  const std::size_t half_window = window / 2U;
+  const std::size_t begin =
+      target_row > half_window ? target_row - half_window : 0U;
+  const std::size_t end = std::min(angle_rows - 1U, target_row + half_window);
+  for (std::size_t row = begin; row <= end; ++row) {
+    if (cells[flatIndex(row, column, columns)]
+            .ground_pair_below_minimum_distance) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool betaConnects(const Cell &first, const Cell &second,
@@ -511,6 +538,24 @@ SegmentationResult RangeImageSegmenter::segment(
         const double dy = first.y - second.y;
         const double dz = first.z - second.z;
         const double horizontal = std::hypot(dx, dy);
+        const double pair_distance = std::hypot(horizontal, dz);
+        // Equation (1) estimates the direction of the vector connecting two
+        // adjacent-layer returns.  When that vector is shorter than the
+        // sensor's spatial precision, its direction is not observable: tiny
+        // independent XYZ quantization errors can turn a flat surface into an
+        // arbitrary near-vertical slope.  The default threshold is zero, so
+        // this guard is an explicit sensor adapter rather than a hidden
+        // modification of the paper method.
+        // The precision contract applies only to two independent measured
+        // returns. Mean-filled cells are deterministic products of the
+        // paper's hole-fill step and must continue through Equation (1)
+        // unchanged.
+        if (first.observed && second.observed &&
+            pair_distance < config_.minimum_ground_pair_distance_m) {
+          first.ground_pair_below_minimum_distance = true;
+          ++result.stats.observed_ground_pairs_below_minimum_distance;
+          continue;
+        }
         if (horizontal <= kGeometryEpsilon &&
             std::abs(dz) <= kGeometryEpsilon) {
           continue;
@@ -528,6 +573,11 @@ SegmentationResult RangeImageSegmenter::segment(
                                config_.savitzky_golay_window);
         if (finite(cell.smoothed_slope)) {
           ++result.stats.smoothed_slope_samples;
+        } else if (cell.observed &&
+                   localWindowContainsGuardedPair(
+                       cells, row, column, rows, config_.columns,
+                       config_.savitzky_golay_window)) {
+          ++result.stats.ground_guard_zero_support_observed_pixels;
         }
       }
     }

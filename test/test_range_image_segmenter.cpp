@@ -23,6 +23,7 @@ RangeImageSegmentationConfig testConfig(std::size_t rows = 8U,
   config.max_azimuth_rad = 0.12;
   config.savitzky_golay_window = 5U;
   config.ground_slope_threshold_rad = 20.0 * kPi / 180.0;
+  config.minimum_ground_pair_distance_m = 0.0;
   config.segment_beta_threshold_rad = 2.5 * kPi / 180.0;
   config.ngrir_window = 9U;
   config.ngrir_max_range_difference_m = 5.0;
@@ -285,6 +286,120 @@ TEST(RangeImageSegmenterTest, GeometricSlopeSeparatesGroundFromWall) {
   EXPECT_GE(wall.labels_by_input[0U], 0);
   EXPECT_EQ(wall.labels_by_input[1U], kGroundLabel);
   EXPECT_NEAR(wall.debug.raw_slope_rad[8U], kPi / 2.0, 1.0e-12);
+}
+
+TEST(RangeImageSegmenterTest,
+     MinimumGroundPairDistanceRejectsOnlySubPrecisionVector) {
+  RangeImageSegmentationConfig baseline_config = testConfig(3U, 8U);
+  baseline_config.savitzky_golay_window = 3U;
+  const std::size_t column = 3U;
+  const double azimuth = azimuthForColumn(baseline_config, column);
+
+  // The first two returns differ by only 8 mm in 3D but independent
+  // horizontal/vertical quantization makes their connecting vector exceed the
+  // 20-degree slope threshold. The third return provides an observable,
+  // horizontal support sample for the local SG estimate.
+  const std::vector<PointXYZIR> points{
+      makePoint(10.000, 0.006, azimuth, 0U, 10.0, 0U),
+      makePoint(10.006, 0.001, azimuth, 1U, 10.0, 1U),
+      makePoint(15.006, 0.001, azimuth, 2U, 10.0, 2U),
+  };
+  const SegmentationResult baseline =
+      RangeImageSegmenter(baseline_config).segment(points);
+  const std::size_t first_pixel = column;
+  ASSERT_TRUE(std::isfinite(baseline.debug.raw_slope_rad[first_pixel]));
+  EXPECT_GT(baseline.debug.raw_slope_rad[first_pixel],
+            baseline_config.ground_slope_threshold_rad);
+  EXPECT_EQ(baseline.stats.observed_ground_pairs_below_minimum_distance, 0U);
+
+  RangeImageSegmentationConfig guarded_config = baseline_config;
+  guarded_config.minimum_ground_pair_distance_m = 0.01;
+  const SegmentationResult guarded =
+      RangeImageSegmenter(guarded_config).segment(points);
+  EXPECT_FALSE(std::isfinite(guarded.debug.raw_slope_rad[first_pixel]));
+  EXPECT_EQ(guarded.stats.observed_ground_pairs_below_minimum_distance, 1U);
+  EXPECT_EQ(guarded.stats.ground_guard_zero_support_observed_pixels, 0U);
+  EXPECT_TRUE(std::isfinite(guarded.debug.smoothed_slope_rad[first_pixel]));
+  EXPECT_EQ(guarded.labels_by_input[0U], kGroundLabel);
+  EXPECT_EQ(guarded.labels_by_input[1U], kGroundLabel);
+  EXPECT_EQ(guarded.labels_by_input[2U], kGroundLabel);
+}
+
+TEST(RangeImageSegmenterTest,
+     MinimumGroundPairDistanceUsesStrictLowerBoundaryAndPreservesWall) {
+  RangeImageSegmentationConfig config = testConfig(2U, 8U);
+  config.savitzky_golay_window = 1U;
+  config.minimum_ground_pair_distance_m = 0.01;
+  const double ground_azimuth = azimuthForColumn(config, 2U);
+  std::vector<PointXYZIR> boundary_ground{
+      makePoint(10.0, 0.0, ground_azimuth, 0U, 10.0, 0U),
+      makePoint(10.01, 0.0, ground_azimuth, 1U, 10.0, 1U),
+  };
+  // Make the connecting vector exactly equal to the configured double value
+  // so this test binds the strict '<' boundary without trigonometric
+  // round-off from makePoint().
+  boundary_ground[0U].x = 0.0;
+  boundary_ground[0U].y = 0.0;
+  boundary_ground[0U].range = 10.0;
+  boundary_ground[1U].x = config.minimum_ground_pair_distance_m;
+  boundary_ground[1U].y = 0.0;
+  boundary_ground[1U].range = 10.01;
+  const SegmentationResult boundary =
+      RangeImageSegmenter(config).segment(boundary_ground);
+  EXPECT_TRUE(std::isfinite(boundary.debug.raw_slope_rad[2U]));
+  EXPECT_EQ(boundary.stats.observed_ground_pairs_below_minimum_distance, 0U);
+
+  const double wall_azimuth = azimuthForColumn(config, 6U);
+  const std::vector<PointXYZIR> wall{
+      makePoint(20.0, 0.02, wall_azimuth, 0U, 10.0, 2U),
+      makePoint(20.0, 0.00, wall_azimuth, 1U, 10.0, 3U),
+  };
+  const SegmentationResult wall_result =
+      RangeImageSegmenter(config).segment(wall);
+  EXPECT_TRUE(std::isfinite(wall_result.debug.raw_slope_rad[6U]));
+  EXPECT_NEAR(wall_result.debug.raw_slope_rad[6U], kPi / 2.0, 1.0e-12);
+  EXPECT_GE(wall_result.labels_by_input[0U], 0);
+  EXPECT_EQ(wall_result.stats.observed_ground_pairs_below_minimum_distance, 0U);
+}
+
+TEST(RangeImageSegmenterTest,
+     MinimumGroundPairDistanceLeavesMeanFilledPairsOnPaperPath) {
+  RangeImageSegmentationConfig config = testConfig(3U, 8U);
+  config.savitzky_golay_window = 1U;
+  config.minimum_ground_pair_distance_m = 0.01;
+  const std::size_t column = 3U;
+  const double azimuth = azimuthForColumn(config, column);
+  const std::vector<PointXYZIR> points{
+      makePoint(10.000, 0.006, azimuth, 0U, 10.0, 0U),
+      makePoint(10.012, 0.000, azimuth, 2U, 10.0, 1U),
+  };
+  const std::vector<double> layer_medians{
+      points[0U].elevation,
+      0.5 * (points[0U].elevation + points[1U].elevation),
+      points[1U].elevation,
+  };
+
+  const SegmentationResult result =
+      RangeImageSegmenter(config).segment(points, layer_medians);
+
+  ASSERT_EQ(result.stats.column_hole_fills, 1U);
+  EXPECT_EQ(result.stats.observed_ground_pairs_below_minimum_distance, 0U);
+  EXPECT_TRUE(std::isfinite(result.debug.raw_slope_rad[column]));
+  EXPECT_TRUE(
+      std::isfinite(result.debug.raw_slope_rad[config.columns + column]));
+}
+
+TEST(RangeImageSegmenterTest, RejectsInvalidMinimumGroundPairDistance) {
+  RangeImageSegmentationConfig negative = testConfig();
+  negative.minimum_ground_pair_distance_m = -0.01;
+  EXPECT_THROW(static_cast<void>(RangeImageSegmenter{negative}),
+               std::invalid_argument);
+
+  RangeImageSegmentationConfig non_finite = testConfig();
+  non_finite.minimum_ground_pair_distance_m =
+      std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(static_cast<void>(RangeImageSegmenter{non_finite}),
+               std::invalid_argument);
 }
 
 TEST(RangeImageSegmenterTest, NgrirBridgesOnlySimilarDepthComponents) {

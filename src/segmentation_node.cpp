@@ -242,6 +242,9 @@ private:
                      "segmentation.savitzky_golay_window");
     segmentation_config.ground_slope_threshold_rad = declare_parameter<double>(
         "segmentation.ground_slope_threshold_rad", 0.3490658503988659);
+    segmentation_config.minimum_ground_pair_distance_m =
+        declare_parameter<double>("segmentation.minimum_ground_pair_distance_m",
+                                  0.0);
     segmentation_config.segment_beta_threshold_rad = declare_parameter<double>(
         "segmentation.segment_beta_threshold_rad", 0.04363323129985824);
     segmentation_config.ngrir_window = checked_size(
@@ -878,6 +881,11 @@ private:
               "highest_reflectance_unique_return");
     add_value(status, "column_hole_fill_policy",
               "nearest_same_column_non_empty_arithmetic_mean");
+    add_value(status, "ground_pair_observability_policy",
+              "minimum_3d_connecting_vector_distance");
+    add_value(
+        status, "minimum_ground_pair_distance_m",
+        number_string(segmenter_->config().minimum_ground_pair_distance_m));
 
     for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
       const auto prefix = sensors_[sensor].name + ".";
@@ -910,6 +918,22 @@ private:
           status, prefix + "ground_points",
           count_string(
               sensor_results[sensor].segmentation.stats.ground_input_points));
+      add_value(
+          status, prefix + "raw_slope_samples",
+          count_string(
+              sensor_results[sensor].segmentation.stats.raw_slope_samples));
+      add_value(
+          status, prefix + "observed_ground_pairs_below_minimum_distance",
+          count_string(sensor_results[sensor]
+                           .segmentation.stats
+                           .observed_ground_pairs_below_minimum_distance));
+      add_value(status, prefix + "ground_guard_zero_support_observed_pixels",
+                count_string(sensor_results[sensor]
+                                 .segmentation.stats
+                                 .ground_guard_zero_support_observed_pixels));
+      add_value(status, prefix + "smoothed_slope_samples",
+                count_string(sensor_results[sensor]
+                                 .segmentation.stats.smoothed_slope_samples));
       add_value(
           status, prefix + "pixel_collisions",
           count_string(

@@ -169,8 +169,17 @@ Per sensor, in parallel:
    use the nearest observed point above and below, or copy the sole available
    side at a column boundary. This interpretation is not claimed to be the
    authors' unique unpublished implementation.
-5. Compute adjacent-layer ground slope and apply a column-wise
-   Savitzky–Golay window.
+5. Compute adjacent-layer ground slope from the 3D connecting vector and apply
+   a column-wise Savitzky–Golay window. Laguna's 64-layer Iris stream can place
+   two distinct observed returns only a few millimetres apart on the same
+   surface; below the sensor's spatial precision the direction of that vector
+   is not observable. For two **observed** returns only, a connecting-vector
+   length strictly below `0.0075 m` is therefore recorded as an unavailable
+   Equation (1) sample. Mean-filled cells retain the paper path. This is a
+   Laguna input-observability adapter, not a paper threshold. Setting it to
+   zero disables the adapter; on the audited 40-frame cohort, the clustered
+   `PointCloud2.data` sequence then matches the frozen pre-change reference
+   bit-for-bit.
 6. Mark slopes above `thgnd` as non-ground; the final row is ground by default.
 7. Apply Non-Ground Range Image Reparation (NGRIR) horizontally. For every
    candidate cell and every equal offset `k` in the half-window, accept only an
@@ -195,6 +204,8 @@ cluster threshold:      2.5 deg
 NGRIR window:           9
 NGRIR depth threshold:  5.0 m
 cross-sensor merge:      1.80 m
+Laguna observed-pair
+minimum 3D baseline:      0.0075 m  (input adapter, not paper)
 ```
 
 For NGRIR, window `9` means offsets `k=1..4`, not a radius of nine.
@@ -203,6 +214,16 @@ virtual BFS bridge only: an observed ground return at that pixel remains ground
 and does not inherit the virtual label. Output point class `3`
 (`kNgrirRecovered`) is reserved for schema compatibility and is not emitted by
 the current bridge-only implementation.
+
+Candidate values came from the frozen
+`0/2.5/5/7.5/10/12.5/15/20 mm` grid without using point class, target ROI, or
+Stage B output. The retained broad-window artifacts directly bind `7.5 mm`
+and `10 mm`. The frozen scope gates require the affected observed-pair
+fraction to remain at or below `1%` p95 and `2%` maximum, with zero observed
+pixels losing all local SG support. The 500-frame `10 mm` run failed those
+scope gates; `7.5 mm` passed. A separate 40-frame A/B report requires the
+threshold-zero output to match the frozen threshold-zero PointCloud2 stream
+bit-for-bit before any guarded delta can be accepted.
 
 ### Stage A evaluation evidence and limits
 
@@ -234,7 +255,8 @@ Stage A cannot pass until:
 
 - schema/frame/time/FOV/extrinsic audits pass for all three topics;
 - formula-level synthetic tests pass for ground, wall, gap repair, depth
-  discontinuity, and cross-sensor seam merging;
+  discontinuity, sub-precision observed pairs, the strict distance boundary,
+  mean-filled-pair preservation, and cross-sensor seam merging;
 - all three real inputs are received and accounted independently;
 - output labels, non-ground points, clusters, latency, dropped frames, and
   synchronization skew are recorded;
@@ -247,8 +269,12 @@ Stage A cannot pass until:
 - the final broad-window proxy results and the final full `colcon` suite pass,
   and the tracked Stage A acceptance record contains the exact commands and
   artifact values;
+- the paired observability audit proves a common semantic-stamp cohort,
+  bit-for-bit threshold-zero compatibility, local guarded changes, the
+  frozen `1%/2%` scope limits, and zero unsupported observed pixels;
 - `scripts/assess_stage_a_acceptance.py` accepts the final assumption, replay,
-  primary normal+KNN, five frozen sensitivity, and broad opponent reports.
+  paired observability, primary normal+KNN, five frozen sensitivity, and broad
+  opponent reports.
   Its `accepted=true` is the required combined engineering gate, while still
   not constituting evaluation against human ground truth.
 
@@ -267,6 +293,12 @@ The paper's dimensional contract is mixed rather than uniformly 2D or 3D:
   height; detection Z is zero, and no vehicle-height gate is permitted.
 - Stage C uses the paper's planar CVTR state
   `[x, y, v, course, yaw_rate]`.
+
+Stage A's `/lidar_detection/cluster_markers` uses a 3D axis-aligned `CUBE`
+only as a translucent segmentation-debug AABB (`segmentation_aabb`). It does
+not participate in classification or pose estimation and must not be labelled
+as a detected-vehicle box in Foxglove. Stage B vehicle markers must instead use
+the paper-aligned planar fixed-`W/L` rectangle and heading arrow at `z=0`.
 
 This is stated directly in the paper rather than inferred from our wire format:
 the introduction calls the pipeline output the target's “2D pose”; Section

@@ -33,6 +33,10 @@ PIXEL_COLLISION_POLICY = "highest_reflectance_unique_return"
 COLUMN_HOLE_FILL_POLICY = (
     "nearest_same_column_non_empty_arithmetic_mean"
 )
+GROUND_PAIR_OBSERVABILITY_POLICY = (
+    "minimum_3d_connecting_vector_distance"
+)
+LAGUNA_MINIMUM_GROUND_PAIR_DISTANCE_M = 0.0075
 
 INPUT_TOPICS = {
     "front": "/luminar_front/points",
@@ -67,6 +71,12 @@ class Thresholds:
     max_processing_errors: int = 0
     max_algorithm_p95_ms: float = 100.0
     max_sync_skew_ms: float = 1.0
+    expected_minimum_ground_pair_distance_m: float = (
+        LAGUNA_MINIMUM_GROUND_PAIR_DISTANCE_M
+    )
+    max_observed_ground_pair_guard_p95_fraction: float = 0.01
+    max_observed_ground_pair_guard_fraction: float = 0.02
+    max_ground_guard_zero_support_observed_pixels: int = 0
 
 
 @dataclass(frozen=True)
@@ -106,6 +116,15 @@ def _positive_float(value: str) -> float:
     parsed = float(value)
     if not math.isfinite(parsed) or parsed <= 0.0:
         raise argparse.ArgumentTypeError("value must be finite and positive")
+    return parsed
+
+
+def _non_negative_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed < 0.0:
+        raise argparse.ArgumentTypeError(
+            "value must be finite and non-negative"
+        )
     return parsed
 
 
@@ -372,20 +391,41 @@ def _latest_complete_diagnostic(
 
 def _paper_semantics(
     diagnostics: Sequence[DiagnosticObservation],
+    thresholds: Thresholds,
 ) -> dict[str, Any]:
     """Verify the strict Section III-A policy and point accounting per frame."""
 
     accounting_frames = 0
     policy_frames = 0
+    observability_frames = 0
     failures: list[str] = []
     collision_total = 0
     discarded_total = 0
+    observed_guarded_pair_total = 0
+    zero_support_total = 0
+    guarded_pair_fractions: list[float] = []
     for frame_index, diagnostic in enumerate(diagnostics):
         values = diagnostic.values
+        try:
+            minimum_pair_distance = float(
+                values["minimum_ground_pair_distance_m"]
+            )
+        except (KeyError, TypeError, ValueError):
+            minimum_pair_distance = None
         policies_match = (
             values.get("pixel_collision_policy") == PIXEL_COLLISION_POLICY
             and values.get("column_hole_fill_policy")
             == COLUMN_HOLE_FILL_POLICY
+            and values.get("ground_pair_observability_policy")
+            == GROUND_PAIR_OBSERVABILITY_POLICY
+            and minimum_pair_distance is not None
+            and math.isfinite(minimum_pair_distance)
+            and math.isclose(
+                minimum_pair_distance,
+                thresholds.expected_minimum_ground_pair_distance_m,
+                rel_tol=0.0,
+                abs_tol=1.0e-9,
+            )
         )
         if policies_match:
             policy_frames += 1
@@ -393,6 +433,7 @@ def _paper_semantics(
             failures.append(f"diagnostic {frame_index} policy mismatch")
 
         frame_accounting = True
+        frame_observability = True
         for sensor in INPUT_TOPICS:
             valid = _parse_counter(values, f"{sensor}.valid_points")
             clustered = _parse_counter(values, f"{sensor}.clustered_points")
@@ -400,6 +441,21 @@ def _paper_semantics(
             collisions = _parse_counter(values, f"{sensor}.pixel_collisions")
             discarded = _parse_counter(
                 values, f"{sensor}.discarded_collision_points"
+            )
+            raw_slope_samples = _parse_counter(
+                values, f"{sensor}.raw_slope_samples"
+            )
+            observed_guarded_pairs = _parse_counter(
+                values,
+                f"{sensor}."
+                "observed_ground_pairs_below_minimum_distance",
+            )
+            zero_support = _parse_counter(
+                values,
+                f"{sensor}.ground_guard_zero_support_observed_pixels",
+            )
+            smoothed_slope_samples = _parse_counter(
+                values, f"{sensor}.smoothed_slope_samples"
             )
             if (
                 valid is None
@@ -417,21 +473,65 @@ def _paper_semantics(
                 continue
             collision_total += collisions
             discarded_total += discarded
+            if (
+                raw_slope_samples is None
+                or observed_guarded_pairs is None
+                or zero_support is None
+                or smoothed_slope_samples is None
+                or raw_slope_samples + observed_guarded_pairs <= 0
+                or smoothed_slope_samples <= 0
+            ):
+                frame_observability = False
+                failures.append(
+                    f"diagnostic {frame_index} {sensor} ground-pair "
+                    "observability fields missing or invalid"
+                )
+                continue
+            observed_guarded_pair_total += observed_guarded_pairs
+            zero_support_total += zero_support
+            guarded_pair_fractions.append(
+                observed_guarded_pairs
+                / (raw_slope_samples + observed_guarded_pairs)
+            )
         if frame_accounting:
             accounting_frames += 1
+        if frame_observability:
+            observability_frames += 1
 
     return {
         "pixel_collision_policy": PIXEL_COLLISION_POLICY,
         "column_hole_fill_policy": COLUMN_HOLE_FILL_POLICY,
+        "ground_pair_observability_policy": (
+            GROUND_PAIR_OBSERVABILITY_POLICY
+        ),
+        "minimum_ground_pair_distance_m": (
+            thresholds.expected_minimum_ground_pair_distance_m
+        ),
         "diagnostic_frames": len(diagnostics),
         "policy_verified_frames": policy_frames,
         "accounting_verified_frames": accounting_frames,
+        "observability_verified_frames": observability_frames,
         "pixel_collisions_total": collision_total,
         "discarded_collision_points_total": discarded_total,
+        "observed_ground_pairs_below_minimum_distance_total": (
+            observed_guarded_pair_total
+        ),
+        "ground_guard_zero_support_observed_pixels_total": (
+            zero_support_total
+        ),
+        "observed_ground_pair_guard_fraction_p95": percentile(
+            guarded_pair_fractions, 0.95
+        ),
+        "observed_ground_pair_guard_fraction_maximum": (
+            max(guarded_pair_fractions)
+            if guarded_pair_fractions
+            else None
+        ),
         "all_verified": (
             bool(diagnostics)
             and policy_frames == len(diagnostics)
             and accounting_frames == len(diagnostics)
+            and observability_frames == len(diagnostics)
             and not failures
         ),
         "failures": failures,
@@ -547,7 +647,7 @@ def build_summary(
 
     checks: dict[str, dict[str, Any]] = {}
     failures: list[str] = []
-    paper_semantics = _paper_semantics(diagnostics)
+    paper_semantics = _paper_semantics(diagnostics, thresholds)
     for sensor, count in node_input_counts.items():
         _check(
             checks,
@@ -708,6 +808,55 @@ def build_summary(
         "strict Section III-A policy/accounting diagnostics are incomplete "
         f"or inconsistent: {paper_semantics['failures']}",
     )
+    guard_p95_fraction = paper_semantics[
+        "observed_ground_pair_guard_fraction_p95"
+    ]
+    _check(
+        checks,
+        failures,
+        "observed_ground_pair_guard_p95_fraction",
+        guard_p95_fraction,
+        "<=",
+        thresholds.max_observed_ground_pair_guard_p95_fraction,
+        guard_p95_fraction is not None
+        and guard_p95_fraction
+        <= thresholds.max_observed_ground_pair_guard_p95_fraction,
+        "observed ground-pair guard p95 fraction is missing or exceeds "
+        f"{thresholds.max_observed_ground_pair_guard_p95_fraction:.3f}: "
+        f"{guard_p95_fraction}",
+    )
+    guard_maximum_fraction = paper_semantics[
+        "observed_ground_pair_guard_fraction_maximum"
+    ]
+    _check(
+        checks,
+        failures,
+        "observed_ground_pair_guard_maximum_fraction",
+        guard_maximum_fraction,
+        "<=",
+        thresholds.max_observed_ground_pair_guard_fraction,
+        guard_maximum_fraction is not None
+        and guard_maximum_fraction
+        <= thresholds.max_observed_ground_pair_guard_fraction,
+        "observed ground-pair guard maximum fraction is missing or exceeds "
+        f"{thresholds.max_observed_ground_pair_guard_fraction:.3f}: "
+        f"{guard_maximum_fraction}",
+    )
+    zero_support_total = paper_semantics[
+        "ground_guard_zero_support_observed_pixels_total"
+    ]
+    _check(
+        checks,
+        failures,
+        "ground_guard_zero_support_observed_pixels",
+        zero_support_total,
+        "<=",
+        thresholds.max_ground_guard_zero_support_observed_pixels,
+        zero_support_total
+        <= thresholds.max_ground_guard_zero_support_observed_pixels,
+        "ground-pair guard produced unsupported observed pixels: "
+        f"{zero_support_total}",
+    )
 
     return {
         "schema_version": 2,
@@ -830,6 +979,26 @@ def create_argument_parser() -> argparse.ArgumentParser:
         type=_positive_float,
         default=Thresholds.max_sync_skew_ms,
     )
+    parser.add_argument(
+        "--expected-minimum-ground-pair-distance-m",
+        type=_non_negative_float,
+        default=Thresholds.expected_minimum_ground_pair_distance_m,
+    )
+    parser.add_argument(
+        "--max-observed-ground-pair-guard-p95-fraction",
+        type=_rate,
+        default=Thresholds.max_observed_ground_pair_guard_p95_fraction,
+    )
+    parser.add_argument(
+        "--max-observed-ground-pair-guard-fraction",
+        type=_rate,
+        default=Thresholds.max_observed_ground_pair_guard_fraction,
+    )
+    parser.add_argument(
+        "--max-ground-guard-zero-support-observed-pixels",
+        type=_non_negative_int,
+        default=Thresholds.max_ground_guard_zero_support_observed_pixels,
+    )
     return parser
 
 
@@ -847,6 +1016,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_processing_errors=arguments.max_processing_errors,
         max_algorithm_p95_ms=arguments.max_algorithm_p95_ms,
         max_sync_skew_ms=arguments.max_sync_skew_ms,
+        expected_minimum_ground_pair_distance_m=(
+            arguments.expected_minimum_ground_pair_distance_m
+        ),
+        max_observed_ground_pair_guard_p95_fraction=(
+            arguments.max_observed_ground_pair_guard_p95_fraction
+        ),
+        max_observed_ground_pair_guard_fraction=(
+            arguments.max_observed_ground_pair_guard_fraction
+        ),
+        max_ground_guard_zero_support_observed_pixels=(
+            arguments.max_ground_guard_zero_support_observed_pixels
+        ),
     )
 
     try:

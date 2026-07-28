@@ -42,7 +42,13 @@ struct RangeImageSegmentationConfig {
 
   /// Odd Savitzky-Golay window; a quadratic fit is used when possible.
   std::size_t savitzky_golay_window{5U};
-  double ground_slope_threshold_rad{0.3490658503988659};  // 20 degrees
+  double ground_slope_threshold_rad{0.3490658503988659}; // 20 degrees
+  /// Do not estimate the direction in Equation (1) from two observed returns
+  /// whose connecting vector is shorter than this spatial baseline. Mean-
+  /// filled cells retain the paper path. Zero preserves the equation exactly;
+  /// a positive value must be justified by the sensor's range precision and
+  /// disclosed as an input adaptation.
+  double minimum_ground_pair_distance_m{0.0};
   double segment_beta_threshold_rad{0.04363323129985824}; // 2.5 degrees
 
   /// Odd horizontal window width centered on the candidate NGRIR cell. A
@@ -106,6 +112,13 @@ struct SegmentationStats {
   std::size_t column_hole_fills{0U};
 
   std::size_t raw_slope_samples{0U};
+  std::size_t observed_ground_pairs_below_minimum_distance{0U};
+  /// Observed, non-bottom pixels whose SG neighborhood lost every raw slope
+  /// sample and contained at least one pair rejected by the distance guard.
+  /// A non-zero value means the adapter removed all local Equation (1)
+  /// support and must fail dataset acceptance rather than silently suppressing
+  /// points as ground.
+  std::size_t ground_guard_zero_support_observed_pixels{0U};
   std::size_t smoothed_slope_samples{0U};
   std::size_t ground_pixels{0U};
   std::size_t non_ground_pixels{0U};

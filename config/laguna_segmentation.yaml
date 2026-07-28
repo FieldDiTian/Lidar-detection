@@ -47,6 +47,14 @@ laguna_segmentation:
       # Paper Table I / Section III-A.
       savitzky_golay_window: 5
       ground_slope_threshold_rad: 0.3490658503988659  # 20 degrees
+      # Laguna sensor observability adapter, not a paper threshold. Both the
+      # paper's Luminar Hydra and Laguna's Luminar Iris specify 1 cm range
+      # precision. Eq. (1)'s direction between two observed returns is not
+      # observable below one precision interval; mean-filled cells stay on the
+      # paper path. In the retained 500-frame sensitivity evidence, 7.5 mm
+      # satisfies the frozen 1% p95 / 2% maximum targetedness gates while
+      # 10 mm fails. Zero disables the guard exactly.
+      minimum_ground_pair_distance_m: 0.0075
       segment_beta_threshold_rad: 0.04363323129985824  # 2.5 degrees
       ngrir_window: 9
       ngrir_max_range_difference_m: 5.0

@@ -65,11 +65,13 @@ See [the methodology alignment](docs/methodology_alignment.md) for the frozen
 paper interpretation, measured Laguna input contract, known evidence gaps, and
 stage gates.
 
-Current status: **Stage A is accepted after a strict-paper corrective
-replay.** Each Range Image pixel now retains only its highest-reflectance
-return, empty cells use the disclosed same-column arithmetic-mean policy, and
-fresh Laguna replay, quality-proxy, sensitivity, and isolated Stage A tests
-all pass. See
+Current status: **Stage A is accepted after a strict-paper and Laguna
+observability corrective replay.** Each Range Image pixel retains only its
+highest-reflectance return, empty cells use the disclosed same-column
+arithmetic-mean policy, and Equation (1) rejects only observed-return
+connecting vectors shorter than the frozen `7.5 mm` Laguna spatial-baseline
+adapter. Fresh replay, paired threshold-zero compatibility, broad
+quality-proxy, sensitivity, and isolated Stage A tests all pass. See
 [the Stage A acceptance record](docs/stage_a_acceptance.md) for the exact
 scope and evidence. Stage B may proceed only from the dedicated corrective
 Stage A commit.
@@ -89,6 +91,9 @@ export DECODED_LIDAR_BAG="${LAGUNA_ROOT}/prep_bag/ls_jul_26_3lidar_decoded"
 export RAW_VEHICLE_BAG="${LAGUNA_ROOT}/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap"
 export STAGE_A_PERF_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_perf_final"
 export STAGE_A_QUALITY_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_multiwindow_final"
+export STAGE_A_ZERO_REFERENCE_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_ground_pair_zero_reference"
+export STAGE_A_ZERO_CURRENT_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_ground_pair_zero_current"
+export STAGE_A_GUARDED_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_ground_pair_guarded"
 ```
 
 ### Source, build, and test
@@ -224,6 +229,9 @@ ros2 bag record \
   --output "${STAGE_A_QUALITY_BAG}" \
   /clock \
   /lidar_detection/segmented_points \
+  /lidar_detection/non_ground_points \
+  /lidar_detection/clustered_non_ground_points \
+  /lidar_detection/cluster_markers \
   /lidar_detection/segmentation_diagnostics \
   /lidar_detection/segmentation_latency_ms
 ```
@@ -248,9 +256,55 @@ for OFFSET_S in 100 500 800 950 1058 1150 1300 1450 1580 1628; do
 done
 ```
 
-Stop the recorder cleanly after the final window. Verify that
-`/lidar_detection/segmented_points` contains exactly 100 messages before using
-this bag in the quality evaluators.
+Stop the recorder cleanly after the final window. Verify that the diagnostics,
+latency, and compact cluster topics contain `500` messages and each decimated
+visualization topic contains exactly `100` messages. Gate the complete broad
+run separately from the formal ten-second run:
+
+```bash
+python3 scripts/summarize_stage_a_replay.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  --output stage_a_artifacts/stage_a_broad_final_acceptance.json
+```
+
+### Equation (1) observability A/B audit
+
+The paper has no minimum connecting-vector parameter. Laguna's 64-layer Iris
+stream nevertheless contains adjacent observed returns separated by only a
+few millimetres, below the sensor's spatial precision. The configured
+`7.5 mm` value is therefore an input-observability adapter, not a replacement
+for the paper's `20 deg` ground threshold.
+
+Record the compact cluster cloud, diagnostics, and latency over the same
+four-second source window (`--start-offset 1268.8`) for:
+
+1. a frozen pre-change threshold-zero reference;
+2. the current code with
+   `segmentation.minimum_ground_pair_distance_m:=0`;
+3. the current Laguna configuration (`0.0075 m`).
+
+Then run the fail-closed paired audit:
+
+```bash
+python3 scripts/audit_stage_a_ground_pair_guard.py \
+  "${STAGE_A_ZERO_CURRENT_BAG}" \
+  "${STAGE_A_GUARDED_BAG}" \
+  --zero-threshold-reference "${STAGE_A_ZERO_REFERENCE_BAG}" \
+  --source-bag "${DECODED_LIDAR_BAG}" \
+  --source-start-offset-s 1268.8 \
+  --source-duration-s 4.0 \
+  --qos-profile \
+    "${LIDAR_DETECTION_ROOT}/config/laguna_replay_reliable_qos.yaml" \
+  --output stage_a_artifacts/stage_a_ground_pair_final_ab.json
+```
+
+The report must show `40/40` identical semantic stamps, bit-for-bit identical
+threshold-zero PointCloud2 data, guarded-pair p95/maximum fractions no greater
+than `1%/2%`, changed-XYZ p95/maximum fractions no greater than `1%/2%`, and
+zero observed pixels without local SG support. The frozen threshold-zero
+reference is deliberately a pre-change artifact; when changing this algorithm
+again, capture that reference before editing rather than comparing two runs of
+the new implementation.
 
 ### Three quality evaluators
 
@@ -354,6 +408,8 @@ source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
 python3 scripts/assess_stage_a_acceptance.py \
   --assumptions stage_a_artifacts/assumption_audit.json \
   --replay stage_a_artifacts/stage_a_perf_final_acceptance.json \
+  --broad-replay stage_a_artifacts/stage_a_broad_final_acceptance.json \
+  --ground-pair-audit stage_a_artifacts/stage_a_ground_pair_final_ab.json \
   --normal-primary stage_a_artifacts/stage_a_final_normal_knn.json \
   --normal-sensitivity \
     stage_a_artifacts/stage_a_final_normal_sensitivity_default.json \
@@ -370,12 +426,14 @@ python3 scripts/assess_stage_a_acceptance.py \
 ```
 
 This is the only machine-readable combined Stage A verdict. It fail-closes on
-the input contract, replay result, proxy provenance, normal+KNN coverage and
-non-ground metrics, all three sensor F1 values, all five sensitivities,
-sensitivity F1 span, common broad-bag provenance, unique parameter sets, broad
-opponent frame/ROI requirements, and every opponent hard check. It still
-reports engineering acceptance against automated proxies, not accuracy against
-human ground truth.
+the input contract; formal and 500-frame broad replay results; the paired
+threshold-zero/guarded audit; the `7.5 mm`, `1%/2%`, and zero-support
+observability contract; proxy provenance; normal+KNN coverage and non-ground
+metrics; all three sensor F1 values; all five sensitivities; sensitivity F1
+span; common broad-bag provenance; unique parameter sets; broad opponent
+frame/ROI requirements; and every opponent hard check. It still reports
+engineering acceptance against automated proxies, not accuracy against human
+ground truth.
 
 ### Exit codes and interpretation
 
@@ -383,6 +441,7 @@ human ground truth.
 |---|---|---|---|
 | assumptions audit | audited contract passed | input/audit failure | not used |
 | replay summary | performance/data-flow gates passed | invalid or unreadable input | a gate failed |
+| paired ground observability audit | threshold-zero compatibility and guarded scope passed | invalid or unreadable input | a gate failed |
 | normal+KNN proxy | valid report produced | evaluator/input failure | not used |
 | ground advisory proxy | configured advisory gates passed | evaluator/input failure | an advisory gate failed |
 | opponent pose proxy | configured proxy gates passed | evaluator/input failure | a proxy gate failed |

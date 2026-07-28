@@ -116,6 +116,7 @@ install(
   PROGRAMS
     scripts/assess_stage_a_acceptance.py
     scripts/audit_laguna_assumptions.py
+    scripts/audit_stage_a_ground_pair_guard.py
     scripts/evaluate_stage_a_ground_quality.py
     scripts/evaluate_stage_a_normal_knn.py
     scripts/evaluate_stage_a_opponent_proxy.py
@@ -166,6 +167,10 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_a_ground_quality
     test/test_stage_a_ground_quality.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_a_ground_pair_guard
+    test/test_stage_a_ground_pair_guard.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   ament_add_pytest_test(test_stage_a_opponent_proxy
