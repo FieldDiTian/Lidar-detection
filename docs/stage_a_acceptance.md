@@ -59,7 +59,9 @@ the Stage A verdict.
 - Virtual NGRIR cells may join a BFS component but never relabel an observed
   ground return. Output class `3` is reserved and is not emitted.
 - Four-neighbour clustering uses `2.5 deg`; configured cross-sensor seam
-  merging uses `1.8 m` after transforming all sensors to `base_link`.
+  merging uses `1.8 m` after transforming all sensors to `base_link`. The
+  front-left, front-right, and left-right rear neighboring seams are all
+  enabled, as required by paper Section III-A.
 - The opponent proxy shifts both ego and opponent CG poses rearward by
   `1.248 m` along their own headings before forming the reference prism.
 
@@ -72,6 +74,7 @@ the Stage A verdict.
 | Formula-level segmentation tests | PASS | 13 range-image tests |
 | All-ray/depth-zero adapter tests | PASS | 3 adapter tests |
 | Cross-sensor seam/transform tests | PASS | 4 merger tests |
+| All three paper-neighbor seams active on the real bag | PASS | 500-frame rear-seam A/B audit; 412 additional unions |
 | Config, audit, evaluator, summary, and combined-gate tests | PASS | 49 Python tests across six CTest suites |
 | Complete build and test result | PASS | 9 CTest entries; `78 tests, 0 errors, 0 failures, 0 skipped` |
 | Node receives and accounts all three real inputs; every required output is recorded | PASS | ten-second final performance recording and diagnostic counters |
@@ -85,36 +88,62 @@ the Stage A verdict.
 ## Real-replay performance and data flow
 
 Final performance artifact:
-`stage_a_artifacts/stage_a_perf_final_v1_acceptance.json`.
+`stage_a_artifacts/stage_a_perf_rear_seam_v2_acceptance.json`.
 
 | Metric | Measured |
 |---|---:|
-| Recording duration | `10.023015614 s` |
+| Recording duration | `10.019081087 s` |
 | Node diagnostic received counters, front / left / right | `100 / 100 / 100` |
 | Synchronized / processed sets | `100 / 100` |
 | Segmented / non-ground / marker outputs | `20 / 20 / 20` |
 | Processing queue drops / errors | `0 / 0` |
 | Maximum processing queue depth | `1` |
 | Maximum synchronization skew | `0.19232 ms` |
-| Algorithm latency mean | `29.40290231 ms` |
-| Algorithm latency median | `29.927453 ms` |
-| Algorithm latency p95 / maximum | `33.88712535 / 37.546813 ms` |
+| Algorithm latency mean | `32.06317068 ms` |
+| Algorithm latency median | `32.4025905 ms` |
+| Algorithm latency p95 / maximum | `38.15707565 / 53.956861 ms` |
 | Replay-summary verdict | `accepted=true` |
 
 The p95 algorithm latency is below the measured Laguna input period of about
 `100 ms`; all node-received input sets were processed with no backlog. The paper reports
-`26 ms` for its complete A+B+C pipeline. This `29.4 ms` result is Stage A only,
+`26 ms` for its complete A+B+C pipeline. This `32.1 ms` result is Stage A only,
 so it is close in magnitude but is not an exact full-pipeline reproduction.
 
 The supplemental ten-window recording processed `500/500` sets with zero
-drops/errors, maximum skew `0.192989 ms`, and p95 `75.413998 ms`. It recorded
+drops/errors, maximum skew `0.192989 ms`, and p95 `80.951673 ms`. It recorded
 only the segmented visualization cloud, so its replay-summary verdict is
 correctly `false`; it is used only as the broad multi-scene quality input.
+
+## Rear-seam paper-alignment audit
+
+The original Stage A acceptance had disabled the left-right rear seam. Paper
+Section III-A instead applies `thmrg` to every pair of neighboring LiDARs, so
+the corrected configuration enables that seam and was replayed over the same
+ten source windows.
+
+- All `500/500` diagnostic semantic timestamps aligned between the old and new
+  runs.
+- The corrected run added `412` rear-seam cluster unions in `74` frames.
+- Merged-cluster totals changed from `1,209,277` to `1,208,865`; every frame
+  satisfied `clusters_on = clusters_off - added_rear_unions`.
+- Across the `100` aligned visualization clouds and `14,012,680` points, all
+  eleven non-label fields were bitwise identical. Ground/non-ground counts
+  remained exactly `7,019,709 / 6,992,971`, and no cluster partition split.
+- The visualized subset contained `16` newly coarsened left-right components.
+  Ten were already over vehicle size before the new union and had zero extent
+  growth; the other six remained compact (`1.136–1.511 m` longest XY extent).
+  No component crossed from an acceptable vehicle-sized extent to an oversized
+  extent because of the new seam.
+
+This proves that the paper-alignment switch changed only the intended cluster
+equivalence relation. It did not alter point geometry or ground classification.
+Because Laguna has no point-level semantic labels, the absence of semantic
+over-merging is still an engineering audit rather than a ground-truth proof.
 
 ## Broad normal/PCA plus KNN geometric proxy
 
 Primary artifact:
-`stage_a_artifacts/stage_a_multiwindow_v1_normal_knn.json`.
+`stage_a_artifacts/stage_a_rear_seam_normal_knn.json`.
 
 | Metric | Overall | Front | Left | Right |
 |---|---:|---:|---:|---:|
@@ -150,7 +179,7 @@ local seed. These are reasons not to call this human ground truth.
 ## Opponent transponder-pose proxy
 
 Final artifact:
-`stage_a_artifacts/stage_a_multiwindow_v1_opponent_proxy_paper_aligned.json`.
+`stage_a_artifacts/stage_a_rear_seam_opponent_proxy.json`.
 
 | Metric | Measured | Gate |
 |---|---:|---:|
@@ -197,13 +226,13 @@ assumption_audit_final.json:
   Stage A PASS
   Stage B/later map preflight PASS, excluded from Stage A gate
 
-stage_a_acceptance_final.json:
+stage_a_rear_seam_acceptance_final.json:
   accepted=true
   failures=[]
 ```
 
 The final combined report SHA-256 is
-`3da67705ffb48fc6baae4c9cd8b1ecab01d73b9ab7db728d2d528c8723c29cda`.
+`ac5dcfc435db8580709e4a148fe3b946d19abde7d591f83dba85ea04cd8e2c95`.
 Its concise, tracked counterpart is `docs/stage_a_acceptance.json`.
 
 ## Section V boundary

@@ -63,7 +63,10 @@ laguna_segmentation:
         front_side: minimum
         right_side: maximum
       rear:
-        enabled: false
+        # Paper Section III-A applies thmrg to every neighboring sensor seam.
+        # The Laguna side sensors have a narrow rear gap rather than a broad
+        # overlap, but a nearby object can still span both edge columns.
+        enabled: true
         left_side: maximum
         right_side: minimum
 

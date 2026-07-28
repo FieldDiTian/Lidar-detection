@@ -323,7 +323,7 @@ private:
                         "merge.front_right.right_side", "maximum"),
                     "merge.front_right.right_side")});
     }
-    if (declare_parameter<bool>("merge.rear.enabled", false)) {
+    if (declare_parameter<bool>("merge.rear.enabled", true)) {
       merge_config.seams.push_back(SeamDefinition{
           sensors_[kLeft].sensor_id,
           seam_side(
@@ -334,8 +334,8 @@ private:
                                                    "minimum"),
                     "merge.rear.right_side")});
     } else {
-      // Declare the side parameters even when the optional rear seam is off so
-      // a YAML override never depends on declaration order.
+      // Declare the side parameters even when an override disables this seam
+      // so a YAML override never depends on declaration order.
       (void)declare_parameter<std::string>("merge.rear.left_side", "maximum");
       (void)declare_parameter<std::string>("merge.rear.right_side", "minimum");
     }

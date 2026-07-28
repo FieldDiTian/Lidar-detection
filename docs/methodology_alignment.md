@@ -36,7 +36,7 @@ paper.
 |---|---|
 | Unstructured, possibly non-uniform/time-varying scans | Measured PointCloud2 messages are unorganized (`height=1`) and carry per-point azimuth/elevation. The implementation must use the per-point values and must not use a fixed elevation table. |
 | XYZ, intensity, and ring/layer for every point | The bag was produced by the sibling `perception-ws` Luminar decoder. Its exact fields use `x/y/z`, `reflectance`, and `line_index`; Stage A reuses that checkout's Luminar SDK layout and maps `reflectance` to paper intensity and `line_index` to paper layer. It is deliberately not a generic decoder or alias layer. |
-| Adjacent or overlapping multi-LiDAR FOV | Three decoded topics have front/left/right frames. Current race_common yaw placement creates front-to-side overlap. Cross-sensor merging occurs only after transforming to `base_link`. |
+| Adjacent or overlapping multi-LiDAR FOV | Three decoded topics have front/left/right frames. Current race_common yaw placement creates front-to-side overlap and a narrow rear gap between the two side sensors. Cross-sensor merging occurs only after transforming to `base_link`, and all three neighboring seams (front-left, front-right, left-right rear) use the paper's `thmrg`. |
 | Known target dimensions | Required by Stage B. The paper does not publish AV-21 target length/width, so those values must come from the Laguna vehicle metadata and remain configurable. |
 | Precise EGO localization and a track map | The synchronized Laguna vehicle bag contains map-frame localization and track paths. Stage B must interpolate the EGO pose at the LiDAR header timestamp; using callback/processing time is forbidden. |
 | Motion distortion is negligible because relative speed is small | Not accepted without measurement. Before Stage B acceptance, relative speed and one-frame distortion must be reported from the Laguna target/EGO pose references, with their provenance and gaps. |
@@ -173,7 +173,10 @@ Per sensor, in parallel:
    reparation is non-cascading.
 8. Run four-neighbor angle-based BFS clustering.
 9. Transform results into `base_link`.
-10. Merge clusters across neighboring sensor seams using `thmrg`.
+10. Merge clusters across all three neighboring sensor seams using `thmrg`.
+    This includes the left-right rear seam: the side FOVs have a narrow angular
+    gap, but a nearby object can still occupy both edge columns and satisfy the
+    paper's Euclidean merge test after both clouds are in `base_link`.
 
 Paper parameters retained unless Laguna evidence requires a documented
 override:

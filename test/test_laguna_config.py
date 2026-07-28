@@ -188,7 +188,11 @@ def test_laguna_range_image_and_paper_parameters(parameters):
         "front_side": "minimum",
         "right_side": "maximum",
     }
-    assert merge["rear"]["enabled"] is False
+    assert merge["rear"] == {
+        "enabled": True,
+        "left_side": "maximum",
+        "right_side": "minimum",
+    }
 
 
 def test_one_millisecond_nearest_stamp_synchronization(parameters):
