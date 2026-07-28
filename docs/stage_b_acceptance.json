@@ -1,0 +1,210 @@
+{
+  "schema_version": 2,
+  "report_kind": "stage_b_compact_acceptance_summary",
+  "stage": "B - Vehicle Detection and Pose Estimation",
+  "engineering_verdict": "PASS",
+  "engineering_checkpoint_passed": true,
+  "engineering_accepted": true,
+  "commit_allowed": true,
+  "blocking_failures": [],
+  "section_v_verdict": "COMPARISON_SHORTFALL",
+  "section_v_reproduced": false,
+  "final_pipeline_acceptance_passed": false,
+  "comparison_shortfalls": [
+    "near_abs_x_le_40_recall",
+    "near_recall_wilson_lower",
+    "overall_recall",
+    "overall_recall_wilson_lower"
+  ],
+  "verdict_contract": {
+    "stage_b_commit_requires": "observable Stage B engineering and evidence checks PASS",
+    "stage_c_may_start_only_after_stage_b_commit": true,
+    "section_v_final_acceptance_deferred_to_stage_c": true,
+    "comparison_shortfall_is_not_relabelled_as_pass": true,
+    "not_observable_is_not_pass": true
+  },
+  "paper_dimensional_contract": {
+    "stage_a": "3D points represented by reversible 2D range/elevation/label images",
+    "stage_b_input": "3D cluster points",
+    "stage_b_output": "planar {x,y,psi,W,L}",
+    "stage_c": "planar CVTR {x,y,v,course,yaw_rate} with {x,y} measurements",
+    "longest_dimension_interpretation": "XY minimum bounding rectangle",
+    "height_classifier_gate": false
+  },
+  "inputs": {
+    "decoded_lidar": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
+    "raw_reference_bag": "/media/roar/data1/rosbags/Laguna/ls_jul_26",
+    "fixed_map": {
+      "path": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
+      "point_count": 32494754,
+      "sha256": "6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9"
+    },
+    "target_reference": {
+      "source_topic": "/transponder/in",
+      "converted_topic": "/perception/tracked_objects",
+      "car_id": 10,
+      "semantic_scope": "target-CG pose proxy, not exhaustive point-level semantic ground truth",
+      "known_untracked_observation_vehicle": "Tesla Cybertruck",
+      "scene_model": "open_world"
+    },
+    "decoder_reimplemented_here": false,
+    "perception_ws_reused": true,
+    "race_common_extrinsics_reused": true
+  },
+  "formal_replay": {
+    "frames": 960,
+    "windows": 8,
+    "all_nine_output_topics_have_960_frames": true,
+    "result_bag": {
+      "path": "stage_b_artifacts/stage_b_f1dbd7f_sdk128_formal960_v2",
+      "total_size_bytes": 661100232,
+      "aggregate_sha256": "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c",
+      "semantic_stamp_sha256": "fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d"
+    },
+    "runtime_failures": 0,
+    "pending_failures": 0
+  },
+  "figure_11": {
+    "primary": {
+      "denominator": "S_ref",
+      "eligible": 808,
+      "matched": 379,
+      "recall": 0.46905940594059403,
+      "wilson_95": [
+        0.43487742945174235,
+        0.5035341908754191
+      ]
+    },
+    "near_abs_x_le_40_m": {
+      "eligible": 341,
+      "matched": 212,
+      "recall": 0.6217008797653959,
+      "wilson_95": [
+        0.5691417297716463,
+        0.6715485871173017
+      ]
+    },
+    "raw_observability_diagnostic": {
+      "acceptance_gated": false,
+      "minimum_raw_roi_points": 10,
+      "eligible": 288,
+      "matched": 274,
+      "recall": 0.9513888888888888
+    },
+    "semantic_false_positive_probability": {
+      "status": "NOT_OBSERVABLE",
+      "reason": "outside-id10 candidates are not exhaustively labeled in the known open-world scene"
+    },
+    "open_world_candidate_partition": {
+      "total": 21156,
+      "target_fragments": 509,
+      "ambiguous": 195,
+      "unresolved": 16391,
+      "unresolved_reference": 4061,
+      "definite_false_positive": 0,
+      "definite_false_positive_is_semantic_rate": false
+    }
+  },
+  "figure_12": {
+    "matched_scans": 379,
+    "median_position_error_m": 0.9918327780068279,
+    "p95_position_error_m": 3.8804340126311097,
+    "median_directed_yaw_error_deg": 2.189037536044045,
+    "p95_directed_yaw_error_deg": 10.570656595224653,
+    "directed_yaw_flip_rate": 0.002638522427440633,
+    "paper_publishes_numeric_position_error_limit": false,
+    "velocity_error_available": false,
+    "velocity_error_deferred_to": "Stage C target tracking"
+  },
+  "latency_ms": {
+    "samples": 960,
+    "core_mean": 6.407024940625001,
+    "core_p95": 10.41592275,
+    "core_maximum": 19.469551,
+    "total_mean": 6.408733940625,
+    "total_p95": 10.418113299999998,
+    "total_maximum": 19.47118
+  },
+  "wire_contract": {
+    "accepted": true,
+    "frames": 960,
+    "detections": 21156,
+    "point_step_bytes": 80,
+    "base_link_planar_z": 0.0,
+    "map_planar_z": 0.0,
+    "vehicle_length_m": 4.8666334,
+    "vehicle_width_m": 2.0241857,
+    "marker_types": [
+      "DELETEALL",
+      "LINE_STRIP",
+      "ARROW"
+    ],
+    "cube_markers": 0
+  },
+  "motion_distortion_advisory": {
+    "paper_small_relative_speed_assumption_supported": false,
+    "deskew_applied": false,
+    "scan_span_s": 0.098996893,
+    "resolved_endpoint_frames": 761,
+    "relative_speed_mps_median": 4.153281741346162,
+    "relative_speed_mps_p95": 13.553075923809935,
+    "apparent_planar_distortion_m_median": 0.30951173487958594,
+    "apparent_planar_distortion_m_p95": 1.7110321491798453,
+    "acceptance_gated": false
+  },
+  "replay_time": {
+    "accepted": true,
+    "slow_replay_complete_bundles": 12,
+    "slow_replay_processed_frames": 10,
+    "maximum_ros_time_odometry_wait_ms": 249.258,
+    "loop_cluster_detection_pairs": 48,
+    "loop_internal_backward_jumps": 3,
+    "loop_epochs": 4,
+    "all_epochs_reaccepted_path": true,
+    "all_resets_have_exactly_one_deleteall_empty_pose_pair": true
+  },
+  "tests": {
+    "colcon_test_result_summary": {
+      "tests": 344,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 1
+    },
+    "default_junit": {
+      "registered_suites": 28,
+      "tests": 316,
+      "passed": 315,
+      "skipped": 1
+    },
+    "exact_map_opt_in": {
+      "tests": 1,
+      "passed": 1,
+      "skipped": 0
+    },
+    "test_evidence_accepted": true,
+    "all_binaries_fresh_vs_tested_source": true
+  },
+  "source_identity": {
+    "base_commit": "f1dbd7f2da19da9a7d1ea2bc4dfec7176b0df528",
+    "stage_a_required_commit_is_ancestor": true,
+    "file_count": 57,
+    "manifest_sha256": "6cee2cfe89d853132c92776ee42fc7cfa28a60891c4d4ad74ce6866c4bd485bb",
+    "live_recomputed_match": true
+  },
+  "evidence": {
+    "engineering_check_count": 28,
+    "engineering_failed_check_count": 0,
+    "evidence_integrity_complete": true,
+    "full_combined_report": {
+      "local_path": "stage_b_artifacts/stage_b_f1dbd7f_sdk128_formal960_v2_combined_acceptance.json",
+      "size_bytes": 26381622,
+      "sha256": "680dbd50a5b957890648add757a4ed149c4e4b7513a18c632b9f6dc5e7025157"
+    },
+    "test_evidence_sha256": "b13620e2122fe3b3358cf92382bc778aa2a3fa85d5767a419b0bda4eb1e8de38",
+    "tested_source_artifact_sha256": "d42e848ccb46bf74435f8e6d8a0f574d137db9c24b6d2f4ceadbd7dc704f9638",
+    "pose_evaluation_sha256": "503bed7fca33c53d3e36fbbad3ea4ea728bce80f4bf97485471f67bd9f1327a8",
+    "false_positive_proxy_sha256": "76fb5d457561045ef5587ecb89fc26a3abdd78e4c164d496ed704882324b09d1",
+    "wire_audit_sha256": "001480039c7b73fa3c8ca4ee32dcbe22ae7e8094fee4ad889f7501e5784f6438",
+    "replay_time_audit_sha256": "d1f76927da85d7be631165535a4ee75f255e480fb8da1817a6476fea90a2351d"
+  }
+}

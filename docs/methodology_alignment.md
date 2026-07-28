@@ -336,20 +336,45 @@ dual heading estimator. It must report detection range and pose errors against
 the eligible Laguna pose reference before its commit, without calling the
 transponder-derived stream independent perception ground truth.
 
-The vehicle classifier must not add a configurable minimum-return threshold:
-paper Section III-B lists only the longest planar cluster dimension and
-track-surface membership. Fewer than three points remain structurally
-insufficient to define a planar rectangle, but that mathematical degeneracy is
-not a tunable detection gate.
+Stage B has two explicitly separate verdicts. Its commit gate covers only
+observable engineering evidence: complete replay accounting, source/artifact
+integrity, id=10 target association, planar pose estimation, and latency.
+Paper Section V reproduction is a final-pipeline gate deferred to Stage C,
+because it also requires tracking results and exhaustive scene labels that are
+not available at Stage B. A Section V result of `NOT_OBSERVABLE` or
+`COMPARISON_SHORTFALL` remains exactly that; it is never renamed `PASS`, but it
+does not permanently block a Stage B engineering commit.
 
-For each REF or VAR heading hypothesis, fixed-rectangle placement follows
-Zhang et al. Algorithm 5. The cluster XY points are projected onto the two
-orthogonal rectangle axes. On each axis, the minimum or maximum boundary whose
-full point-distance vector has the smaller L2 norm is the unique visible edge.
-The intersection of those two selected edges is the observed corner `p_c`.
-Known `L` and `W` are then imposed once from `p_c` to obtain the geometrical
-center. Rectangle translation must not enumerate all four corners or maximize
-the later Equation (5) inlier count.
+Laguna is open-world for false-positive accounting. `/transponder/in` and its
+`/perception/tracked_objects` conversion provide the id=10 racer reference,
+but do not provide an exhaustive list of physical objects. In particular, a
+Tesla Cybertruck observation vehicle can be present without its own pose
+topic. Clusters outside the id=10 footprint are therefore `unresolved`, not
+semantic false positives. The paper's single-opponent/no-other-obstacle
+premise may be evaluated only as an explicitly requested closed-world
+sensitivity, never inferred from the number of telemetry IDs.
+
+The vehicle classifier must not add a configurable minimum-return threshold.
+Paper Section III-B lists only a cluster's “longest dimension” and
+track-surface membership, but it does not explicitly define that dimension as
+XY or XYZ. Because its target model supplies `W/L` but no height and all later
+pose equations are planar, this implementation uses the longest XY
+minimum-bounding-rectangle edge. That is a disclosed operational
+interpretation, not an ambiguity the paper itself resolves. The implementation
+treats fewer than three non-collinear XY points as a degenerate pose-estimation
+domain; this is not attributed to the paper or exposed as a tunable detection
+gate.
+
+For each REF or VAR heading hypothesis, the cluster XY points are projected
+onto the two orthogonal rectangle axes. On each axis, this implementation
+reuses the L2-nearest-boundary rule from Xiao et al. Algorithm 5: select the
+minimum or maximum boundary whose full point-distance vector has the smaller
+L2 norm. The main paper does not expand the subsequent fixed-`W/L`
+translation. Intersecting the two selected edges as the observed corner `p_c`
+and imposing known `L` and `W` once from that corner is therefore a disclosed
+project interpretation, not a step attributed verbatim to Algorithm 5.
+Rectangle translation must not enumerate all four corners or maximize the
+later Equation (5) inlier count.
 
 The variance search estimates an orthogonal axis pair. Its fitted projection
 with the larger observed span determines the vehicle long axis and therefore

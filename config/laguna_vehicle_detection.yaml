@@ -1,0 +1,78 @@
+laguna_vehicle_detection:
+  ros__parameters:
+    use_sim_time: true
+
+    input:
+      # Stage A's full-rate compact cluster cloud. This is intentionally not a
+      # decoded-LiDAR topic: decoding and point-field adaptation stay in
+      # perception-ws / Stage A.
+      clustered_points_topic: /lidar_detection/clustered_non_ground_points
+      ego_odometry_topic: /localization/global/odom
+      actual_path_topic: /bmp/actual_path
+      left_boundary_topic: /bmp/left_boundary
+      right_boundary_topic: /bmp/right_boundary
+
+    frames:
+      base: base_link
+      map: map
+      # race_common publishes /localization/global/odom as map -> cg.
+      ego_child: cg
+
+    map:
+      # This verified master PCD is already in Laguna TTL/map coordinates.
+      # Stage B applies no datum transform or reanchor.
+      path: /media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd
+      sha256: 6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9
+      planar_voxel_size_m: 0.25
+      bounds_tolerance_m: 0.001
+      # Startup rejects timestamp-paired track paths if identity-frame XY
+      # agreement with the fixed map exceeds either bound.
+      conformance_median_max_m: 2.0
+      conformance_p95_max_m: 10.0
+
+    track:
+      # The recorded Laguna boundary publisher updates at about 0.1 Hz.
+      maximum_age_s: 12.0
+      ego_margin_m: 1.0
+
+    timing:
+      # Require bracketing ego samples on each side of every LiDAR stamp.
+      odom_maximum_side_gap_s: 0.020
+      odom_buffer_s: 5.0
+      # A cloud is held briefly so the causally-later odometry sample can
+      # arrive. The timeout advances in ROS/bag time, so slow, paused, and
+      # single-step playback cannot expire it on wall time.
+      odom_wait_timeout_s: 0.100
+      pending_cloud_queue_size: 8
+
+    estimator:
+      # Configurable operational planar AV-24 prior. These values are the
+      # scaled x/z axis spans of race_metadata's raw body mesh, interpreted as
+      # W/L. They are not a surveyed body, collision geometry, or the envelope
+      # produced by the current AV-24 visual-joint transform. They define only
+      # the paper's fixed {x, y, psi, W, L} rectangle; Stage B has no height
+      # gate and publishes z=0.
+      vehicle_length_m: 4.8666334
+      vehicle_width_m: 2.0241857
+
+      # Section III-B leaves "longest dimension" unspecified. Because its
+      # target model contains W/L but no height, this implementation uses the
+      # longest XY minimum-bounding-rectangle edge, followed by strict
+      # track-surface inclusion. This is a disclosed planar interpretation,
+      # not a claim that the paper explicitly resolved the XY/XYZ ambiguity.
+      # There is no configurable point-count or height gate.
+      track_margin_m: 0.0
+      # Equation (5) counts points inside the fixed W/L rectangle itself.
+      fixed_rectangle_inlier_margin_m: 0.0
+      variance_search_step_deg: 1.0
+
+      # base_link is at the rear axle while the ego odometry pose is at cg.
+      ego_rear_to_cg_x_m: 1.248
+
+    outputs:
+      detections_topic: /lidar_detection/vehicle_detections
+      markers_topic: /lidar_detection/vehicle_detection_markers
+      map_poses_topic: /lidar_detection/vehicle_detection_map_poses
+      diagnostics_topic: /lidar_detection/vehicle_detection_diagnostics
+      latency_topic: /lidar_detection/vehicle_detection_latency_ms
+      total_latency_topic: /lidar_detection/vehicle_detection_total_latency_ms

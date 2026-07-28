@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(lidar_detection VERSION 0.1.0 LANGUAGES CXX)
+project(lidar_detection VERSION 0.1.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD 17)
@@ -8,12 +8,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(ament_cmake REQUIRED)
+find_package(Boost REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(OpenSSL REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
+find_package(PCL REQUIRED COMPONENTS io)
 
 get_filename_component(
   _DEFAULT_PERCEPTION_WS_ROOT
@@ -54,15 +58,112 @@ target_include_directories(perception_ws_luminar_headers
     ${_PERCEPTION_WS_LUMINAR_INCLUDE_DIRS}
 )
 
+set(_SMALL_GICP_PREFIX "${PERCEPTION_WS_ROOT}/install/small_gicp")
+set(
+  _EXPECTED_SMALL_GICP_DIR
+  "${_SMALL_GICP_PREFIX}/lib/cmake/small_gicp"
+)
+if(NOT EXISTS "${_EXPECTED_SMALL_GICP_DIR}/small_gicp-config.cmake")
+  message(FATAL_ERROR
+    "Missing perception-ws small_gicp config: ${_EXPECTED_SMALL_GICP_DIR}"
+  )
+endif()
+
+# HINTS are not exclusive: a caller-provided small_gicp_DIR, an old CMake
+# cache, or CMAKE_PREFIX_PATH can take precedence.  Stage B reuses the exact
+# sibling perception-ws installation, so resolve it fail-closed.
+unset(small_gicp_DIR)
+unset(small_gicp_DIR CACHE)
+find_package(small_gicp 1.0.0 EXACT CONFIG REQUIRED
+  PATHS "${_SMALL_GICP_PREFIX}"
+  NO_DEFAULT_PATH
+)
+get_filename_component(
+  _EXPECTED_SMALL_GICP_DIR_REAL
+  "${_EXPECTED_SMALL_GICP_DIR}"
+  REALPATH
+)
+get_filename_component(
+  _RESOLVED_SMALL_GICP_DIR_REAL
+  "${small_gicp_DIR}"
+  REALPATH
+)
+if(NOT
+  "${_RESOLVED_SMALL_GICP_DIR_REAL}"
+  STREQUAL
+  "${_EXPECTED_SMALL_GICP_DIR_REAL}"
+)
+  message(FATAL_ERROR
+    "small_gicp resolved outside perception-ws: ${small_gicp_DIR}"
+  )
+endif()
+if(NOT TARGET small_gicp::small_gicp)
+  message(FATAL_ERROR "Missing small_gicp::small_gicp imported target")
+endif()
+get_target_property(
+  _SMALL_GICP_INCLUDES
+  small_gicp::small_gicp
+  INTERFACE_INCLUDE_DIRECTORIES
+)
+if(NOT
+  "${_SMALL_GICP_INCLUDES}"
+  STREQUAL
+  "${_SMALL_GICP_PREFIX}/include"
+)
+  message(FATAL_ERROR
+    "Unexpected small_gicp includes: ${_SMALL_GICP_INCLUDES}"
+  )
+endif()
+get_filename_component(
+  _EXPECTED_SMALL_GICP_LIBRARY_REAL
+  "${_SMALL_GICP_PREFIX}/lib/libsmall_gicp.so"
+  REALPATH
+)
+foreach(_CFG RELEASE RELWITHDEBINFO)
+  get_target_property(
+    _SMALL_GICP_LOCATION
+    small_gicp::small_gicp
+    "IMPORTED_LOCATION_${_CFG}"
+  )
+  get_filename_component(
+    _SMALL_GICP_LOCATION_REAL
+    "${_SMALL_GICP_LOCATION}"
+    REALPATH
+  )
+  if(NOT
+    "${_SMALL_GICP_LOCATION_REAL}"
+    STREQUAL
+    "${_EXPECTED_SMALL_GICP_LIBRARY_REAL}"
+  )
+    message(FATAL_ERROR
+      "Unexpected small_gicp ${_CFG} library: ${_SMALL_GICP_LOCATION}"
+    )
+  endif()
+endforeach()
+message(STATUS "Pinned small_gicp_DIR=${small_gicp_DIR}")
+message(STATUS "Pinned small_gicp includes=${_SMALL_GICP_INCLUDES}")
+message(STATUS
+  "Pinned small_gicp library=${_EXPECTED_SMALL_GICP_LIBRARY_REAL}"
+)
+
 add_library(lidar_detection_core
+  src/map_surface_index.cpp
   src/multi_sensor_merger.cpp
   src/perception_ws_luminar_adapter.cpp
+  src/pose_interpolator.cpp
   src/range_image_segmenter.cpp
+  src/stage_a_cluster_adapter.cpp
+  src/vehicle_pose_estimator.cpp
 )
 target_include_directories(lidar_detection_core
   PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:include>"
+)
+target_include_directories(lidar_detection_core
+  SYSTEM PRIVATE
+    ${Boost_INCLUDE_DIRS}
+    ${PCL_INCLUDE_DIRS}
 )
 target_compile_options(lidar_detection_core PRIVATE
   -Wall
@@ -74,6 +175,8 @@ ament_target_dependencies(lidar_detection_core
 )
 target_link_libraries(lidar_detection_core
   perception_ws_luminar_headers
+  ${PCL_LIBRARIES}
+  small_gicp::small_gicp
 )
 
 add_executable(segmentation_node
@@ -96,10 +199,33 @@ ament_target_dependencies(segmentation_node
   visualization_msgs
 )
 
+add_executable(vehicle_detection_node
+  src/vehicle_detection_node.cpp
+)
+target_link_libraries(vehicle_detection_node
+  lidar_detection_core
+  OpenSSL::Crypto
+)
+target_compile_options(vehicle_detection_node PRIVATE
+  -Wall
+  -Wextra
+  -Wpedantic
+)
+ament_target_dependencies(vehicle_detection_node
+  diagnostic_msgs
+  geometry_msgs
+  nav_msgs
+  rclcpp
+  sensor_msgs
+  std_msgs
+  visualization_msgs
+)
+
 install(
   TARGETS
     lidar_detection_core
     segmentation_node
+    vehicle_detection_node
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
@@ -115,11 +241,23 @@ install(
 install(
   PROGRAMS
     scripts/assess_stage_a_acceptance.py
+    scripts/assess_stage_b_acceptance.py
+    scripts/build_stage_b_result_manifest.py
     scripts/audit_laguna_assumptions.py
     scripts/audit_stage_a_ground_pair_guard.py
+    scripts/audit_stage_b_false_positive_proxy.py
+    scripts/audit_stage_b_motion_distortion.py
+    scripts/audit_stage_b_raw_observability.py
+    scripts/audit_stage_b_replay_time.py
+    scripts/audit_stage_b_test_evidence.py
+    scripts/audit_stage_b_track_reference.py
+    scripts/audit_stage_b_wire.py
     scripts/evaluate_stage_a_ground_quality.py
     scripts/evaluate_stage_a_normal_knn.py
     scripts/evaluate_stage_a_opponent_proxy.py
+    scripts/evaluate_stage_b_dimension_sensitivity.py
+    scripts/evaluate_stage_b_pose.py
+    scripts/run_stage_b_windows.py
     scripts/summarize_stage_a_replay.py
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -153,6 +291,42 @@ if(BUILD_TESTING)
     target_link_libraries(test_multi_sensor_merger lidar_detection_core)
   endif()
 
+  ament_add_gtest(test_map_surface_index
+    test/test_map_surface_index.cpp
+  )
+  if(TARGET test_map_surface_index)
+    target_link_libraries(test_map_surface_index lidar_detection_core)
+  endif()
+
+  ament_add_gtest(test_pose_interpolator
+    test/test_pose_interpolator.cpp
+  )
+  if(TARGET test_pose_interpolator)
+    target_link_libraries(test_pose_interpolator lidar_detection_core)
+  endif()
+
+  ament_add_gtest(test_replay_epoch_guard
+    test/test_replay_epoch_guard.cpp
+  )
+  if(TARGET test_replay_epoch_guard)
+    target_link_libraries(test_replay_epoch_guard lidar_detection_core)
+  endif()
+
+  ament_add_gtest(test_stage_a_cluster_adapter
+    test/test_stage_a_cluster_adapter.cpp
+  )
+  if(TARGET test_stage_a_cluster_adapter)
+    target_link_libraries(test_stage_a_cluster_adapter lidar_detection_core)
+    ament_target_dependencies(test_stage_a_cluster_adapter sensor_msgs)
+  endif()
+
+  ament_add_gtest(test_vehicle_pose_estimator
+    test/test_vehicle_pose_estimator.cpp
+  )
+  if(TARGET test_vehicle_pose_estimator)
+    target_link_libraries(test_vehicle_pose_estimator lidar_detection_core)
+  endif()
+
   ament_add_pytest_test(test_laguna_config
     test/test_laguna_config.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -181,10 +355,63 @@ if(BUILD_TESTING)
     test/test_stage_a_normal_knn.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
+  ament_add_pytest_test(test_stage_b_evaluator
+    test/test_stage_b_evaluator.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_false_positive_proxy
+    test/test_stage_b_false_positive_proxy.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_acceptance
+    test/test_stage_b_acceptance.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_config
+    test/test_stage_b_config.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_raw_observability
+    test/test_stage_b_raw_observability.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_replay_time
+    test/test_stage_b_replay_time.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_wire
+    test/test_stage_b_wire.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_dimension_sensitivity
+    test/test_stage_b_dimension_sensitivity.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_motion_distortion
+    test/test_stage_b_motion_distortion.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_test_evidence
+    test/test_stage_b_test_evidence.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_track_reference
+    test/test_stage_b_track_reference.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_runner
+    test/test_stage_b_runner.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_result_manifest
+    test/test_stage_b_result_manifest.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
 endif()
 
-ament_export_include_directories(include)
-ament_export_libraries(lidar_detection_core)
-ament_export_dependencies(sensor_msgs)
+# The static core is shared by this package's nodes and tests only.  Its PCL
+# and pinned perception-ws small_gicp implementation details are intentionally
+# not advertised as a stable cross-package ABI.  Stage C remains in this
+# package and links the in-tree target directly.
 
 ament_package()

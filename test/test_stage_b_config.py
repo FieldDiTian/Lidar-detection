@@ -1,0 +1,238 @@
+import ast
+from pathlib import Path
+import re
+
+import pytest
+import yaml
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = REPOSITORY_ROOT / "config" / "laguna_vehicle_detection.yaml"
+LAUNCH_PATH = REPOSITORY_ROOT / "launch" / "laguna_detection.launch.py"
+NODE_PATH = REPOSITORY_ROOT / "src" / "vehicle_detection_node.cpp"
+EXACT_MAP_PATH = (
+    "/media/roar/data1/rosbags/Laguna/maps/"
+    "laguna26_master_consistent.pcd"
+)
+EXACT_MAP_SHA256 = (
+    "6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9"
+)
+
+
+@pytest.fixture(scope="module")
+def parameters():
+    document = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    return document["laguna_vehicle_detection"]["ros__parameters"]
+
+
+@pytest.fixture(scope="module")
+def node_source():
+    return NODE_PATH.read_text(encoding="utf-8")
+
+
+def _nested_keys(mapping, prefix=""):
+    keys = []
+    for key, value in mapping.items():
+        qualified = f"{prefix}.{key}" if prefix else str(key)
+        keys.append(qualified)
+        if isinstance(value, dict):
+            keys.extend(_nested_keys(value, qualified))
+    return keys
+
+
+def _declared_cpp_parameters(source):
+    pattern = re.compile(
+        r'declare_parameter(?:<[^>]+>)?\s*\(\s*"([^"]+)"'
+    )
+    return set(pattern.findall(source))
+
+
+def _assignment_call(tree, variable_name):
+    for statement in tree.body:
+        if not isinstance(statement, ast.Assign):
+            continue
+        if not any(
+            isinstance(target, ast.Name) and target.id == variable_name
+            for target in statement.targets
+        ):
+            continue
+        assert isinstance(statement.value, ast.Call)
+        return statement.value
+    raise AssertionError(f"{variable_name} assignment was not found")
+
+
+def _function_assignment_call(function, variable_name):
+    for statement in function.body:
+        if not isinstance(statement, ast.Assign):
+            continue
+        if not any(
+            isinstance(target, ast.Name) and target.id == variable_name
+            for target in statement.targets
+        ):
+            continue
+        assert isinstance(statement.value, ast.Call)
+        return statement.value
+    raise AssertionError(f"{variable_name} assignment was not found")
+
+
+def _call_name(call):
+    assert isinstance(call.func, ast.Name)
+    return call.func.id
+
+
+def _keyword_literal(call, keyword_name):
+    keyword = next(
+        item for item in call.keywords if item.arg == keyword_name
+    )
+    return ast.literal_eval(keyword.value)
+
+
+def test_fixed_laguna_map_has_identity_frame_contract(
+    parameters, node_source
+):
+    assert parameters["map"]["path"] == EXACT_MAP_PATH
+    assert parameters["map"]["sha256"] == EXACT_MAP_SHA256
+    assert EXACT_MAP_SHA256 in node_source
+
+    # The verified master map is already in the Laguna TTL/map frame. Reanchor
+    # must not become a configurable or silently enabled code path.
+    assert not any(
+        "reanchor" in key.lower() for key in _nested_keys(parameters)
+    )
+    assert re.search(
+        r'add_value\s*\(\s*status\s*,\s*"map_reanchor_applied"\s*,'
+        r'\s*"false"\s*\)',
+        node_source,
+    )
+
+
+def test_vehicle_pose_estimator_is_planar(parameters, node_source):
+    estimator = parameters["estimator"]
+    assert estimator["vehicle_length_m"] > 0.0
+    assert estimator["vehicle_width_m"] > 0.0
+    assert estimator["fixed_rectangle_inlier_margin_m"] == pytest.approx(0.0)
+    assert "minimum_cluster_points" not in estimator
+
+    # Observed Z span may remain a diagnostic, but it must never be a
+    # configurable vehicle classification gate in the paper-aligned Stage B.
+    # The paper also does not define a semantic minimum-return gate.
+    assert not any("height" in key.lower() for key in estimator)
+    declared = _declared_cpp_parameters(node_source)
+    assert not any("height" in name.lower() for name in declared)
+    assert "estimator.minimum_cluster_points" not in declared
+    assert re.search(
+        r'add_value\s*\(\s*status\s*,\s*"output_is_2d"\s*,'
+        r'\s*"true"\s*\)',
+        node_source,
+    )
+    assert '"observed_height"' not in node_source
+    assert re.search(
+        r'write_value\s*\(\s*point\s*,\s*8U\s*,\s*0\.0F\s*\)',
+        node_source,
+    )
+    assert "visualization_msgs::msg::Marker::LINE_STRIP" in node_source
+    assert "visualization_msgs::msg::Marker::CUBE" not in node_source
+
+
+def test_causal_odometry_pending_queue_is_configured(
+    parameters, node_source
+):
+    timing = parameters["timing"]
+    assert timing["odom_maximum_side_gap_s"] > 0.0
+    assert timing["odom_wait_timeout_s"] >= (
+        timing["odom_maximum_side_gap_s"]
+    )
+    assert timing["odom_buffer_s"] > timing["odom_wait_timeout_s"]
+    assert isinstance(timing["pending_cloud_queue_size"], int)
+    assert timing["pending_cloud_queue_size"] >= 2
+
+    declared = _declared_cpp_parameters(node_source)
+    assert {
+        "timing.odom_maximum_side_gap_s",
+        "timing.odom_buffer_s",
+        "timing.odom_wait_timeout_s",
+        "timing.pending_cloud_queue_size",
+    }.issubset(declared)
+    assert "std::deque<PendingCloud> pending_clouds_" in node_source
+    assert "create_wall_timer" not in node_source
+    assert "create_timer(std::chrono::milliseconds(2)" in node_source
+    assert '"pending_timeout_clock", "ROS_TIME"' in node_source
+    assert "pending_clouds_.clear();" in node_source
+    assert "odometry_buffer_.clear();" in node_source
+    assert "pending_paths_.clear();" in node_source
+    assert "track_models_.clear();" in node_source
+    assert "pending_clouds_finalized_on_epoch_reset" in node_source
+    assert "publish_epoch_reset_cleanup();" in node_source
+
+
+def test_track_paths_match_race_common_latched_qos(node_source):
+    assert re.search(
+        r"rclcpp::QoS\(10U\)\.reliable\(\)\.transient_local\(\)",
+        node_source,
+    )
+
+
+def test_core_and_total_latency_topics_are_distinct(parameters, node_source):
+    outputs = parameters["outputs"]
+    assert outputs["latency_topic"] == (
+        "/lidar_detection/vehicle_detection_latency_ms"
+    )
+    assert outputs["total_latency_topic"] == (
+        "/lidar_detection/vehicle_detection_total_latency_ms"
+    )
+    assert outputs["latency_topic"] != outputs["total_latency_topic"]
+
+    declared = _declared_cpp_parameters(node_source)
+    assert {
+        "outputs.latency_topic",
+        "outputs.total_latency_topic",
+    }.issubset(declared)
+
+
+def test_integrated_launch_starts_stage_a_and_stage_b():
+    tree = ast.parse(
+        LAUNCH_PATH.read_text(encoding="utf-8"),
+        filename=str(LAUNCH_PATH),
+    )
+    generate = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "generate_launch_description"
+    )
+
+    stage_a = _function_assignment_call(generate, "stage_a")
+    assert _call_name(stage_a) == "IncludeLaunchDescription"
+    assert any(
+        isinstance(node, ast.Constant)
+        and node.value == "laguna_segmentation.launch.py"
+        for node in ast.walk(stage_a)
+    )
+
+    stage_b = _function_assignment_call(generate, "stage_b")
+    assert _call_name(stage_b) == "Node"
+    assert _keyword_literal(stage_b, "package") == "lidar_detection"
+    assert _keyword_literal(stage_b, "executable") == (
+        "vehicle_detection_node"
+    )
+    assert _keyword_literal(stage_b, "name") == "laguna_vehicle_detection"
+
+    returned = next(
+        statement
+        for statement in generate.body
+        if isinstance(statement, ast.Return)
+    )
+    assert isinstance(returned.value, ast.Call)
+    assert _call_name(returned.value) == "LaunchDescription"
+    actions = returned.value.args[0]
+    assert isinstance(actions, ast.List)
+    launched_names = {
+        element.id
+        for element in actions.elts
+        if isinstance(element, ast.Name)
+    }
+    assert {"stage_a", "stage_b"}.issubset(launched_names)
+
+
+def test_replay_defaults_to_simulated_time(parameters):
+    assert parameters["use_sim_time"] is True

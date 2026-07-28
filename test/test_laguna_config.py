@@ -252,7 +252,8 @@ def test_installed_script_runtime_dependencies_are_declared():
     package = ET.parse(REPOSITORY_ROOT / "package.xml").getroot()
     declared = {
         element.text
-        for element in package.findall("exec_depend")
+        for tag in ("depend", "exec_depend")
+        for element in package.findall(tag)
         if element.text is not None
     }
     assert {

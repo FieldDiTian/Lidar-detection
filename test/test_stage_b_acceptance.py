@@ -1,0 +1,2399 @@
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import assess_stage_b_acceptance as acceptance_module
+from assess_stage_b_acceptance import (
+    EXTERNAL_PROVENANCE_CONTRACT,
+    REQUIRED_STAGE_A_COMMIT,
+    argument_parser,
+    assess as assess_raw,
+    build_observable_cross_tab,
+    main,
+    wilson_95,
+)
+
+
+def evaluator_check(value, threshold, passed, operator="<="):
+    return {
+        "operator": operator,
+        "passed": passed,
+        "threshold": threshold,
+        "value": value,
+    }
+
+
+def reports():
+    stamps = [100, 200, 300, 400]
+    raw_points = [0, 5, 10, 50]
+    matched = [False, True, True, True]
+    evaluation_frames = []
+    raw_frames = []
+    for index, stamp in enumerate(stamps):
+        evaluation_frames.append(
+            {
+                "stamp_ns": stamp,
+                "reference_resolved": True,
+                "association": {"matched": matched[index]},
+            }
+        )
+        raw_frames.append(
+            {
+                "stamp_ns": stamp,
+                "S_ref": True,
+                "S_geom": True,
+                "S_decoded_complete": True,
+                "S_raw": raw_points[index] >= 1,
+                "raw_roi_points": raw_points[index],
+                "target": {
+                    "signed_x_bin_m": (
+                        "[10,20)" if index < 2 else "[20,30)"
+                    )
+                },
+            }
+        )
+
+    checks = {
+        "eligible_scans": evaluator_check(4, 1, True, ">="),
+        "associated_scans": evaluator_check(3, 1, True, ">="),
+        "stage_b_output_completeness": evaluator_check(
+            {"input_clouds": 4, "output_frames": 4},
+            True,
+            True,
+            "all_equal",
+        ),
+        "latency_p95_ms": evaluator_check(10.0, 20.0, True),
+        "overall_recall": evaluator_check(0.75, 0.80, False, ">="),
+        "overall_recall_wilson_lower": evaluator_check(
+            0.30, 0.55, False, ">="
+        ),
+        "near_abs_x_le_40_recall": evaluator_check(
+            0.75, 0.80, False, ">="
+        ),
+        "near_recall_wilson_lower": evaluator_check(
+            0.30, 0.60, False, ">="
+        ),
+        "p95_position_error_m": evaluator_check(3.8, 3.0, False),
+        "map_p95_position_error_m": evaluator_check(3.8, 3.0, False),
+    }
+    evaluation = {
+        "schema_version": 2,
+        "verdict": "FAIL",
+        "accepted": False,
+        "independent_ground_truth": False,
+        "reference": {"planar_only": True},
+        "association": {
+            "denominator": "S_ref",
+            "eligible": 4,
+            "matched": 3,
+            "recall": 0.75,
+            "wilson_95": wilson_95(3, 4),
+        },
+        "near_abs_x_le_40_m": {
+            "denominator": "S_ref with abs(target_x)<=40m",
+            "eligible": 4,
+            "matched": 3,
+            "recall": 0.75,
+        },
+        "scan_sets": {
+            "S_all": {"scans": 4},
+            "S_ref": {"scans": 4},
+            "S_geom": {"scans": 4},
+            "S_pose": {"scans": 3},
+        },
+        "eligibility": {
+            "reference_resolved_scans": 4,
+            "rejection_counts": {},
+        },
+        "unresolved_candidates": {
+            "detections": 0,
+            "frames": 0,
+        },
+        "signed_x_bins_m": {
+            "[80,90)": {
+                "eligible": 2,
+                "section_v_comparable_denominator": False,
+            },
+            "[90,100)": {
+                "eligible": 1,
+                "section_v_comparable_denominator": False,
+            },
+            "[-90,-80)": {
+                "eligible": 1,
+                "section_v_comparable_denominator": False,
+            },
+        },
+        "acceptance": {
+            "checks": checks,
+            "failures": [
+                name for name, check in checks.items() if not check["passed"]
+            ],
+        },
+        "diagnostics": {
+            "final": {
+                "values": {
+                    "map_sha256": (
+                        "6d038d9fe1e99c1ae1f838ce4f1811b6"
+                        "ea8545682c22e22a02c76b47ceac1ea9"
+                    ),
+                    "map_reanchor_applied": "false",
+                    "output_is_2d": "true",
+                    "path_models_accepted": "2",
+                    "path_models_rejected": "0",
+                    "pending_cloud_depth": "0",
+                    "ros_time_epoch_resets": "0",
+                    "pending_clouds_discarded_on_epoch_reset": "0",
+                    "pending_clouds_finalized_on_epoch_reset": "0",
+                }
+            }
+        },
+        "frames": evaluation_frames,
+        "pose": {"position_error_m": {"p95": 3.8}},
+        "pose_map_frame": {"position_error_m": {"p95": 3.8}},
+        "figure_12": {"matched_scans": 3},
+        "latency_ms": {"p95": 10.0},
+        "total_latency_ms": {"p95": 10.1},
+    }
+    raw = {
+        "schema_version": 1,
+        "aggregate": {
+            "S_all": 4,
+            "S_ref": 4,
+            "S_geom": 4,
+            "S_decoded_complete": 4,
+            "S_raw": 3,
+        },
+        "methodology_alignment": {
+            "figure_11_primary_denominator": "S_ref",
+            "input_dimensionality": (
+                "3D decoded XYZ; target ROI is a 3D oriented prism"
+            ),
+            "stage_b_state": (
+                "planar target {x,y,yaw}; signed-x/FOV analysis is 2D"
+            ),
+        },
+        "configuration": {
+            "race_common_extrinsics": {
+                "/luminar_front/points": {},
+                "/luminar_left/points": {},
+                "/luminar_right/points": {},
+            }
+        },
+        "limitations": ["raw ROI is not semantic truth"],
+        "frames": raw_frames,
+    }
+    dimension = {
+        "schema_version": 1,
+        "inputs": {
+            "evaluation_frames": 4,
+            "bag_detection_frames": 4,
+            "matched_frames": 3,
+        },
+        "variants": {
+            name: {
+                "selected_heading_fixed_pose": {
+                    "samples": 3,
+                    "position_error_m": {"p95": 3.8},
+                }
+            }
+            for name in (
+                "nominal",
+                "race_common_vehicle_width",
+                "width_minus_10pct",
+                "length_plus_10pct",
+            )
+        },
+    }
+    return evaluation, raw, dimension
+
+
+def _artifact_identity(
+    path: str,
+    artifacts: list[dict[str, object]],
+) -> dict[str, object]:
+    entries = []
+    root = Path(path)
+    for artifact in sorted(
+        artifacts, key=lambda item: Path(str(item["path"])).name
+    ):
+        artifact_path = Path(str(artifact["path"]))
+        entries.append(
+            {
+                "path": str(artifact_path),
+                "relative_path": artifact_path.name,
+                "size_bytes": artifact["size_bytes"],
+                "sha256": artifact["sha256"],
+            }
+        )
+    manifest = "".join(
+        f"{item['relative_path']}\0{item['size_bytes']}\0"
+        f"{item['sha256']}\n"
+        for item in entries
+    ).encode("utf-8")
+    return {
+        "path": str(root),
+        "files": entries,
+        "file_count": len(entries),
+        "total_size_bytes": sum(
+            int(item["size_bytes"]) for item in entries
+        ),
+        "aggregate_sha256": hashlib.sha256(manifest).hexdigest(),
+        "hash_kind": "full-file SHA-256 manifest",
+    }
+
+
+def _false_positive_proxy_local_hashes() -> dict[str, str]:
+    return {
+        "audit_script": "9" * 64,
+        "stage_a_opponent_proxy": (
+            "d6de9c6194318618f94855cf3aaa4267"
+            "28088caad56ecf76dcbaf30d42553025"
+        ),
+        "stage_b_pose_evaluator": (
+            "acb6770f7dbace57d85062703e962417"
+            "6197bd909ef1dfb11846724ad1c69604"
+        ),
+    }
+
+
+def false_positive_proxy():
+    external = EXTERNAL_PROVENANCE_CONTRACT
+    result_root = Path("/evidence/fresh_stage_b_result")
+    result_mcap = {
+        "path": str(result_root / "fresh_stage_b_result_0.mcap"),
+        "size_bytes": 1000,
+        "sha256": "1" * 64,
+    }
+    result_metadata = {
+        "path": str(result_root / "metadata.yaml"),
+        "size_bytes": 200,
+        "sha256": "2" * 64,
+    }
+    raw_bag = external["data_artifacts"]["raw_vehicle_mcap"]
+    repository = ROOT
+
+    source_definitions = {
+        "audit_script": {
+            "path": str(
+                repository
+                / "scripts/audit_stage_b_false_positive_proxy.py"
+            ),
+            "sha256": _false_positive_proxy_local_hashes()[
+                "audit_script"
+            ],
+            "expected_sha256": None,
+        },
+        "stage_a_opponent_proxy": {
+            "path": str(
+                repository / "scripts/evaluate_stage_a_opponent_proxy.py"
+            ),
+            "sha256": _false_positive_proxy_local_hashes()[
+                "stage_a_opponent_proxy"
+            ],
+            "expected_sha256": _false_positive_proxy_local_hashes()[
+                "stage_a_opponent_proxy"
+            ],
+        },
+        "stage_b_pose_evaluator": {
+            "path": str(
+                repository / "scripts/evaluate_stage_b_pose.py"
+            ),
+            "sha256": _false_positive_proxy_local_hashes()[
+                "stage_b_pose_evaluator"
+            ],
+            "expected_sha256": _false_positive_proxy_local_hashes()[
+                "stage_b_pose_evaluator"
+            ],
+        },
+        "race_common_transponder_converter": {
+            "path": (
+                "/home/roar/Documents/race_common/src/external/interfaces/"
+                "transponder_interface/src/cast_transponder_interface/src/"
+                "cast_transponder_interface_node.cpp"
+            ),
+            "sha256": (
+                "a64d2e068e79d2bfb49af3c94b0e6ae"
+                "173ad74c8c1bc6c60fe1e50493f858844"
+            ),
+            "expected_sha256": (
+                "a64d2e068e79d2bfb49af3c94b0e6ae"
+                "173ad74c8c1bc6c60fe1e50493f858844"
+            ),
+        },
+        "race_common_iac_transponder_launch": {
+            "path": (
+                "/home/roar/Documents/race_common/src/launch/iac_launch/"
+                "launch/transponder_launch/transponders.launch.py"
+            ),
+            "sha256": (
+                "f0d3bedb1d74cf5613f50c971058e7ae"
+                "e691efc610e0ec02c5c6a94bfae39dfa"
+            ),
+            "expected_sha256": (
+                "f0d3bedb1d74cf5613f50c971058e7ae"
+                "e691efc610e0ec02c5c6a94bfae39dfa"
+            ),
+        },
+        "race_common_transponder_params": {
+            "path": (
+                "/home/roar/Documents/race_common/src/launch/iac_launch/"
+                "param/transponder_param/"
+                "cast_transponder_interface.param.yaml"
+            ),
+            "sha256": (
+                "a141a79793b7261b980496d1626925012"
+                "a45fb545b95ed4860b191a130700eaf"
+            ),
+            "expected_sha256": (
+                "a141a79793b7261b980496d1626925012"
+                "a45fb545b95ed4860b191a130700eaf"
+            ),
+        },
+    }
+    source_files = {
+        name: {
+            **definition,
+            "size_bytes": 100,
+            "sha256_matches_expected": True,
+            "anchor_checks": {"contract": True},
+            "all_anchor_checks_passed": True,
+        }
+        for name, definition in source_definitions.items()
+    }
+    source_check = {
+        "sha256_valid": True,
+        "path_matches_contract": True,
+        "live_file_exists": True,
+        "sha256_matches_live_file": True,
+        "sha256_matches_fixed_expected": True,
+        "expected_sha256_matches_contract": True,
+        "anchors_match_live_file": True,
+        "passed": True,
+    }
+
+    frame_classifications = [
+        [
+            {"classification": "target_fragment"},
+            {
+                "classification": "unresolved",
+                "unresolved_reason": (
+                    "known_untracked_observation_vehicle_present"
+                ),
+            },
+            {"classification": "ambiguous"},
+        ],
+        [
+            {"classification": "target_fragment"},
+            {
+                "classification": "unresolved",
+                "unresolved_reason": (
+                    "known_untracked_observation_vehicle_present"
+                ),
+            },
+        ],
+        [{"classification": "target_fragment"}],
+        [],
+    ]
+    frames = [
+        {
+            "stamp_ns": stamp,
+            "reference_resolved": True,
+            "target_detection_event": any(
+                item["classification"] == "target_fragment"
+                for item in classifications
+            ),
+            "classifications": classifications,
+        }
+        for stamp, classifications in zip(
+            (100, 200, 300, 400), frame_classifications
+        )
+    ]
+    counts = {
+        "target_fragments": 3,
+        "definite_false_positive": 0,
+        "ambiguous": 1,
+        "unresolved": 2,
+        "unresolved_reference": 0,
+        "total": 6,
+    }
+    sensitivity = {
+        name: {
+            "classification_counts": dict(counts),
+            "definite_detections_per_all_output_frame": None,
+            "target_detection_events": 3,
+        }
+        for name in (
+            "nominal",
+            "tighter_inflation",
+            "looser_inflation",
+            "tracked_pose_as_center",
+        )
+    }
+    result_identity = _artifact_identity(
+        str(Path(result_mcap["path"]).parent),
+        [result_mcap, result_metadata],
+    )
+    raw_identity = _artifact_identity(raw_bag["path"], [raw_bag])
+    return {
+        "schema_version": 2,
+        "artifact_kind": "stage_b_false_positive_proxy_audit",
+        "accepted": True,
+        "failures": [],
+        "verdict_scope": "OPEN_WORLD_TARGET_ASSOCIATION_AUDIT",
+        "does_not_authorize_stage_b_commit": True,
+        "does_not_establish_section_v_reproduction": True,
+        "contract": {
+            "paper_comparison": (
+                "Figure-11-comparable conditional proxy, not exact "
+                "paper-labeler reproduction"
+            ),
+            "reference": (
+                "transponder-derived id=10 planar pose; not independent "
+                "semantic ground truth"
+            ),
+            "assumption": (
+                "closed-world single-opponent labeling is optional and "
+                "never inferred from telemetry cardinality"
+            ),
+            "classification_partition": [
+                "target_fragment",
+                "definite_false_positive",
+                "ambiguous",
+                "unresolved",
+                "unresolved_reference",
+            ],
+            "target_event_rule": (
+                "at most one event per frame; additional fully-inside "
+                "clusters are over-segmentation"
+            ),
+            "false_positive_denominator": "all Stage-B output frames",
+            "online_classifier_changed": False,
+            "minimum_return_gate_added": False,
+            "height_gate_added": False,
+            "pcd_distance_gate_added": False,
+        },
+        "configuration": {
+            "assume_single_opponent_no_other_on_track_obstacle": False,
+            "known_untracked_observation_vehicle_present": True,
+            "outside_id10_classification": "unresolved",
+            "unresolved_reason": (
+                "known_untracked_observation_vehicle_present"
+            ),
+            "planar_only": True,
+        },
+        "inputs": {
+            "stage_b_result_bag": result_identity,
+            "raw_reference_bag": raw_identity,
+        },
+        "source_binding": {
+            "files": source_files,
+            "checks": {
+                name: dict(source_check) for name in source_definitions
+            },
+            "all_verified": True,
+        },
+        "result_integrity": {
+            "detection_frames": 4,
+            "cluster_frames": 4,
+            "detection_duplicate_stamps": 0,
+            "cluster_duplicate_stamps": 0,
+            "exact_stamp_multiset_join": True,
+            "topic_counts": {
+                "/lidar_detection/vehicle_detections": 4,
+                "/lidar_detection/clustered_non_ground_points": 4,
+            },
+            "candidate_detections": 6,
+            "resolved_reference_frames": 4,
+            "reference_resolution_fraction": 1.0,
+            "join_failure_counts": {},
+            "reference_resolution_failure_counts": {},
+        },
+        "reference_integrity": {
+            "scene_label_policy": "open_world_unresolved_outside_target",
+            "closed_world_assumption_explicitly_declared": False,
+            "known_untracked_observation_vehicle_present": True,
+            "physical_scene_independently_verified": False,
+            "telemetry_is_not_exhaustive_semantic_truth": True,
+        },
+        "nominal": {
+            "classification_counts": counts,
+            "target_detection": {
+                "events": 3,
+                "event_rule": "at least one fully-inside target fragment",
+                "at_most_one_event_per_output_frame": True,
+                "oversegmentation_fragments": 0,
+            },
+            "false_positive_proxy": {
+                "semantic_false_positive_rate_available": False,
+                "unavailable_reason": (
+                    "outside-id10 candidates are not exhaustively labeled"
+                ),
+                "definite_detection_count": None,
+                "normalization_denominator_all_output_frames": 4,
+                "definite_detections_per_all_output_frame": None,
+                "scans_with_definite_false_positive": None,
+                "scan_fraction_with_definite_false_positive": None,
+                "ambiguous_detection_count": 1,
+                "scans_with_ambiguous": 1,
+                "unresolved_detection_count": 2,
+                "scans_with_unresolved": 2,
+                "unresolved_reason": (
+                    "known_untracked_observation_vehicle_present"
+                ),
+                "unresolved_reference_detection_count": 0,
+                "scans_with_unresolved_reference": 0,
+                "unresolved_reference_reason": "reference_not_resolved",
+                "lower_bound_is_definite_only": None,
+                "upper_bound_definite_plus_ambiguous_per_frame": None,
+                "by_detection_relative_x_bin_m": {},
+            },
+            "frames": frames,
+        },
+        "sensitivity": sensitivity,
+        "limitations": [
+            (
+                "The synchronized transponder pose is not point-level "
+                "semantic ground truth."
+            )
+        ],
+    }
+
+
+def provenance():
+    result = copy.deepcopy(EXTERNAL_PROVENANCE_CONTRACT)
+    verification = {}
+
+    def exact(name, value):
+        verification[name] = {
+            "actual": value,
+            "expected": value,
+            "passed": True,
+        }
+
+    exact("race_common_head", result["race_common"]["head"])
+    exact(
+        "race_common_boundary_publisher_sha256",
+        result["race_common"]["boundary_publisher"]["sha256"],
+    )
+    exact("race_metadata_head", result["race_metadata"]["head"])
+    exact("perception_ws_head", result["perception_ws"]["head"])
+    exact(
+        "extrinsics_urdf_sha256",
+        result["race_metadata"]["extrinsics_urdf"]["sha256"],
+    )
+    mesh = result["race_metadata"]["visual_envelope_mesh"]
+    exact("visual_envelope_mesh_sha256", mesh["sha256"])
+    exact(
+        "visual_mesh_triangle_count",
+        mesh["binary_stl_triangles"],
+    )
+    exact("visual_mesh_raw_span_x", mesh["raw_span_x"])
+    exact("visual_mesh_raw_span_z", mesh["raw_span_z"])
+    exact(
+        "visual_mesh_derived_planar_width_m",
+        mesh["derived_planar_width_m"],
+    )
+    exact(
+        "visual_mesh_derived_planar_length_m",
+        mesh["derived_planar_length_m"],
+    )
+    exact(
+        "perception_decoder_sha256",
+        result["perception_ws"]["decoder"]["sha256"],
+    )
+    exact(
+        "perception_decode_config_sha256",
+        result["perception_ws"]["decode_config"]["sha256"],
+    )
+    small = result["perception_ws"]["small_gicp"]
+    exact(
+        "small_gicp_parent_gitlink_head",
+        small["parent_gitlink_head"],
+    )
+    exact("small_gicp_checkout_head", small["checkout_head"])
+    exact("small_gicp_checkout_clean", small["checkout_clean"])
+    exact("small_gicp_consumer_dir", small["consumer"]["dir"])
+    exact(
+        "small_gicp_consumer_build_type",
+        small["consumer"]["build_type"],
+    )
+    exact(
+        "small_gicp_consumer_include_dir",
+        small["consumer"]["include_dir"],
+    )
+    exact(
+        "small_gicp_consumer_library_path",
+        small["consumer"]["library_path"],
+    )
+    for name, verification_name in (
+        ("config", "small_gicp_config_sha256"),
+        ("config_version", "small_gicp_config_version_sha256"),
+        ("targets", "small_gicp_targets_sha256"),
+        ("targets_release", "small_gicp_targets_release_sha256"),
+        (
+            "targets_relwithdebinfo",
+            "small_gicp_targets_relwithdebinfo_sha256",
+        ),
+    ):
+        exact(
+            verification_name,
+            small["config_files"][name]["sha256"],
+        )
+    exact(
+        "small_gicp_installed_header_file_count",
+        small["installed_headers"]["file_count"],
+    )
+    exact(
+        "small_gicp_installed_headers_manifest_sha256",
+        small["installed_headers"]["manifest_sha256"],
+    )
+    exact(
+        "small_gicp_source_headers_manifest_sha256",
+        small["source_headers"]["manifest_sha256"],
+    )
+    exact("small_gicp_source_install_headers_match", True)
+    exact(
+        "small_gicp_library_size_bytes",
+        small["library"]["size_bytes"],
+    )
+    exact(
+        "small_gicp_library_sha256",
+        small["library"]["sha256"],
+    )
+    exact(
+        "small_gicp_producer_source_dir",
+        small["producer"]["source_dir"],
+    )
+    exact(
+        "small_gicp_producer_install_prefix",
+        small["producer"]["install_prefix"],
+    )
+    exact(
+        "small_gicp_producer_build_type",
+        small["producer"]["build_type"],
+    )
+    exact(
+        "small_gicp_producer_openmp",
+        small["producer"]["openmp"],
+    )
+    for artifact_name, artifact in result["data_artifacts"].items():
+        exact(f"{artifact_name}_size_bytes", artifact["size_bytes"])
+        exact(f"{artifact_name}_sha256", artifact["sha256"])
+    result["verification"] = verification
+    result["all_verified"] = True
+    return result
+
+
+def wire():
+    return {
+        "schema_version": 1,
+        "accepted": True,
+        "failures": [],
+        "topics": {
+            "detections": {
+                "frames": 4,
+                "unique_header_stamps": 4,
+                "points": 12,
+                "maximum_absolute_z_m": 0.0,
+            },
+            "markers": {
+                "frames": 4,
+                "unique_header_stamps": 4,
+                "line_strip_add": 12,
+                "arrow_add": 12,
+                "cube_any_action": 0,
+                "other": 0,
+                "maximum_absolute_geometry_z_m": 0.0,
+            },
+            "map_poses": {
+                "frames": 4,
+                "unique_header_stamps": 4,
+                "poses": 12,
+                "maximum_absolute_z_m": 0.0,
+                "maximum_absolute_qx_qy": 0.0,
+                "maximum_quaternion_norm_error": 0.0,
+            },
+        },
+        "cross_topic": {
+            "shared_unique_header_stamps": 4,
+            "detection_map_pose_shared_unique_header_stamps": 4,
+        },
+    }
+
+
+def motion():
+    stamps = [100, 200, 300, 400]
+    distortions = [0.1, 0.3, 0.8, 1.2]
+    interpolation = {
+        endpoint: {
+            "queries": 4,
+            "resolved": 4,
+            "unresolved": 0,
+            "bracket_gap_s": {"n": 4},
+        }
+        for endpoint in (
+            "ego_start",
+            "ego_end",
+            "target_start",
+            "target_end",
+        )
+    }
+    return {
+        "schema_version": 1,
+        "artifact": "stage_b_motion_distortion_evidence",
+        "planar_only": True,
+        "acceptance_gated": False,
+        "summary": {
+            "scan_count": 4,
+            "reference_resolved_scans": 4,
+            "scans_with_any_unresolved_endpoint": 0,
+            "interpolation": interpolation,
+        },
+        "timing": {
+            "window_count": 1,
+            "windows": [{"scan_count": 4}],
+            "scan_acquisition_span": {
+                "selected_scan_acquisition_span_s": 0.1
+            },
+        },
+        "paper_alignment": {
+            "paper_assumption_supported": False,
+            "deskew_applied": False,
+            "laguna_scan_acquisition_span_s": 0.1,
+            "qualification": (
+                "the paper defines no numeric negligible-distortion "
+                "threshold; this is advisory"
+            ),
+        },
+        "frames": [
+            {
+                "stamp_ns": stamp,
+                "reference_resolved": True,
+                "measurements": {
+                    "target_cg_ego_fixed_planar_distortion_m": {
+                        "magnitude": distortion
+                    }
+                },
+            }
+            for stamp, distortion in zip(stamps, distortions)
+        ],
+    }
+
+
+def replay_time():
+    repository = Path(__file__).resolve().parents[1]
+    safety = {
+        name: {"all_zero": True, "observed_values": [0]}
+        for name in (
+            "frame_errors",
+            "no_pose_frames",
+            "odometry_frame_errors",
+            "odometry_wait_timeouts",
+            "pending_cloud_overflows",
+            "pending_clouds_discarded_on_epoch_reset",
+            "processing_errors",
+        )
+    }
+    safety["pending_clouds_finalized_on_epoch_reset"] = {
+        "field_present_on_every_diagnostic": True,
+        "initial": 0,
+        "final": 0,
+    }
+    bundle_contract = {
+        "complete_bundle_count": 4,
+        "processed_output_bundles": 3,
+        "exact_stage_b_output_publish_order": True,
+        "header_stamp_sequences_match": True,
+        "latency_topic_matches_diagnostic": True,
+        "stage_a_processed_sets_matches_stage_b_input_and_output": True,
+        "total_latency_topic_matches_diagnostic": True,
+    }
+    epochs = [
+        {
+            "reset_contract_passed": True,
+            "path_reaccepted": True,
+            "processed_outputs_present": True,
+            "active_path_after_reaccept": True,
+            "first_active_path_stamp_ns": 0,
+        }
+        for _ in range(4)
+    ]
+    return {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_replay_time_audit",
+        "accepted": True,
+        "failures": [],
+        "requirements": {
+            "minimum_slow_odometry_wait_ms_strictly_greater_than": 100.0,
+            "minimum_loop_internal_backward_jumps": 3,
+            "pending_timeout_clock": "ROS_TIME",
+            "lossless_epoch_reset": {
+                "pending_clouds_discarded_on_epoch_reset": 0,
+                (
+                    "pending_clouds_finalized_on_epoch_reset_"
+                    "field_required"
+                ): True,
+            },
+        },
+        "source_binding": {
+            "vehicle_detection_node": {
+                "path": str(
+                    repository / "src/vehicle_detection_node.cpp"
+                ),
+                "sha256": "e" * 64,
+                "anchor_checks": {"timeout_clock_is_ros_time": True},
+                "all_anchor_checks_passed": True,
+            },
+            "replay_epoch_guard": {
+                "path": str(
+                    repository
+                    / "include/lidar_detection/replay_epoch_guard.hpp"
+                ),
+                "sha256": "f" * 64,
+                "anchor_checks": {"strict_backward_comparison": True},
+                "all_anchor_checks_passed": True,
+            },
+        },
+        "slow_replay": {
+            "frame_bundles": {
+                **bundle_contract,
+                "odometry_wait_ms": {"maximum": 150.0},
+            },
+            "clock": {
+                "internal_backward_jump_count": 0,
+                "record_to_net_ros_elapsed_ratio": 10.0,
+            },
+            "safety_counters": copy.deepcopy(safety),
+            "processed_outputs_present": True,
+            "temporal_counters_all_zero": True,
+            "final_pending_cloud_depth": 0,
+            "odometry_wait_exercised": True,
+        },
+        "loop_replay": {
+            "frame_bundles": dict(bundle_contract),
+            "cluster_input_detection_output_pairing": {
+                "cluster_inputs": 4,
+                "detection_outputs": 4,
+                "exact_ordered_bijection": True,
+            },
+            "clock": {"internal_backward_jump_count": 3},
+            "safety_counters": copy.deepcopy(safety),
+            "final_pending_cloud_depth": 0,
+            "ros_time_epoch_resets": {
+                "loop_interval_delta": 3,
+                "loop_interval_exactly_matches_internal_jumps": True,
+            },
+            "pending_clouds_finalized_on_epoch_reset": {
+                "field_present_and_monotonic": True,
+            },
+            "epochs": epochs,
+            "all_epochs_reaccepted_path": True,
+            "all_epochs_have_processed_outputs": True,
+            "foxglove_epoch_cleanup": {
+                (
+                    "all_resets_have_exactly_one_deleteall_"
+                    "empty_pose_pair"
+                ): True,
+                "reset_events": [{}, {}, {}],
+            },
+        },
+        "cross_capture_continuity": {
+            "reported_only_not_acceptance_gated": True,
+        },
+    }
+
+
+def source_manifest():
+    return {
+        "repository_head": REQUIRED_STAGE_A_COMMIT,
+        "_live_recomputed_match": True,
+        "file_count": (
+            len(acceptance_module.STAGE_B_CORE_PATHS)
+            + len(acceptance_module.STAGE_B_CPP_TEST_PATHS)
+            + len(acceptance_module.STAGE_B_PYTHON_TEST_PATHS)
+        ),
+        "manifest_sha256": "a" * 64,
+        "files": [
+            {
+                "path": (
+                    "include/lidar_detection/segmentation_types.hpp"
+                ),
+                "sha256": "3" * 64,
+            },
+            {
+                "path": "src/range_image_segmenter.cpp",
+                "sha256": "4" * 64,
+            },
+            {
+                "path": "src/segmentation_node.cpp",
+                "sha256": "5" * 64,
+            },
+            {
+                "path": "config/laguna_segmentation.yaml",
+                "sha256": "6" * 64,
+            },
+            {
+                "path": (
+                    "include/lidar_detection/"
+                    "perception_ws_luminar_adapter.hpp"
+                ),
+                "sha256": "7" * 64,
+            },
+            {
+                "path": "src/perception_ws_luminar_adapter.cpp",
+                "sha256": "8" * 64,
+            },
+            {
+                "path": "src/vehicle_pose_estimator.cpp",
+                "sha256": "d" * 64,
+            },
+            {
+                "path": "src/vehicle_detection_node.cpp",
+                "sha256": "e" * 64,
+            },
+            {
+                "path": (
+                    "include/lidar_detection/replay_epoch_guard.hpp"
+                ),
+                "sha256": "f" * 64,
+            },
+            {
+                "path": "scripts/audit_stage_b_false_positive_proxy.py",
+                "sha256": _false_positive_proxy_local_hashes()[
+                    "audit_script"
+                ],
+            },
+            {
+                "path": "scripts/evaluate_stage_a_opponent_proxy.py",
+                "sha256": _false_positive_proxy_local_hashes()[
+                    "stage_a_opponent_proxy"
+                ],
+            },
+            {
+                "path": "scripts/evaluate_stage_b_pose.py",
+                "sha256": _false_positive_proxy_local_hashes()[
+                    "stage_b_pose_evaluator"
+                ],
+            },
+        ],
+    }
+
+
+def canonical_result_manifest(proxy):
+    identity = copy.deepcopy(proxy["inputs"]["stage_b_result_bag"])
+    identity["path"] = str(Path(identity["path"]).resolve())
+    digest = "7" * 64
+    topics = {
+        f"/lidar_detection/topic_{index}": 960 for index in range(9)
+    }
+    return {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_canonical_result_manifest",
+        "accepted": True,
+        "failures": [],
+        "_live_recomputed_match": True,
+        "_requested_result_bag_path": identity["path"],
+        "result_bag": identity,
+        "semantic_contract": {
+            "frame_count": 960,
+            "topic_counts": topics,
+            "semantic_stamp_sha256": digest,
+            "topic_semantic_stamp_sha256": {
+                topic: digest for topic in topics
+            },
+            "windows": [
+                {"index": index, "frame_count": 120}
+                for index in range(8)
+            ],
+        },
+        "result_binding": {
+            "aggregate_sha256": identity["aggregate_sha256"],
+            "semantic_stamp_sha256": digest,
+        },
+    }
+
+
+def stage_a_acceptance(source):
+    files = {item["path"]: item["sha256"] for item in source["files"]}
+    return {
+        "schema_version": 2,
+        "stage": "A - Point Cloud Segmentation",
+        "accepted": True,
+        "failures": [],
+        "_required_commit": REQUIRED_STAGE_A_COMMIT,
+        "_required_commit_is_ancestor": True,
+        "artifact_sha256": {
+            "segmentation_types_source": files[
+                "include/lidar_detection/segmentation_types.hpp"
+            ],
+            "range_image_segmenter_source": files[
+                "src/range_image_segmenter.cpp"
+            ],
+            "segmentation_node_source": files["src/segmentation_node.cpp"],
+            "laguna_segmentation_config": files[
+                "config/laguna_segmentation.yaml"
+            ],
+            "perception_ws_adapter_header": files[
+                "include/lidar_detection/"
+                "perception_ws_luminar_adapter.hpp"
+            ],
+            "perception_ws_adapter_source": files[
+                "src/perception_ws_luminar_adapter.cpp"
+            ],
+        },
+    }
+
+
+def test_tested_source_scope_closes_shared_stage_a_runtime() -> None:
+    assert {
+        "include/lidar_detection/multi_sensor_merger.hpp",
+        "include/lidar_detection/perception_ws_luminar_adapter.hpp",
+        "src/multi_sensor_merger.cpp",
+        "src/perception_ws_luminar_adapter.cpp",
+        "scripts/evaluate_stage_a_opponent_proxy.py",
+    }.issubset(acceptance_module.STAGE_B_CORE_PATHS)
+    assert acceptance_module.STAGE_B_PYTHON_TEST_PATHS == (
+        "test/test_laguna_config.py",
+    )
+
+
+def test_tested_source_producer_emits_consumer_mtime_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "CMakeLists.txt"
+    source.write_text("project(source_identity_fixture)\n", encoding="utf-8")
+    monkeypatch.setattr(
+        acceptance_module, "STAGE_B_CORE_PATHS", ("CMakeLists.txt",)
+    )
+    monkeypatch.setattr(acceptance_module, "STAGE_B_CPP_TEST_PATHS", ())
+    monkeypatch.setattr(acceptance_module, "STAGE_B_PYTHON_TEST_PATHS", ())
+    monkeypatch.setattr(
+        acceptance_module, "_git_head", lambda repository: "1" * 40
+    )
+
+    manifest = acceptance_module.audit_tested_source(tmp_path)
+
+    assert manifest["file_count"] == 1
+    assert manifest["files"][0]["mtime_ns"] == source.stat().st_mtime_ns
+    assert isinstance(manifest["files"][0]["mtime_ns"], int)
+
+
+def assess(
+    evaluation,
+    raw_observability,
+    false_positive,
+    dimension_sensitivity,
+    wire_audit,
+    motion_distortion,
+    replay,
+    track,
+    test_evidence,
+    external_provenance,
+    tested_source,
+):
+    manifest = canonical_result_manifest(false_positive)
+    for report in (
+        evaluation,
+        raw_observability,
+        false_positive,
+        dimension_sensitivity,
+        wire_audit,
+        motion_distortion,
+    ):
+        report["result_binding"] = copy.deepcopy(
+            manifest["result_binding"]
+        )
+    return assess_raw(
+        evaluation,
+        raw_observability,
+        false_positive,
+        dimension_sensitivity,
+        wire_audit,
+        motion_distortion,
+        replay,
+        track,
+        test_evidence,
+        external_provenance,
+        tested_source,
+        manifest,
+        stage_a_acceptance(tested_source),
+    )
+
+
+def track_reference():
+    def triplet(index: int, occurrence_count: int):
+        distances = {
+            entity: {
+                "minimum": 0.0,
+                "median": 0.5,
+                "p95": 5.0,
+                "maximum": 6.0,
+            }
+            for entity in ("actual", "midpoint", "left", "right")
+        }
+        closures = {
+            entity: {"closed": True}
+            for entity in ("actual", "midpoint", "left", "right")
+        }
+        return {
+            "signature_sha256": str(index + 1) * 64,
+            "occurrence_count": occurrence_count,
+            "equal_point_counts": True,
+            "finite_xy": True,
+            "all_paths_closed": True,
+            "boundary_width_strictly_positive": True,
+            "boundary_width_m": {"minimum": 3.0},
+            "point_counts": {
+                "actual": 100,
+                "left": 100,
+                "right": 100,
+            },
+            "closure": closures,
+            "map_raw_xy_nearest_distance_m": distances,
+        }
+
+    repository = Path(__file__).resolve().parents[1]
+    external = EXTERNAL_PROVENANCE_CONTRACT
+    return {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_track_reference_audit",
+        "accepted": True,
+        "failures": [],
+        "contract": {
+            "paper_ref_definition": "track center line",
+            "ref_source": "paired_boundary_midpoint",
+            "ref_dimensionality": "planar_xy_tangent",
+            "actual_path_role": (
+                "semantic_stamp_pairing_and_fixed_map_identity_probe"
+            ),
+            "actual_path_drives_ref": False,
+            "path_pose_quaternions_used_for_heading": False,
+            "path_order_defines_directed_tangent": True,
+            "map_query_role": "identity_and_frame_conformance_only",
+        },
+        "thresholds": {
+            "expected_complete_stamps": 168,
+            "expected_unique_triplets": 3,
+            "map_raw_xy_median_max_m": 2.0,
+            "map_raw_xy_p95_max_m": 10.0,
+        },
+        "bag_pairing": {
+            "topics": [
+                "/bmp/actual_path",
+                "/bmp/left_boundary",
+                "/bmp/right_boundary",
+            ],
+            "topic_message_counts": {
+                "/bmp/actual_path": 168,
+                "/bmp/left_boundary": 168,
+                "/bmp/right_boundary": 168,
+            },
+            "semantic_header_stamps": 168,
+            "complete_triplets": 168,
+            "unique_triplets": 3,
+            "incomplete_triplets": {},
+            "duplicate_topics": [],
+            "frame_errors": [],
+        },
+        "actual_and_midpoint_are_interchangeable": False,
+        "map_conformance": {
+            "all_unique_triplets_within_thresholds": True,
+            "gated_entities": ["actual", "midpoint", "left", "right"],
+        },
+        "provenance": {
+            "raw_bag": {
+                "path": external["data_artifacts"]["raw_vehicle_mcap"][
+                    "path"
+                ],
+                "size_bytes": external["data_artifacts"][
+                    "raw_vehicle_mcap"
+                ]["size_bytes"],
+            },
+            "fixed_map": {
+                "path": (
+                    "/media/roar/data1/rosbags/Laguna/maps/"
+                    "laguna26_master_consistent.pcd"
+                ),
+                "sha256": (
+                    "6d038d9fe1e99c1ae1f838ce4f1811b6"
+                    "ea8545682c22e22a02c76b47ceac1ea9"
+                ),
+                "point_count": 32_494_754,
+            },
+            "source_contract": {
+                "passed": True,
+                "checks": {
+                    "publisher_selects_current_ego_ttl": True,
+                    "left_is_waypoint_left_bound": True,
+                    "right_is_waypoint_right_bound": True,
+                    "actual_is_waypoint_location": True,
+                    "actual_is_published_by_selected_ttl": True,
+                    "ref_x_is_boundary_midpoint": True,
+                    "ref_y_is_boundary_midpoint": True,
+                    "estimator_receives_only_boundaries": True,
+                    "actual_is_map_identity_probe": True,
+                },
+                "files": {
+                    "race_common_boundary_publisher": {
+                        "path": external["race_common"][
+                            "boundary_publisher"
+                        ]["path"],
+                        "sha256": external["race_common"][
+                            "boundary_publisher"
+                        ]["sha256"],
+                    },
+                    "local_vehicle_pose_estimator": {
+                        "path": str(
+                            repository
+                            / "src/vehicle_pose_estimator.cpp"
+                        ),
+                        "sha256": "d" * 64,
+                    },
+                    "local_vehicle_detection_node": {
+                        "path": str(
+                            repository
+                            / "src/vehicle_detection_node.cpp"
+                        ),
+                        "sha256": "e" * 64,
+                    },
+                },
+            },
+        },
+        "unique_triplets": [
+            triplet(0, 50),
+            triplet(1, 40),
+            triplet(2, 78),
+        ],
+    }
+
+
+def evidence_fixture():
+    return {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_test_evidence",
+        "accepted": True,
+        "failures": [],
+        "counts": {
+            "default": {
+                "registered_suites": 10,
+                "result_files": 10,
+                "tests": 100,
+                "passed": 99,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 1,
+                "disabled": 0,
+            },
+            "opt_in": {
+                "registered_suites": 1,
+                "result_files": 1,
+                "tests": 1,
+                "passed": 1,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 0,
+                "disabled": 0,
+            },
+        },
+        "tested_source": {
+            "manifest_artifact_sha256": "c" * 64,
+            "manifest_sha256": "a" * 64,
+            "file_count": (
+                len(acceptance_module.STAGE_B_CORE_PATHS)
+                + len(acceptance_module.STAGE_B_CPP_TEST_PATHS)
+                + len(acceptance_module.STAGE_B_PYTHON_TEST_PATHS)
+            ),
+            "files_verified": True,
+            "latest_scoped_source_mtime_ns": 100,
+            "latest_scoped_source_paths": [
+                "scripts/assess_stage_b_acceptance.py"
+            ],
+        },
+        "build_evidence": {
+            "compiled_gtest_binary_count": 2,
+            "runtime_binary_count": 4,
+            "binary_count": 6,
+            "all_binaries_exist": True,
+            "all_binaries_fresh_vs_source": True,
+            "binaries": [
+                {
+                    "path": f"binary-{index}",
+                    "role": (
+                        "compiled_gtest"
+                        if index < 2
+                        else (
+                            "build_runtime"
+                            if index < 4
+                            else "installed_runtime"
+                        )
+                    ),
+                    "exists": True,
+                    "size_bytes": 1024,
+                    "fresh_vs_source": True,
+                    "sha256": "b" * 64,
+                    "mtime_ns": 200,
+                }
+                for index in range(6)
+            ],
+        },
+        "commands": {
+            "build": "colcon build --cmake-clean-first",
+            "default_full_suite": (
+                "colcon test --packages-select lidar_detection"
+            ),
+            "opt_in_real_map": (
+                "LIDAR_DETECTION_REAL_MAP=/fixed/map "
+                "test_map_surface_index "
+                "--gtest_filter=*OptInExactLagunaMasterRuntimeAudit"
+            ),
+        },
+        "map": {
+            "path": "map.pcd",
+            "expected_sha256": (
+                "6d038d9fe1e99c1ae1f838ce4f1811b6"
+                "ea8545682c22e22a02c76b47ceac1ea9"
+            ),
+            "actual_sha256": (
+                "6d038d9fe1e99c1ae1f838ce4f1811b6"
+                "ea8545682c22e22a02c76b47ceac1ea9"
+            ),
+            "sha256_matches": True,
+        },
+        "default_suite": {
+            "missing_suites": [],
+            "unexpected_result_files": [],
+            "only_expected_real_map_skip": True,
+        },
+        "real_map_opt_in": {
+            "default_status": "skipped",
+            "dedicated_status": "passed",
+            "dedicated_execution_completed": True,
+        },
+    }
+
+
+def test_observable_cross_tab_never_replaces_S_ref() -> None:
+    evaluation, raw, _ = reports()
+    result = build_observable_cross_tab(evaluation, raw)
+
+    assert result["figure_11_primary"] == {
+        "denominator": "S_ref",
+        "eligible": 4,
+        "matched": 3,
+        "missed": 1,
+        "recall": 0.75,
+        "wilson_95": wilson_95(3, 4),
+    }
+    ten = result["raw_return_capability_diagnostics"]["strata"]["10"]
+    assert ten["observable"]["eligible"] == 2
+    assert ten["observable"]["matched"] == 2
+    assert ten["observable"]["recall"] == 1.0
+    assert not ten["figure_11_primary"]
+    assert not ten["classifier_minimum_return_gate"]
+    assert not ten["acceptance_gated"]
+
+
+def test_comparison_shortfalls_and_fig12_legacy_limit_do_not_block() -> None:
+    evaluation, raw, dimension = reports()
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "PASS"
+    assert report["schema_version"] == 2
+    assert report["engineering_accepted"]
+    assert report["engineering_checkpoint_passed"], report[
+        "blocking_failures"
+    ]
+    assert report["commit_allowed"]
+    assert not report["final_pipeline_acceptance_passed"]
+    assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert not report["section_v_reproduced"]
+    assert report["blocking_failures"] == []
+    assert report["legacy_evaluator"]["accepted"] is False
+    assert (
+        report["section_v"]["figure_12"][
+            "legacy_project_threshold_checks"
+        ]["p95_position_error_m"]["value"]
+        == 3.8
+    )
+    assert (
+        report["section_v"]["figure_12"][
+            "legacy_project_threshold_checks"
+        ]["p95_position_error_m"]["passed"]
+        is False
+    )
+    assert report["section_v"]["figure_12"]["radial_position_error"][
+        "must_not_be_compared_to_paper_figure_12"
+    ]
+    motion_report = report["motion_distortion_advisory"]
+    assert not motion_report["acceptance_gated"]
+    assert not motion_report["may_filter_figure_11_denominator"]
+    assert (
+        motion_report["disjoint_distortion_bins_m"][">1.0"][
+            "motion_resolved_frames"
+        ]
+        == 1
+    )
+    proxy = report["section_v"]["figure_11"][
+        "conditional_false_positive_proxy"
+    ]
+    assert proxy["status"] == "EVIDENCE_ACCEPTED"
+    assert proxy["verdict_scope"] == "OPEN_WORLD_TARGET_ASSOCIATION_AUDIT"
+    assert proxy["independent_semantic_ground_truth"] is False
+    assert proxy["semantic_false_positive_probability_established"] is False
+    assert proxy["rate_acceptance_threshold"] is None
+    assert proxy["rate_is_engineering_gate"] is False
+    assert proxy["denominator"] == "all Stage-B output frames"
+    assert (
+        proxy["false_positive_proxy"][
+            "definite_detections_per_all_output_frame"
+        ]
+        is None
+    )
+    assert (
+        proxy["false_positive_proxy"]["unresolved_detection_count"]
+        == 2
+    )
+    assert any(
+        claim["claim"] == "semantic_false_positive_probability"
+        and claim["status"] == "NOT_OBSERVABLE"
+        for claim in report["section_v"]["not_observable"]
+    )
+
+
+def test_not_observable_section_v_claims_defer_final_gate_not_stage_b() -> None:
+    evaluation, raw, dimension = reports()
+    for name in (
+        "overall_recall",
+        "overall_recall_wilson_lower",
+        "near_abs_x_le_40_recall",
+        "near_recall_wilson_lower",
+    ):
+        evaluation["acceptance"]["checks"][name]["passed"] = True
+    evaluation["acceptance"]["failures"] = [
+        name
+        for name, check in evaluation["acceptance"]["checks"].items()
+        if not check["passed"]
+    ]
+
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_checkpoint_passed"]
+    assert report["section_v_verdict"] == "NOT_OBSERVABLE"
+    assert not report["section_v_reproduced"]
+    assert report["commit_allowed"]
+    assert not report["final_pipeline_acceptance_passed"]
+    contract = report["verdict_contract"]
+    assert contract["not_observable_is_not_pass"]
+    assert contract["section_v_final_acceptance_deferred_to_stage_c"]
+    semantic_fp = next(
+        claim
+        for claim in report["not_observable"]
+        if claim["claim"] == "semantic_false_positive_probability"
+    )
+    assert semantic_fp["open_world_scene"]
+    assert semantic_fp["known_untracked_observation_vehicle"] == (
+        "Tesla Cybertruck"
+    )
+
+
+def test_known_cybertruck_open_world_contract_fails_closed_if_removed() -> None:
+    evaluation, raw, dimension = reports()
+    proxy = false_positive_proxy()
+    proxy["configuration"][
+        "known_untracked_observation_vehicle_present"
+    ] = False
+    proxy["reference_integrity"][
+        "known_untracked_observation_vehicle_present"
+    ] = False
+    # Preserve producer success fields to exercise independent consumer checks.
+    proxy["accepted"] = True
+    proxy["failures"] = []
+
+    report = assess(
+        evaluation,
+        raw,
+        proxy,
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert not report["engineering_checkpoint_passed"]
+    assert not report["commit_allowed"]
+    assert {
+        "evidence:false_positive_proxy_known_untracked_vehicle_declared",
+        "evidence:false_positive_proxy_known_untracked_vehicle_mode",
+        "evidence:false_positive_proxy_reference_known_untracked_vehicle",
+    }.issubset(report["blocking_failures"])
+
+
+def test_open_world_reference_gap_is_a_partition_not_a_blocker() -> None:
+    evaluation, raw, dimension = reports()
+    unresolved_stamp = 100
+    evaluation_frame = next(
+        frame
+        for frame in evaluation["frames"]
+        if frame["stamp_ns"] == unresolved_stamp
+    )
+    evaluation_frame.update(
+        {
+            "reference_resolved": False,
+            "rejection_reason": "target_side_gap",
+            "association": None,
+        }
+    )
+    evaluation["scan_sets"]["S_ref"]["scans"] = 3
+    evaluation["eligibility"] = {
+        "reference_resolved_scans": 3,
+        "rejection_counts": {"target_side_gap": 1},
+    }
+    evaluation["unresolved_candidates"] = {
+        "detections": 3,
+        "frames": 1,
+    }
+    evaluation["association"].update(
+        {
+            "eligible": 3,
+            "matched": 3,
+            "recall": 1.0,
+            "wilson_95": wilson_95(3, 3),
+        }
+    )
+    evaluation["near_abs_x_le_40_m"].update(
+        {"eligible": 3, "matched": 3, "recall": 1.0}
+    )
+    evaluation["acceptance"]["checks"]["eligible_scans"]["value"] = 3
+    raw_frame = next(
+        frame
+        for frame in raw["frames"]
+        if frame["stamp_ns"] == unresolved_stamp
+    )
+    raw_frame["S_ref"] = False
+    raw_frame["S_geom"] = False
+    raw["aggregate"]["S_ref"] = 3
+    raw["aggregate"]["S_geom"] = 3
+
+    proxy = false_positive_proxy()
+    proxy_frame = next(
+        frame
+        for frame in proxy["nominal"]["frames"]
+        if frame["stamp_ns"] == unresolved_stamp
+    )
+    proxy_frame.update(
+        {
+            "reference_resolved": False,
+            "reference_rejection_reason": "target_side_gap",
+            "target_detection_event": False,
+            "classifications": [
+                {
+                    "classification": "unresolved_reference",
+                    "unresolved_reason": "reference_not_resolved",
+                    "reference_rejection_reason": "target_side_gap",
+                }
+                for _ in proxy_frame["classifications"]
+            ],
+        }
+    )
+    proxy["result_integrity"].update(
+        {
+            "resolved_reference_frames": 3,
+            "reference_resolution_fraction": 0.75,
+            "reference_resolution_failure_counts": {
+                "target_side_gap": 1
+            },
+        }
+    )
+    revised_counts = {
+        "target_fragments": 2,
+        "definite_false_positive": 0,
+        "ambiguous": 0,
+        "unresolved": 1,
+        "unresolved_reference": 3,
+        "total": 6,
+    }
+    proxy["nominal"]["classification_counts"] = revised_counts
+    proxy_fp = proxy["nominal"]["false_positive_proxy"]
+    proxy_fp.update(
+        {
+            "ambiguous_detection_count": 0,
+            "scans_with_ambiguous": 0,
+            "unresolved_detection_count": 1,
+            "scans_with_unresolved": 1,
+            "unresolved_reference_detection_count": 3,
+            "scans_with_unresolved_reference": 1,
+        }
+    )
+    for variant in proxy["sensitivity"].values():
+        variant["classification_counts"] = dict(revised_counts)
+    motion_report = motion()
+    motion_report["summary"].update(
+        {
+            "reference_resolved_scans": 3,
+            "scans_with_any_unresolved_endpoint": 1,
+        }
+    )
+    for endpoint in motion_report["summary"]["interpolation"].values():
+        endpoint.update(
+            {
+                "resolved": 3,
+                "unresolved": 1,
+                "bracket_gap_s": {"n": 4},
+            }
+        )
+    motion_frame = next(
+        frame
+        for frame in motion_report["frames"]
+        if frame["stamp_ns"] == unresolved_stamp
+    )
+    motion_frame["reference_resolved"] = False
+
+    report = assess(
+        evaluation,
+        raw,
+        proxy,
+        dimension,
+        wire(),
+        motion_report,
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_checkpoint_passed"], report[
+        "blocking_failures"
+    ]
+    assert report["commit_allowed"]
+    assert report["blocking_failures"] == []
+
+
+def test_unknown_failed_evaluator_check_remains_blocking() -> None:
+    evaluation, raw, dimension = reports()
+    evaluation["acceptance"]["checks"]["future_runtime_gate"] = (
+        evaluator_check(1, 0, False, "==")
+    )
+    evaluation["acceptance"]["failures"].append("future_runtime_gate")
+
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert not report["commit_allowed"]
+    assert "evaluator:future_runtime_gate" in report["blocking_failures"]
+
+
+def test_frame_or_denominator_mismatch_is_rejected() -> None:
+    evaluation, raw, _ = reports()
+    raw["methodology_alignment"]["figure_11_primary_denominator"] = "S_raw"
+    with pytest.raises(ValueError, match="denominator S_ref"):
+        build_observable_cross_tab(evaluation, raw)
+
+    evaluation, raw, _ = reports()
+    raw["frames"][0]["stamp_ns"] = 999
+    with pytest.raises(ValueError, match="frame stamps differ"):
+        build_observable_cross_tab(evaluation, raw)
+
+
+def test_dimension_evidence_mismatch_blocks_acceptance() -> None:
+    evaluation, raw, dimension = reports()
+    dimension["inputs"]["matched_frames"] = 2
+
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert "evidence:dimension_matched_frames" in report[
+        "blocking_failures"
+    ]
+
+
+def test_same_size_different_content_hash_blocks_provenance() -> None:
+    evaluation, raw, dimension = reports()
+    external = provenance()
+    item = external["verification"]["decoded_three_lidar_mcap_sha256"]
+    item["actual"] = "0" * 64
+    # A pre-audited JSON cannot bypass comparison by forging its boolean.
+    item["passed"] = True
+
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        external,
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "evidence:external_verification_"
+        "decoded_three_lidar_mcap_sha256"
+        in report["blocking_failures"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "blocking_check"),
+    (
+        (None, "checkout_head", "small_gicp_contract_checkout_head"),
+        ("consumer", "dir", "small_gicp_contract_consumer"),
+        (
+            "installed_headers",
+            "manifest_sha256",
+            "small_gicp_contract_installed_headers",
+        ),
+        ("library", "sha256", "small_gicp_contract_library"),
+    ),
+)
+def test_small_gicp_contract_mutations_block_acceptance(
+    section: str | None,
+    field: str,
+    blocking_check: str,
+) -> None:
+    evaluation, raw, dimension = reports()
+    external = provenance()
+    small = external["perception_ws"]["small_gicp"]
+    target = small if section is None else small[section]
+    target[field] = "0" * 64
+
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        external,
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"evidence:{blocking_check}" in report["blocking_failures"]
+
+
+def test_stale_track_reference_source_binding_blocks_acceptance() -> None:
+    evaluation, raw, dimension = reports()
+    track = track_reference()
+    track["provenance"]["source_contract"]["files"][
+        "local_vehicle_detection_node"
+    ]["sha256"] = "0" * 64
+    # Preserve the producer's top-level success to exercise the consumer gate.
+    track["accepted"] = True
+    track["failures"] = []
+
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track,
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "evidence:track_reference_local_vehicle_detection_node_sha256"
+        in report["blocking_failures"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            "epoch_guard_sha",
+            "replay_time_replay_epoch_guard_sha256",
+        ),
+        (
+            "slow_wait",
+            "replay_time_slow_wait_exercised",
+        ),
+        (
+            "loop_reset",
+            "replay_time_loop_reset_matches_internal_jumps",
+        ),
+        (
+            "foxglove_cleanup",
+            "replay_time_foxglove_cleanup_exact",
+        ),
+    ),
+)
+def test_forged_replay_time_success_cannot_bypass_independent_checks(
+    mutation: str,
+    blocking_check: str,
+) -> None:
+    evaluation, raw, dimension = reports()
+    replay = replay_time()
+    if mutation == "epoch_guard_sha":
+        replay["source_binding"]["replay_epoch_guard"]["sha256"] = "0" * 64
+    elif mutation == "slow_wait":
+        replay["slow_replay"]["odometry_wait_exercised"] = False
+    elif mutation == "loop_reset":
+        replay["loop_replay"]["ros_time_epoch_resets"][
+            "loop_interval_exactly_matches_internal_jumps"
+        ] = False
+    elif mutation == "foxglove_cleanup":
+        replay["loop_replay"]["foxglove_epoch_cleanup"][
+            "all_resets_have_exactly_one_deleteall_empty_pose_pair"
+        ] = False
+    else:  # pragma: no cover - parametrization is exhaustive.
+        raise AssertionError(mutation)
+    replay["accepted"] = True
+    replay["failures"] = []
+
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay,
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"evidence:{blocking_check}" in report["blocking_failures"]
+
+
+def test_forged_test_evidence_cannot_hide_stale_binaries() -> None:
+    evaluation, raw, dimension = reports()
+    tests = evidence_fixture()
+    tests["build_evidence"]["all_binaries_fresh_vs_source"] = False
+    tests["build_evidence"]["binaries"][0]["fresh_vs_source"] = False
+    # Preserve the top-level success fields to exercise independent rechecks.
+    tests["accepted"] = True
+    tests["failures"] = []
+
+    report = assess(
+        evaluation,
+        raw,
+        false_positive_proxy(),
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        tests,
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert "evidence:test_evidence_all_binaries_fresh" in report[
+        "blocking_failures"
+    ]
+    assert "evidence:test_evidence_binary_0_fresh" in report[
+        "blocking_failures"
+    ]
+
+
+def test_rejected_false_positive_proxy_blocks_engineering_evidence() -> None:
+    evaluation, raw, dimension = reports()
+    proxy = false_positive_proxy()
+    proxy["accepted"] = False
+    proxy["failures"] = ["historical_proxy_evidence_rejected"]
+
+    report = assess(
+        evaluation,
+        raw,
+        proxy,
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert not report["engineering_checkpoint_passed"]
+    assert not report["commit_allowed"]
+    assert "evidence:false_positive_proxy_accepted" in report[
+        "blocking_failures"
+    ]
+    assert "evidence:false_positive_proxy_failures" in report[
+        "blocking_failures"
+    ]
+    assert (
+        report["section_v"]["figure_11"][
+            "conditional_false_positive_proxy"
+        ]["status"]
+        == "EVIDENCE_REJECTED"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            "result_bag_hash",
+            (
+                "false_positive_proxy_result_bag_"
+                "self_consistent_aggregate"
+            ),
+        ),
+        ("raw_bag_hash", "false_positive_proxy_raw_bag_sha256"),
+        (
+            "source_hash",
+            "false_positive_proxy_source_audit_script_sha256",
+        ),
+        ("frame_count", "false_positive_proxy_detection_frames"),
+        (
+            "candidate_partition",
+            "false_positive_proxy_candidate_partition_total",
+        ),
+        (
+            "all_frame_denominator",
+            "false_positive_proxy_all_output_frame_denominator",
+        ),
+        (
+            "reported_rate",
+            "false_positive_proxy_definite_rate_not_claimed",
+        ),
+        (
+            "classification_label",
+            "false_positive_proxy_frame_0_candidate_0_label",
+        ),
+    ),
+)
+def test_false_positive_proxy_consumer_rechecks_evidence_chain(
+    mutation: str,
+    blocking_check: str,
+) -> None:
+    evaluation, raw, dimension = reports()
+    proxy = false_positive_proxy()
+    if mutation == "result_bag_hash":
+        proxy["inputs"]["stage_b_result_bag"]["files"][0][
+            "sha256"
+        ] = "0" * 64
+    elif mutation == "raw_bag_hash":
+        proxy["inputs"]["raw_reference_bag"]["files"][0][
+            "sha256"
+        ] = "0" * 64
+    elif mutation == "source_hash":
+        proxy["source_binding"]["files"]["audit_script"][
+            "sha256"
+        ] = "0" * 64
+    elif mutation == "frame_count":
+        proxy["result_integrity"]["detection_frames"] = 3
+    elif mutation == "candidate_partition":
+        proxy["nominal"]["classification_counts"]["total"] = 7
+    elif mutation == "all_frame_denominator":
+        proxy["nominal"]["false_positive_proxy"][
+            "normalization_denominator_all_output_frames"
+        ] = 3
+    elif mutation == "reported_rate":
+        proxy["nominal"]["false_positive_proxy"][
+            "definite_detections_per_all_output_frame"
+        ] = 0.0
+    elif mutation == "classification_label":
+        proxy["nominal"]["frames"][0]["classifications"][0][
+            "classification"
+        ] = "semantic_ground_truth"
+    else:  # pragma: no cover - parametrization is exhaustive.
+        raise AssertionError(mutation)
+    # Preserve producer success fields to exercise the consumer rechecks.
+    proxy["accepted"] = True
+    proxy["failures"] = []
+
+    report = assess(
+        evaluation,
+        raw,
+        proxy,
+        dimension,
+        wire(),
+        motion(),
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source_manifest(),
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"evidence:{blocking_check}" in report["blocking_failures"]
+
+
+def direct_assessment_inputs():
+    evaluation, raw, dimension = reports()
+    proxy = false_positive_proxy()
+    wire_report = wire()
+    motion_report = motion()
+    source = source_manifest()
+    manifest = canonical_result_manifest(proxy)
+    for report in (
+        evaluation,
+        raw,
+        proxy,
+        dimension,
+        wire_report,
+        motion_report,
+    ):
+        report["result_binding"] = copy.deepcopy(
+            manifest["result_binding"]
+        )
+    return [
+        evaluation,
+        raw,
+        proxy,
+        dimension,
+        wire_report,
+        motion_report,
+        replay_time(),
+        track_reference(),
+        evidence_fixture(),
+        provenance(),
+        source,
+        manifest,
+        stage_a_acceptance(source),
+    ]
+
+
+def test_result_stamp_binding_mismatch_fails_closed() -> None:
+    inputs = direct_assessment_inputs()
+    inputs[3]["result_binding"]["semantic_stamp_sha256"] = "0" * 64
+
+    report = assess_raw(*inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "evidence:dimension_sensitivity_semantic_stamp_binding"
+        in report["blocking_failures"]
+    )
+    assert report["commit_allowed"] is False
+
+
+def test_stage_a_config_identity_mismatch_fails_closed() -> None:
+    inputs = direct_assessment_inputs()
+    inputs[12]["artifact_sha256"]["laguna_segmentation_config"] = "0" * 64
+
+    report = assess_raw(*inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "evidence:stage_a_laguna_segmentation_config_"
+        "matches_tested_source"
+        in report["blocking_failures"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("artifact_name", "failure_name"),
+    (
+        (
+            "perception_ws_adapter_header",
+            "evidence:stage_a_perception_ws_adapter_header_"
+            "matches_tested_source",
+        ),
+        (
+            "perception_ws_adapter_source",
+            "evidence:stage_a_perception_ws_adapter_source_"
+            "matches_tested_source",
+        ),
+    ),
+)
+def test_stage_a_adapter_identity_mismatch_fails_closed(
+    artifact_name: str, failure_name: str
+) -> None:
+    inputs = direct_assessment_inputs()
+    inputs[12]["artifact_sha256"][artifact_name] = "0" * 64
+
+    report = assess_raw(*inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert failure_name in report["blocking_failures"]
+
+
+def test_stage_a_commit_must_be_ancestor_not_equal_to_head() -> None:
+    inputs = direct_assessment_inputs()
+    inputs[12]["_required_commit_is_ancestor"] = False
+
+    report = assess_raw(*inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert "evidence:stage_a_commit_is_ancestor" in report[
+        "blocking_failures"
+    ]
+
+
+def test_live_result_and_tested_source_rechecks_are_blocking() -> None:
+    inputs = direct_assessment_inputs()
+    inputs[10]["_live_recomputed_match"] = False
+    inputs[11]["_live_recomputed_match"] = False
+
+    report = assess_raw(*inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert "evidence:tested_source_matches_live_files" in report[
+        "blocking_failures"
+    ]
+    assert "evidence:result_manifest_matches_live_result_bag" in report[
+        "blocking_failures"
+    ]
+
+
+def test_cli_parser_requires_canonical_identity_inputs() -> None:
+    with pytest.raises(SystemExit):
+        argument_parser().parse_args(
+            [
+                "--evaluation",
+                "evaluation.json",
+                "--raw-observability",
+                "raw.json",
+                "--dimension-sensitivity",
+                "dimension.json",
+                "--wire-audit",
+                "wire.json",
+                "--motion-distortion",
+                "motion.json",
+                "--replay-time",
+                "replay.json",
+                "--track-reference",
+                "track.json",
+                "--test-evidence",
+                "tests.json",
+            ]
+        )
+
+
+def test_cli_exit_codes_and_evidence_hashes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evaluation, raw, dimension = reports()
+    proxy = false_positive_proxy()
+    result_manifest = canonical_result_manifest(proxy)
+    result_bag = tmp_path / "result_bag"
+    result_bag.mkdir()
+    result_manifest["result_bag"]["path"] = str(result_bag.resolve())
+    proxy["inputs"]["stage_b_result_bag"]["path"] = str(
+        result_bag.resolve()
+    )
+    result_manifest["_requested_result_bag_path"] = str(result_bag.resolve())
+    result_manifest.pop("_live_recomputed_match")
+    result_manifest.pop("_requested_result_bag_path")
+    binding = result_manifest["result_binding"]
+    reports_bound_to_result = (
+        evaluation,
+        raw,
+        proxy,
+        dimension,
+        wire(),
+        motion(),
+    )
+    for report in reports_bound_to_result:
+        report["result_binding"] = copy.deepcopy(binding)
+    source = source_manifest()
+    source.pop("_live_recomputed_match")
+    stage_a = stage_a_acceptance(source)
+    stage_a.pop("_required_commit")
+    stage_a.pop("_required_commit_is_ancestor")
+
+    monkeypatch.setattr(
+        acceptance_module,
+        "build_result_manifest",
+        lambda path: copy.deepcopy(result_manifest),
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "audit_tested_source",
+        lambda repository: copy.deepcopy(source),
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "_git_head",
+        lambda repository: REQUIRED_STAGE_A_COMMIT,
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "_git_is_ancestor",
+        lambda repository, ancestor, descendant: True,
+    )
+
+    paths = []
+    for name, report in (
+        ("evaluation", evaluation),
+        ("raw", raw),
+        ("false_positive_proxy", proxy),
+        ("dimension", dimension),
+        ("wire", reports_bound_to_result[4]),
+        ("motion", reports_bound_to_result[5]),
+        ("replay_time", replay_time()),
+        ("track", track_reference()),
+        ("test_evidence", evidence_fixture()),
+        ("provenance", provenance()),
+        ("source", source),
+        ("result_manifest", result_manifest),
+        ("stage_a", stage_a),
+    ):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        paths.append(path)
+    output = tmp_path / "combined.json"
+
+    assert (
+        main(
+            [
+                "--evaluation",
+                str(paths[0]),
+                "--raw-observability",
+                str(paths[1]),
+                "--false-positive-proxy",
+                str(paths[2]),
+                "--dimension-sensitivity",
+                str(paths[3]),
+                "--wire-audit",
+                str(paths[4]),
+                "--motion-distortion",
+                str(paths[5]),
+                "--replay-time",
+                str(paths[6]),
+                "--track-reference",
+                str(paths[7]),
+                "--test-evidence",
+                str(paths[8]),
+                "--result-bag",
+                str(result_bag),
+                "--result-manifest",
+                str(paths[11]),
+                "--stage-a-acceptance",
+                str(paths[12]),
+                "--external-provenance",
+                str(paths[9]),
+                "--tested-source",
+                str(paths[10]),
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    rendered = json.loads(output.read_text(encoding="utf-8"))
+    assert len(rendered["evidence_files"]) == 13
+    assert all(len(item["sha256"]) == 64 for item in rendered["evidence_files"])
+    concise = json.loads(capsys.readouterr().out)
+    assert concise["output"] == str(output.resolve())
+    assert concise["engineering_verdict"] == "PASS"
+    assert concise["commit_allowed"]
+    assert "motion_distortion" not in concise
+
+    broken = copy.deepcopy(evaluation)
+    broken["acceptance"]["checks"]["latency_p95_ms"]["passed"] = False
+    paths[0].write_text(json.dumps(broken), encoding="utf-8")
+    assert (
+        main(
+            [
+                "--evaluation",
+                str(paths[0]),
+                "--raw-observability",
+                str(paths[1]),
+                "--false-positive-proxy",
+                str(paths[2]),
+                "--dimension-sensitivity",
+                str(paths[3]),
+                "--wire-audit",
+                str(paths[4]),
+                "--motion-distortion",
+                str(paths[5]),
+                "--replay-time",
+                str(paths[6]),
+                "--track-reference",
+                str(paths[7]),
+                "--test-evidence",
+                str(paths[8]),
+                "--result-bag",
+                str(result_bag),
+                "--result-manifest",
+                str(paths[11]),
+                "--stage-a-acceptance",
+                str(paths[12]),
+                "--external-provenance",
+                str(paths[9]),
+                "--tested-source",
+                str(paths[10]),
+            ]
+        )
+        == 2
+    )
