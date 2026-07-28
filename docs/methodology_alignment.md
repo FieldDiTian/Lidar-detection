@@ -1,0 +1,342 @@
+# Paper methodology and Laguna contract
+
+Status: **Stage A accepted.** Values marked “measured” below were read from the
+current local artifacts and must be re-audited if the bag, `perception-ws`, or
+`race_common` checkout changes. See `docs/stage_a_acceptance.md` for the final
+Stage A evidence and the boundary on claims made from automated proxies.
+
+## Source
+
+- Paper: `2501.14502v1.pdf`, 13 pages.
+- Title: “LiDAR-Based Vehicle Detection and Tracking for Autonomous Racing.”
+- SHA-256:
+  `cb2ec16c3e0034865bca53a5dde0a5ef8b938be48bbbbb377cf751aaf6079bb3`.
+- Relevant methodology: Section III, pages 4–8.
+- Results: Section V, pages 8–11; parameters: Table I, page 12.
+
+The paper contains two apparent formula/text inconsistencies. This
+implementation follows the stated geometry and locks the choice with synthetic
+tests:
+
+1. Ground slope is the angle to the horizontal plane,
+   `atan2(abs(delta_z), horizontal_distance)`. A flat plane must be ground and
+   a vertical wall must be non-ground. The printed ratio in Equation (1)
+   appears inverted.
+2. Range-image neighbors are connected when the standard incidence angle
+   `beta` is **greater** than `thseg`. Equal-range neighbors must connect and a
+   large depth discontinuity must split. The prose on page 5 says “lower,”
+   which conflicts with the standard geometry and the paper’s parameter trend.
+
+These are testable implementation decisions, not claimed corrections to the
+paper.
+
+## Domain-assumption alignment
+
+| Paper assumption | Laguna evidence and implementation contract |
+|---|---|
+| Unstructured, possibly non-uniform/time-varying scans | Measured PointCloud2 messages are unorganized (`height=1`) and carry per-point azimuth/elevation. The implementation must use the per-point values and must not use a fixed elevation table. |
+| XYZ, intensity, and ring/layer for every point | The bag was produced by the sibling `perception-ws` Luminar decoder. Its exact fields use `x/y/z`, `reflectance`, and `line_index`; Stage A reuses that checkout's Luminar SDK layout and maps `reflectance` to paper intensity and `line_index` to paper layer. It is deliberately not a generic decoder or alias layer. |
+| Adjacent or overlapping multi-LiDAR FOV | Three decoded topics have front/left/right frames. Current race_common yaw placement creates front-to-side overlap. Cross-sensor merging occurs only after transforming to `base_link`. |
+| Known target dimensions | Required by Stage B. The paper does not publish AV-21 target length/width, so those values must come from the Laguna vehicle metadata and remain configurable. |
+| Precise EGO localization and a track map | The synchronized Laguna vehicle bag contains map-frame localization and track paths. Stage B must interpolate the EGO pose at the LiDAR header timestamp; using callback/processing time is forbidden. |
+| Motion distortion is negligible because relative speed is small | Not accepted without measurement. Before Stage B acceptance, relative speed and one-frame distortion must be reported from the Laguna target/EGO pose references, with their provenance and gaps. |
+
+## Measured decoded-bag contract
+
+Bag:
+
+```text
+/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded
+```
+
+Current `ros2 bag info`:
+
+- duration: `1647.280357143 s`;
+- messages: `49,422`;
+- exactly `16,474` PointCloud2 messages on each input:
+  `/luminar_front/points`, `/luminar_left/points`,
+  `/luminar_right/points`;
+- each header stamp equals its MCAP log time; steady-state inter-sensor skew is
+  below `0.2 ms`, so the Stage A synchronizer uses a `1 ms` gate;
+- steady-state period measured from the opening frames: approximately `100 ms`
+  (`10 Hz`), not the paper’s `50 ms` (`20 Hz`);
+- steady-state scan: 64 `line_index` values (`0..63`) and about 65,130 points
+  per sensor; the first bag-boundary frame is partial (52 lines);
+- `line_index` is a scan-layer identifier, not a monotonic elevation bin. In
+  the audited replay window, numeric ring order is interlaced and the largest
+  adjacent ring-median elevation jump across the three sensors is about
+  `0.143 rad`. For every frame, the adapter therefore computes the median
+  elevation of each `line_index` from **all emitted rays**, including explicit
+  depth-zero/no-return records, and orders layers from highest to lowest median
+  elevation. The segmenter still uses every valid return's measured elevation
+  in the Elevation Image. If all-ray metadata is unavailable for one layer,
+  valid-return median elevation is only a fallback. Numeric `line_index` order
+  and a fixed elevation table are both forbidden;
+- frame IDs are `luminar_front`, `luminar_left`, and `luminar_right`;
+- data is little-endian and includes explicit zero-depth/no-return samples.
+
+The decoded point `timestamp` is a per-frame offset, not Unix time. Its measured
+span is approximately `0..0.099 s`, which exposes the full scan duration even
+though Stage A follows the paper and does not deskew. The `sensor_id` field is
+zero in all three topics and is not a valid source identifier; topic/frame is
+the source authority.
+
+Measured point fields:
+
+```text
+timestamp, x, y, z, reflectance,
+return_index, last_return_index, sensor_id,
+azimuth, elevation, depth, line_index, frame_index,
+detector_site_id, scan_checkpoint, existence_probability_percent,
+data_qualifier, blockage_level
+```
+
+The producing implementation is
+`/home/roar/Documents/perception-ws/src/pcap/src/decoders/luminar_iris_decoder.cpp`
+(audited SHA-256
+`c6e814760bcdf8c6c190e36b7252db29a9f540e60456b9ed42ef60a69dff5666`).
+It first encodes the Luminar SDK `UnstructuredCombinedLayer`, then deliberately
+rewrites the SDK's `timestamp` metadata and bytes from `UINT8[8]` to one
+`FLOAT64` relative time. The consumer validates all 18 fields and reuses the
+SDK `CombinedData` raw-buffer layout while reading that one post-decode field
+as `double`. It neither re-decodes PCAP nor links the SDK's old,
+toolchain-incompatible static libraries.
+
+The sibling SDK's structured-cloud row reordering helper cannot be called on
+this bag because the decoder intentionally publishes an unstructured
+`height=1` cloud. The local all-ray per-layer median aggregation above is the
+minimum adaptation needed to reconstruct top-to-bottom 2.5D image rows; it is
+not another LiDAR or PCAP decoder.
+
+`azimuth` and `elevation` are radians. The valid horizontal span is roughly
+120–126 degrees per sensor. Stage A parameters therefore adapt the paper’s
+`n=32, m=857` experimental image to the measured 64-line Laguna scan while
+preserving the paper thresholds.
+
+Although each message says `is_dense=true`, sampled zero-depth fractions vary
+from about `5.7%` to `58.5%`. A return is valid only when XYZ/depth are finite
+and `depth>0`. The current `metadata.yaml` also contains a known per-file count
+anomaly (`98,844` versus the MCAP/topic-summary total `49,422`); acceptance uses
+the MCAP summary and equal per-topic counts.
+
+## Vehicle-fixed transforms
+
+The transform authority is the current clean `race_common` checkout
+`stable@9aa958ef0c059df366cda94876f94ad416faef64` and its AV-24 URDF, not copied
+Putnam calibration. The Jul26 raw bag’s `/robot_description` independently
+contains the same values:
+
+```text
+rear_axle_middle -> luminar_front:
+  xyz = [2.222,  0.005, 0.448], yaw =    0 deg
+rear_axle_middle -> luminar_left:
+  xyz = [1.564,  0.149, 0.535], yaw = +112.5 deg
+rear_axle_middle -> luminar_right:
+  xyz = [1.574, -0.153, 0.535], yaw = -112.5 deg
+base_link -> rear_axle_middle:
+  identity
+```
+
+Equivalent front-referenced checks:
+
+```text
+luminar_front -> luminar_left:
+  xyz = [-0.658,  0.144, 0.087], yaw = +112.5 deg
+luminar_front -> luminar_right:
+  xyz = [-0.648, -0.158, 0.087], yaw = -112.5 deg
+```
+
+The launch configuration records these values for reproducible playback, while
+the audit test compares them against the named URDF source.
+
+## Stage A: Point Cloud Segmentation
+
+Per sensor, in parallel:
+
+1. Adapt the already-decoded cloud through the exact `perception-ws` Luminar
+   schema, preserve all-ray layer/elevation metadata, reject zero-depth
+   placeholders from the output point set, and preserve relative timestamp.
+2. Order layers top-to-bottom by all-ray median elevation, then build an
+   azimuth-layer Range Image and an Elevation Image using each valid point's
+   real `line_index`, azimuth, elevation, and depth.
+3. For collisions in one pixel, use the largest-reflectance point as the
+   representative and account for every collision explicitly.
+4. Fill missing pixels from non-empty neighbors in the same image column.
+5. Compute adjacent-layer ground slope and apply a column-wise
+   Savitzky–Golay window.
+6. Mark slopes above `thgnd` as non-ground; the final row is ground by default.
+7. Apply Non-Ground Range Image Reparation (NGRIR) horizontally. For every
+   candidate cell and every equal offset `k` in the half-window, accept only an
+   **original** non-ground pair at `(j-k, j+k)` whose range difference is
+   strictly below `thr`. Set the virtual range to the arithmetic mean of all
+   accepted pair endpoints. Repaired cells never support later repairs, so
+   reparation is non-cascading.
+8. Run four-neighbor angle-based BFS clustering.
+9. Transform results into `base_link`.
+10. Merge clusters across neighboring sensor seams using `thmrg`.
+
+Paper parameters retained unless Laguna evidence requires a documented
+override:
+
+```text
+Savitzky-Golay window: 5
+ground threshold:      20 deg
+cluster threshold:      2.5 deg
+NGRIR window:           9
+NGRIR depth threshold:  5.0 m
+cross-sensor merge:      1.80 m
+```
+
+For NGRIR, window `9` means offsets `k=1..4`, not a radius of nine.
+At exactly `5.0 m` range difference the pair is rejected. A repaired cell is a
+virtual BFS bridge only: an observed ground return at that pixel remains ground
+and does not inherit the virtual label. Output point class `3`
+(`kNgrirRecovered`) is reserved for schema compatibility and is not emitted by
+the current bridge-only implementation.
+
+### Stage A evaluation evidence and limits
+
+No manually labelled Laguna point cloud is available in this repository.
+Consequently, Stage A has **no human ground truth** and must never describe the
+following evidence as such:
+
+1. `evaluate_stage_a_normal_knn.py` is the primary Section V-like automated
+   geometric proxy. It constructs labels from XYZ-only PCA plane normals and
+   KNN ambiguity resolution before reading the prediction class.
+2. `evaluate_stage_a_ground_quality.py` is a conservative anchor-connected
+   local-plane advisory proxy. Its project thresholds are not paper thresholds
+   and its `accepted` field is not, by itself, Stage A acceptance.
+3. `evaluate_stage_a_opponent_proxy.py` uses transponder-derived opponent pose
+   only to measure cluster compactness, dominance, extent, and spill around an
+   inflated vehicle prism. It cannot produce point-level vehicle/wall labels,
+   detection recall, or semantic proof of a mixed cluster.
+
+The paper does not publish the normal-component, PCA-quality, or KNN thresholds
+used by its offline labeller. The normal+KNN report must therefore include all
+chosen parameters and sensitivity results. Horizontal obstacle surfaces such
+as a roof may be labelled ground; normals are unreliable at boundaries,
+degenerate scan lines, and sparse far range; unresolved points are excluded
+from TPR/PPV/F1 and exposed through coverage; KNN can propagate a wrong local
+seed; and the evaluated visualization cloud is temporally decimated and has
+already been transformed and merged in `base_link`.
+
+Stage A cannot pass until:
+
+- schema/frame/time/FOV/extrinsic audits pass for all three topics;
+- formula-level synthetic tests pass for ground, wall, gap repair, depth
+  discontinuity, and cross-sensor seam merging;
+- all three real inputs are received and accounted independently;
+- output labels, non-ground points, clusters, latency, dropped frames, and
+  synchronization skew are recorded;
+- a representative Laguna playback produces readable output topics with no
+  backlog and processing latency below the measured 100 ms input period;
+- the automated normal+KNN proxy, its sensitivity runs, the conservative
+  ground advisory proxy, and the transponder pose proxy are all reported with
+  their coverage and limitations; none is presented as manual or independent
+  semantic ground truth;
+- the final broad-window proxy results and the final full `colcon` suite pass,
+  and the tracked Stage A acceptance record contains the exact commands and
+  artifact values;
+- `scripts/assess_stage_a_acceptance.py` accepts the final assumption, replay,
+  primary normal+KNN, five frozen sensitivity, and broad opponent reports.
+  Its `accepted=true` is the required combined engineering gate, while still
+  not constituting evaluation against human ground truth.
+
+Only then is the Stage A commit allowed.
+
+## Later stage gates
+
+Stage B will implement size and track-surface filtering, fixed-dimension
+rectangle fitting, and the paper’s centerline-reference/variance-minimization
+dual heading estimator. It must report detection range and pose errors against
+the eligible Laguna pose reference before its commit, without calling the
+transponder-derived stream independent perception ground truth.
+
+Stage C will implement the variable-step CVTR EKF state
+`[x, y, v, course, yaw_rate]`, map-frame position-only measurements,
+Mahalanobis gating, global assignment, and M/N lifecycle. It must report ID
+stability, missed-detection persistence, false-track rejection, state error,
+and latency before its commit.
+
+Paper Results targets are comparison targets, not automatic Laguna claims:
+
+- average full-pipeline processing latency: `26 ms` (about `38 Hz`);
+- detection to `90 m` ahead and `85 m` behind;
+- about 50% detection probability at `80 m` ahead;
+- confirmed tracking to about `80 m` ahead;
+- segmentation TPR/F1 better than the paper’s 2.5D benchmark;
+- small acceptable vehicle over-segmentation with nearly zero
+  vehicle/wall mixed clusters at `thseg=2.5 deg`.
+
+Where Laguna does not contain the required distance, speed, or reference coverage,
+the final report must say “not observable in this dataset,” not “passed.”
+
+## Laguna reference and map-frame limits for later stages
+
+The Stage B map is fixed to the already-validated `perception-ws` artifact:
+
+```text
+/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd
+```
+
+Its audited contract is binary PCD `x/y/z` float32, `32,494,754` points,
+`389,937,195` bytes, SHA-256
+`6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9`.
+The file remains under the Laguna dataset root and is never copied into this
+repository or another dataset. Stage B surface filtering and localization must
+use that exact path unless a new map is explicitly selected and re-audited.
+This map is not an input to Stage A and its presence or checksum must not decide
+the Stage A verdict.
+
+The synchronized raw vehicle bag is:
+
+```text
+/media/roar/data1/rosbags/Laguna/jul_26/run_1/
+rosbag2_2026_07_26-09_29_12_0.mcap
+```
+
+Its `/perception/tracked_objects` contains one object only:
+`source=SOURCE_TRANSPONDER`, `id=10`, `frame_id=map`. It is timestamp-identical
+to `/transponder/in` and is therefore a transponder-derived **reference**, not
+independent LiDAR ground truth. The stored opponent position is derived from
+the opponent `VehicleKinematicState.pose` at its center of gravity (CG).
+`/localization/global/odom` likewise reports the ego `map -> cg` pose. Because
+AV-24 `base_link` is the rear axle and `base_link -> cg` has planar offset
+`[1.248, 0] m`, the Stage A opponent proxy shifts **both** ego and opponent CG
+poses rearward by `1.248 m` along their respective body headings before
+computing the relative rear-axle pose. Correcting only ego is forbidden.
+
+Offline Stage A evaluation reads the raw reference topic directly and keeps
+algorithm output under `/lidar_detection/*`. If a live replay remap is needed,
+use a `/reference/*` name and label it transponder-derived; do not name or
+describe it as human or independent ground truth.
+
+The common scored window is
+`[1785083375.421596, 1785085015.775020]` (about `1640.353 s`). Reference updates
+average `7.48 Hz` but contain gaps up to `41.8 s`; scoring is eligible only when
+the bracketing target samples are at most `0.25 s` apart, with a `0.5 s`
+sensitivity result reported separately.
+
+Use `/localization/global/odom` (`map -> cg`) for ego pose. Do not substitute
+`/gps_p1/filtered_odom` for heading: a material subset has a roughly 141-degree
+yaw disagreement even though position usually agrees.
+
+The race-stack `map` is the Laguna TTL ENU frame with origin
+`(36.5869133, -121.7559026, 231.9349051)`. It is not the Laguna GLIM mapping
+datum `(36.5847892, -121.7551128, 232.913)` used with
+`laguna26_master_consistent.pcd`. Data carrying those two frames must never be
+subtracted merely because both frame IDs say `map`; detection operates in the
+map's frame, while reference evaluation must apply and validate an explicit
+TTL-to-map re-anchor.
+
+This recording covers candidate longitudinal positions from roughly `-113 m`
+to `+94 m`, but only 41 reference samples lie ahead of `+75 m`. Results must
+show each distance-bin denominator and confidence interval. Track curvature,
+parallel track sections, walls, and elevation also require a same-segment/FOV/
+line-of-sight eligibility mask before a transponder sample can count as a
+visible detection opportunity.
+
+Finally, this is not the paper’s high-speed regime: measured opponent and ego
+maxima are about `61.1 km/h` and `81.3 km/h`. Laguna can validate geometry,
+range coverage, state errors, continuity, and latency, but cannot prove
+robustness at the paper’s 160–250 km/h opponent speeds or 278 km/h ego speed.

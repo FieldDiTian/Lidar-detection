@@ -1,0 +1,231 @@
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_PATH = REPOSITORY_ROOT / "scripts" / "summarize_stage_a_replay.py"
+SPEC = importlib.util.spec_from_file_location("stage_a_summary", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+stage_a_summary = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = stage_a_summary
+SPEC.loader.exec_module(stage_a_summary)
+
+
+def make_metadata(topic_counts):
+    topic_types = {
+        stage_a_summary.DIAGNOSTICS_TOPIC:
+            "diagnostic_msgs/msg/DiagnosticArray",
+        stage_a_summary.LATENCY_TOPIC: "std_msgs/msg/Float64",
+    }
+    return stage_a_summary.BagMetadata(
+        path=Path("/tmp/finalized_acceptance_bag"),
+        storage_identifier="mcap",
+        duration_s=10.0,
+        total_message_count=sum(topic_counts.values()),
+        topic_counts=topic_counts,
+        topic_types=topic_types,
+    )
+
+
+def make_diagnostic(
+    *,
+    received=100,
+    synchronized=99,
+    processed=99,
+    queue_drops=0,
+    processing_errors=0,
+    max_skew_ms=0.2,
+    level=0,
+):
+    return stage_a_summary.DiagnosticObservation(
+        timestamp_ns=123,
+        level=level,
+        message="three-LiDAR set segmented",
+        values={
+            "front.received_messages": str(received),
+            "left.received_messages": str(received),
+            "right.received_messages": str(received),
+            "synchronized_sets": str(synchronized),
+            "processed_sets": str(processed),
+            "processing_queue_drops": str(queue_drops),
+            "processing_errors": str(processing_errors),
+            "maximum_processing_queue_depth": "2",
+            "maximum_sync_skew_ms": str(max_skew_ms),
+        },
+    )
+
+
+def passing_topic_counts():
+    return {
+        stage_a_summary.DIAGNOSTICS_TOPIC: 99,
+        stage_a_summary.LATENCY_TOPIC: 99,
+        "/lidar_detection/segmented_points": 20,
+        "/lidar_detection/non_ground_points": 20,
+        "/lidar_detection/cluster_markers": 20,
+    }
+
+
+def test_load_metadata_extracts_counts_and_types(tmp_path):
+    document = {
+        "rosbag2_bagfile_information": {
+            "storage_identifier": "mcap",
+            "duration": {"nanoseconds": 10_000_000_000},
+            "message_count": 3,
+            "topics_with_message_count": [
+                {
+                    "topic_metadata": {
+                        "name": stage_a_summary.LATENCY_TOPIC,
+                        "type": "std_msgs/msg/Float64",
+                    },
+                    "message_count": 3,
+                }
+            ],
+        }
+    }
+    (tmp_path / "metadata.yaml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
+
+    metadata = stage_a_summary.load_metadata(tmp_path)
+
+    assert metadata.storage_identifier == "mcap"
+    assert metadata.duration_s == pytest.approx(10.0)
+    assert metadata.topic_counts == {stage_a_summary.LATENCY_TOPIC: 3}
+    assert metadata.topic_types == {
+        stage_a_summary.LATENCY_TOPIC: "std_msgs/msg/Float64"
+    }
+
+
+def test_percentile_uses_linear_interpolation():
+    assert stage_a_summary.percentile([], 0.95) is None
+    assert stage_a_summary.percentile([7.0], 0.95) == 7.0
+    assert stage_a_summary.percentile([0.0, 10.0], 0.95) == pytest.approx(9.5)
+
+
+def test_jazzy_uint8_diagnostic_level_is_normalized():
+    assert stage_a_summary._diagnostic_level(b"\x00") == 0
+    assert stage_a_summary._diagnostic_level(b"\x02") == 2
+    with pytest.raises(RuntimeError):
+        stage_a_summary._diagnostic_level(b"")
+
+
+def test_performance_and_data_flow_acceptance_is_not_quality_claim():
+    metadata = make_metadata(passing_topic_counts())
+    observations = stage_a_summary.BagObservations(
+        latencies_ms=[20.0 + index / 10.0 for index in range(99)],
+        diagnostics=[make_diagnostic()],
+    )
+
+    summary = stage_a_summary.build_summary(
+        metadata, observations, stage_a_summary.Thresholds()
+    )
+
+    assert summary["accepted"] is True
+    assert summary["failures"] == []
+    assert summary["data_flow"]["sync_rate"] == pytest.approx(0.99)
+    assert summary["data_flow"]["processing_rate"] == pytest.approx(1.0)
+    assert summary["algorithm_latency"]["p95_ms"] < 100.0
+    assert (
+        summary["acceptance_scope"][
+            "perception_quality_ground_truth_evaluated"
+        ]
+        is False
+    )
+
+
+def test_rejects_latency_loss_queue_drop_and_output_loss():
+    counts = passing_topic_counts()
+    counts["/lidar_detection/non_ground_points"] = 0
+    observations = stage_a_summary.BagObservations(
+        latencies_ms=[20.0] * 90 + [150.0] * 9,
+        diagnostics=[
+            make_diagnostic(
+                received=100,
+                synchronized=80,
+                processed=70,
+                queue_drops=2,
+                processing_errors=1,
+                max_skew_ms=1.2,
+                level=2,
+            )
+        ],
+    )
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(counts),
+        observations,
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    failed_checks = {
+        name for name, result in summary["checks"].items()
+        if not result["passed"]
+    }
+    assert {
+        "sync_rate",
+        "processing_rate",
+        "recorded_non_ground_points",
+        "processing_queue_drops",
+        "processing_errors",
+        "algorithm_latency_p95_ms",
+        "maximum_sync_skew_ms",
+        "error_diagnostic_messages",
+    }.issubset(failed_checks)
+
+
+def test_missing_complete_diagnostic_fails_closed():
+    observations = stage_a_summary.BagObservations(
+        latencies_ms=[25.0] * 99,
+        diagnostics=[
+            stage_a_summary.DiagnosticObservation(
+                timestamp_ns=123,
+                level=2,
+                message="decoder failure",
+                values={"processing_errors": "1"},
+            )
+        ],
+    )
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        observations,
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    assert summary["topic_counts"]["node_input_counters"] == {
+        "front": None,
+        "left": None,
+        "right": None,
+    }
+    assert not summary["checks"]["front_input_messages"]["passed"]
+
+
+def test_main_returns_two_for_threshold_rejection(monkeypatch, capsys):
+    rejected = {
+        "accepted": False,
+        "failures": ["deliberate test rejection"],
+    }
+    monkeypatch.setattr(
+        stage_a_summary,
+        "summarize_bag",
+        lambda _bag, _thresholds: rejected,
+    )
+
+    assert stage_a_summary.main(["/tmp/example"]) == 2
+    assert '"accepted": false' in capsys.readouterr().out
+
+
+def test_main_returns_one_for_invalid_bag(monkeypatch, capsys):
+    def fail(_bag, _thresholds):
+        raise ValueError("metadata missing")
+
+    monkeypatch.setattr(stage_a_summary, "summarize_bag", fail)
+
+    assert stage_a_summary.main(["/tmp/missing"]) == 1
+    assert "metadata missing" in capsys.readouterr().err

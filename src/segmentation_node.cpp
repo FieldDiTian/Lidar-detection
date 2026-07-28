@@ -1,0 +1,978 @@
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <future>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <diagnostic_msgs/msg/diagnostic_status.hpp>
+#include <diagnostic_msgs/msg/key_value.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/msg/point_field.hpp>
+#include <std_msgs/msg/float64.hpp>
+#include <visualization_msgs/msg/marker.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
+
+#include "lidar_detection/multi_sensor_merger.hpp"
+#include "lidar_detection/perception_ws_luminar_adapter.hpp"
+#include "lidar_detection/range_image_segmenter.hpp"
+
+namespace lidar_detection {
+namespace {
+
+using Cloud = sensor_msgs::msg::PointCloud2;
+using CloudConstPtr = Cloud::ConstSharedPtr;
+using diagnostic_msgs::msg::DiagnosticStatus;
+
+constexpr std::size_t kSensorCount = 3U;
+constexpr std::size_t kFront = 0U;
+constexpr std::size_t kLeft = 1U;
+constexpr std::size_t kRight = 2U;
+
+struct SensorConfig {
+  std::string name;
+  std::string topic;
+  std::string frame_id;
+  std::uint16_t sensor_id{0U};
+  RigidTransform3d transform_to_base;
+};
+
+struct SynchronizedClouds {
+  std::array<CloudConstPtr, kSensorCount> clouds;
+  double skew_ms{0.0};
+};
+
+struct RuntimeCounters {
+  std::array<std::uint64_t, kSensorCount> received_messages{};
+  std::array<std::uint64_t, kSensorCount> frame_mismatches{};
+  std::uint64_t queue_overflow_drops{0U};
+  std::uint64_t skew_drops{0U};
+  std::uint64_t synchronized_sets{0U};
+  std::uint64_t processed_sets{0U};
+  std::uint64_t processing_errors{0U};
+  std::uint64_t processing_queue_drops{0U};
+  std::uint64_t maximum_processing_queue_depth{0U};
+  std::uint64_t published_visualization_sets{0U};
+  double last_sync_skew_ms{0.0};
+  double maximum_sync_skew_ms{0.0};
+  double last_latency_ms{0.0};
+  double maximum_latency_ms{0.0};
+  double last_output_latency_ms{0.0};
+  double maximum_output_latency_ms{0.0};
+  double last_total_latency_ms{0.0};
+  double maximum_total_latency_ms{0.0};
+};
+
+std::int64_t stamp_nanoseconds(const Cloud &cloud) {
+  return static_cast<std::int64_t>(cloud.header.stamp.sec) * 1000000000LL +
+         static_cast<std::int64_t>(cloud.header.stamp.nanosec);
+}
+
+std::string normalized_frame_id(std::string frame_id) {
+  while (!frame_id.empty() && frame_id.front() == '/') {
+    frame_id.erase(frame_id.begin());
+  }
+  return frame_id;
+}
+
+std::size_t checked_size(std::int64_t value, const std::string &parameter) {
+  if (value <= 0) {
+    throw std::invalid_argument(parameter + " must be greater than zero");
+  }
+  return static_cast<std::size_t>(value);
+}
+
+std::uint16_t checked_sensor_id(std::int64_t value,
+                                const std::string &parameter) {
+  if (value < 0 || value > static_cast<std::int64_t>(
+                               std::numeric_limits<std::uint8_t>::max())) {
+    throw std::invalid_argument(parameter +
+                                " must fit in the decoded uint8 sensor_id");
+  }
+  return static_cast<std::uint16_t>(value);
+}
+
+RigidTransform3d transform_from_parameter(const std::vector<double> &xyz_rpy,
+                                          const std::string &parameter) {
+  if (xyz_rpy.size() != 6U ||
+      !std::all_of(xyz_rpy.begin(), xyz_rpy.end(),
+                   [](double value) { return std::isfinite(value); })) {
+    throw std::invalid_argument(parameter +
+                                " must contain six finite xyz/rpy values");
+  }
+  return RigidTransform3d::from_xyz_rpy(xyz_rpy[0U], xyz_rpy[1U], xyz_rpy[2U],
+                                        xyz_rpy[3U], xyz_rpy[4U], xyz_rpy[5U]);
+}
+
+AzimuthSeamSide seam_side(const std::string &value,
+                          const std::string &parameter) {
+  if (value == "minimum" || value == "min") {
+    return AzimuthSeamSide::kMinimum;
+  }
+  if (value == "maximum" || value == "max") {
+    return AzimuthSeamSide::kMaximum;
+  }
+  throw std::invalid_argument(parameter +
+                              " must be minimum/min or maximum/max");
+}
+
+sensor_msgs::msg::PointField point_field(const std::string &name,
+                                         std::uint32_t offset,
+                                         std::uint8_t datatype) {
+  sensor_msgs::msg::PointField field;
+  field.name = name;
+  field.offset = offset;
+  field.datatype = datatype;
+  field.count = 1U;
+  return field;
+}
+
+template <typename ValueT>
+void write_value(std::uint8_t *destination, std::size_t offset, ValueT value) {
+  std::memcpy(destination + offset, &value, sizeof(ValueT));
+}
+
+template <typename IntegerT> std::string count_string(IntegerT value) {
+  return std::to_string(value);
+}
+
+std::string number_string(double value) { return std::to_string(value); }
+
+void add_value(DiagnosticStatus &status, const std::string &key,
+               const std::string &value) {
+  diagnostic_msgs::msg::KeyValue pair;
+  pair.key = key;
+  pair.value = value;
+  status.values.push_back(std::move(pair));
+}
+
+} // namespace
+
+class LagunaSegmentationNode : public rclcpp::Node {
+public:
+  LagunaSegmentationNode() : Node("laguna_segmentation") {
+    load_parameters();
+    create_publishers();
+    create_subscriptions();
+    processing_thread_ = std::thread([this]() { processing_loop(); });
+
+    RCLCPP_INFO(
+        get_logger(),
+        "Stage A ready: sync tolerance %.3f ms, queue %zu, output frame '%s'",
+        static_cast<double>(sync_tolerance_ns_) / 1.0e6, sync_queue_size_,
+        output_frame_.c_str());
+  }
+
+  ~LagunaSegmentationNode() override {
+    {
+      std::lock_guard<std::mutex> lock(processing_queue_mutex_);
+      stop_processing_ = true;
+    }
+    processing_queue_condition_.notify_one();
+    if (processing_thread_.joinable()) {
+      processing_thread_.join();
+    }
+  }
+
+private:
+  void load_parameters() {
+    output_frame_ = declare_parameter<std::string>("output_frame", "base_link");
+    if (output_frame_.empty()) {
+      throw std::invalid_argument("output_frame must not be empty");
+    }
+
+    const auto sync_tolerance_ms =
+        declare_parameter<double>("synchronization.tolerance_ms", 1.0);
+    if (!std::isfinite(sync_tolerance_ms) || sync_tolerance_ms < 0.0) {
+      throw std::invalid_argument(
+          "synchronization.tolerance_ms must be finite and non-negative");
+    }
+    sync_tolerance_ns_ =
+        static_cast<std::int64_t>(std::llround(sync_tolerance_ms * 1.0e6));
+    sync_queue_size_ = checked_size(
+        declare_parameter<std::int64_t>("synchronization.queue_size", 8),
+        "synchronization.queue_size");
+    input_qos_depth_ = checked_size(
+        declare_parameter<std::int64_t>("synchronization.qos_depth", 5),
+        "synchronization.qos_depth");
+    input_reliability_ = declare_parameter<std::string>(
+        "synchronization.input_reliability", "reliable");
+    if (input_reliability_ != "reliable" &&
+        input_reliability_ != "best_effort") {
+      throw std::invalid_argument(
+          "synchronization.input_reliability must be reliable or best_effort");
+    }
+    processing_queue_size_ =
+        checked_size(declare_parameter<std::int64_t>(
+                         "synchronization.processing_queue_size", 16),
+                     "synchronization.processing_queue_size");
+    strict_input_frame_id_ =
+        declare_parameter<bool>("synchronization.strict_input_frame_id", true);
+
+    RangeImageSegmentationConfig segmentation_config;
+    segmentation_config.max_rows = checked_size(
+        declare_parameter<std::int64_t>("segmentation.max_rows", 64),
+        "segmentation.max_rows");
+    segmentation_config.columns = checked_size(
+        declare_parameter<std::int64_t>("segmentation.columns", 1100),
+        "segmentation.columns");
+    segmentation_config.min_azimuth_rad =
+        declare_parameter<double>("segmentation.min_azimuth_rad", -1.11);
+    segmentation_config.max_azimuth_rad =
+        declare_parameter<double>("segmentation.max_azimuth_rad", 1.11);
+    segmentation_config.savitzky_golay_window =
+        checked_size(declare_parameter<std::int64_t>(
+                         "segmentation.savitzky_golay_window", 5),
+                     "segmentation.savitzky_golay_window");
+    segmentation_config.ground_slope_threshold_rad = declare_parameter<double>(
+        "segmentation.ground_slope_threshold_rad", 0.3490658503988659);
+    segmentation_config.segment_beta_threshold_rad = declare_parameter<double>(
+        "segmentation.segment_beta_threshold_rad", 0.04363323129985824);
+    segmentation_config.ngrir_window = checked_size(
+        declare_parameter<std::int64_t>("segmentation.ngrir_window", 9),
+        "segmentation.ngrir_window");
+    segmentation_config.ngrir_max_range_difference_m =
+        declare_parameter<double>("segmentation.ngrir_max_range_difference_m",
+                                  5.0);
+    segmentation_config.wrap_azimuth =
+        declare_parameter<bool>("segmentation.wrap_azimuth", false);
+    segmentation_config.collect_debug_images =
+        declare_parameter<bool>("segmentation.collect_debug_images", false);
+
+    const std::array<std::string, kSensorCount> names{"front", "left", "right"};
+    const std::array<std::string, kSensorCount> default_topics{
+        "/luminar_front/points", "/luminar_left/points",
+        "/luminar_right/points"};
+    const std::array<std::string, kSensorCount> default_frames{
+        "luminar_front", "luminar_left", "luminar_right"};
+    const std::array<std::vector<double>, kSensorCount> default_extrinsics{{
+        {2.222, 0.005, 0.448, 0.0, 0.0, 0.0},
+        {1.564, 0.149, 0.535, 0.0, 0.0, 1.9634954084936207},
+        {1.574, -0.153, 0.535, 0.0, 0.0, -1.9634954084936207},
+    }};
+
+    for (std::size_t index = 0U; index < kSensorCount; ++index) {
+      const auto prefix = "sensors." + names[index] + ".";
+      sensors_[index].name = names[index];
+      sensors_[index].topic = declare_parameter<std::string>(
+          prefix + "topic", default_topics[index]);
+      sensors_[index].frame_id = declare_parameter<std::string>(
+          prefix + "frame_id", default_frames[index]);
+      sensors_[index].sensor_id = checked_sensor_id(
+          declare_parameter<std::int64_t>(prefix + "sensor_id",
+                                          static_cast<std::int64_t>(index)),
+          prefix + "sensor_id");
+      sensors_[index].transform_to_base = transform_from_parameter(
+          declare_parameter<std::vector<double>>(prefix + "extrinsic_xyz_rpy",
+                                                 default_extrinsics[index]),
+          prefix + "extrinsic_xyz_rpy");
+      if (sensors_[index].topic.empty() || sensors_[index].frame_id.empty()) {
+        throw std::invalid_argument(prefix +
+                                    "topic and frame_id must not be empty");
+      }
+    }
+    for (std::size_t first = 0U; first < kSensorCount; ++first) {
+      for (std::size_t second = first + 1U; second < kSensorCount; ++second) {
+        if (sensors_[first].sensor_id == sensors_[second].sensor_id) {
+          throw std::invalid_argument("sensor_id values must be unique");
+        }
+      }
+    }
+
+    MultiSensorMergeConfig merge_config;
+    merge_config.maximum_point_distance_m =
+        declare_parameter<double>("merge.maximum_point_distance_m", 1.8);
+    merge_config.seam_band_rad =
+        declare_parameter<double>("merge.seam_band_rad", 0.2617993877991494);
+
+    if (declare_parameter<bool>("merge.front_left.enabled", true)) {
+      merge_config.seams.push_back(SeamDefinition{
+          sensors_[kFront].sensor_id,
+          seam_side(declare_parameter<std::string>(
+                        "merge.front_left.front_side", "maximum"),
+                    "merge.front_left.front_side"),
+          sensors_[kLeft].sensor_id,
+          seam_side(declare_parameter<std::string>("merge.front_left.left_side",
+                                                   "minimum"),
+                    "merge.front_left.left_side")});
+    }
+    if (declare_parameter<bool>("merge.front_right.enabled", true)) {
+      merge_config.seams.push_back(SeamDefinition{
+          sensors_[kFront].sensor_id,
+          seam_side(declare_parameter<std::string>(
+                        "merge.front_right.front_side", "minimum"),
+                    "merge.front_right.front_side"),
+          sensors_[kRight].sensor_id,
+          seam_side(declare_parameter<std::string>(
+                        "merge.front_right.right_side", "maximum"),
+                    "merge.front_right.right_side")});
+    }
+    if (declare_parameter<bool>("merge.rear.enabled", false)) {
+      merge_config.seams.push_back(SeamDefinition{
+          sensors_[kLeft].sensor_id,
+          seam_side(
+              declare_parameter<std::string>("merge.rear.left_side", "maximum"),
+              "merge.rear.left_side"),
+          sensors_[kRight].sensor_id,
+          seam_side(declare_parameter<std::string>("merge.rear.right_side",
+                                                   "minimum"),
+                    "merge.rear.right_side")});
+    } else {
+      // Declare the side parameters even when the optional rear seam is off so
+      // a YAML override never depends on declaration order.
+      (void)declare_parameter<std::string>("merge.rear.left_side", "maximum");
+      (void)declare_parameter<std::string>("merge.rear.right_side", "minimum");
+    }
+
+    segmented_topic_ = declare_parameter<std::string>(
+        "outputs.segmented_points_topic", "/lidar_detection/segmented_points");
+    non_ground_topic_ =
+        declare_parameter<std::string>("outputs.non_ground_points_topic",
+                                       "/lidar_detection/non_ground_points");
+    markers_topic_ = declare_parameter<std::string>(
+        "outputs.cluster_markers_topic", "/lidar_detection/cluster_markers");
+    diagnostics_topic_ = declare_parameter<std::string>(
+        "outputs.diagnostics_topic",
+        "/lidar_detection/segmentation_diagnostics");
+    latency_topic_ = declare_parameter<std::string>(
+        "outputs.latency_topic", "/lidar_detection/segmentation_latency_ms");
+    latency_warning_ms_ =
+        declare_parameter<double>("diagnostics.latency_warning_ms", 100.0);
+    marker_alpha_ =
+        declare_parameter<double>("visualization.marker_alpha", 0.35);
+    marker_minimum_scale_m_ =
+        declare_parameter<double>("visualization.marker_minimum_scale_m", 0.05);
+    marker_minimum_points_ =
+        checked_size(declare_parameter<std::int64_t>(
+                         "visualization.marker_minimum_points", 5),
+                     "visualization.marker_minimum_points");
+    visualization_publish_every_n_sets_ =
+        checked_size(declare_parameter<std::int64_t>(
+                         "visualization.publish_every_n_sets", 5),
+                     "visualization.publish_every_n_sets");
+    if (!std::isfinite(latency_warning_ms_) || latency_warning_ms_ <= 0.0) {
+      throw std::invalid_argument(
+          "diagnostics.latency_warning_ms must be finite and positive");
+    }
+    if (!std::isfinite(marker_alpha_) || marker_alpha_ <= 0.0 ||
+        marker_alpha_ > 1.0) {
+      throw std::invalid_argument(
+          "visualization.marker_alpha must be in (0, 1]");
+    }
+    if (!std::isfinite(marker_minimum_scale_m_) ||
+        marker_minimum_scale_m_ <= 0.0) {
+      throw std::invalid_argument(
+          "visualization.marker_minimum_scale_m must be finite and positive");
+    }
+
+    segmenter_ =
+        std::make_unique<RangeImageSegmenter>(std::move(segmentation_config));
+    merger_ = std::make_unique<MultiSensorMerger>(std::move(merge_config));
+  }
+
+  void create_publishers() {
+    // These decimated clouds are Stage A acceptance/Foxglove products rather
+    // than fire-and-forget sensor inputs.  Reliable delivery keeps rosbag2
+    // recording deterministic without putting the 10 Hz processing path under
+    // back-pressure (only every Nth synchronized set is published).
+    const auto visualization_cloud_qos = rclcpp::QoS(2U).reliable();
+    segmented_publisher_ =
+        create_publisher<Cloud>(segmented_topic_, visualization_cloud_qos);
+    non_ground_publisher_ =
+        create_publisher<Cloud>(non_ground_topic_, visualization_cloud_qos);
+    marker_publisher_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        markers_topic_, rclcpp::QoS(1U).reliable());
+    diagnostics_publisher_ =
+        create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
+            diagnostics_topic_, rclcpp::QoS(10U).reliable());
+    latency_publisher_ = create_publisher<std_msgs::msg::Float64>(
+        latency_topic_, rclcpp::QoS(10U).reliable());
+  }
+
+  void create_subscriptions() {
+    auto qos =
+        rclcpp::QoS(rclcpp::KeepLast(input_qos_depth_)).durability_volatile();
+    if (input_reliability_ == "reliable") {
+      qos.reliable();
+    } else {
+      qos.best_effort();
+    }
+    for (std::size_t index = 0U; index < kSensorCount; ++index) {
+      subscriptions_[index] = create_subscription<Cloud>(
+          sensors_[index].topic, qos, [this, index](CloudConstPtr cloud) {
+            receive_cloud(index, std::move(cloud));
+          });
+    }
+  }
+
+  void receive_cloud(std::size_t sensor_index, CloudConstPtr cloud) {
+    std::vector<SynchronizedClouds> ready_sets;
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      ++counters_.received_messages[sensor_index];
+
+      if (strict_input_frame_id_ &&
+          normalized_frame_id(cloud->header.frame_id) !=
+              normalized_frame_id(sensors_[sensor_index].frame_id)) {
+        ++counters_.frame_mismatches[sensor_index];
+        ++counters_.skew_drops;
+        RCLCPP_WARN(get_logger(),
+                    "Dropping %s cloud with frame_id '%s' (expected '%s')",
+                    sensors_[sensor_index].name.c_str(),
+                    cloud->header.frame_id.c_str(),
+                    sensors_[sensor_index].frame_id.c_str());
+        return;
+      }
+
+      auto &queue = queues_[sensor_index];
+      const auto insertion = std::upper_bound(
+          queue.begin(), queue.end(), cloud,
+          [](const CloudConstPtr &first, const CloudConstPtr &second) {
+            return stamp_nanoseconds(*first) < stamp_nanoseconds(*second);
+          });
+      queue.insert(insertion, std::move(cloud));
+      while (queue.size() > sync_queue_size_) {
+        queue.pop_front();
+        ++counters_.queue_overflow_drops;
+      }
+
+      while (true) {
+        auto synchronized = extract_synchronized_locked();
+        if (!synchronized.has_value()) {
+          break;
+        }
+        ready_sets.push_back(std::move(*synchronized));
+      }
+    }
+
+    std::size_t dropped = 0U;
+    std::size_t maximum_depth = 0U;
+    {
+      std::lock_guard<std::mutex> lock(processing_queue_mutex_);
+      for (auto &synchronized : ready_sets) {
+        if (processing_queue_.size() >= processing_queue_size_) {
+          ++dropped;
+          continue;
+        }
+        processing_queue_.push_back(std::move(synchronized));
+        maximum_depth = std::max(maximum_depth, processing_queue_.size());
+      }
+    }
+    if (dropped > 0U || maximum_depth > 0U) {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      counters_.processing_queue_drops += dropped;
+      counters_.maximum_processing_queue_depth =
+          std::max(counters_.maximum_processing_queue_depth,
+                   static_cast<std::uint64_t>(maximum_depth));
+    }
+    if (maximum_depth > 0U) {
+      processing_queue_condition_.notify_one();
+    }
+  }
+
+  void processing_loop() {
+    while (true) {
+      SynchronizedClouds synchronized;
+      {
+        std::unique_lock<std::mutex> lock(processing_queue_mutex_);
+        processing_queue_condition_.wait(lock, [this]() {
+          return stop_processing_ || !processing_queue_.empty();
+        });
+        if (stop_processing_ && processing_queue_.empty()) {
+          return;
+        }
+        synchronized = std::move(processing_queue_.front());
+        processing_queue_.pop_front();
+      }
+      process_synchronized_set(synchronized);
+    }
+  }
+
+  std::size_t processing_queue_depth() const {
+    std::lock_guard<std::mutex> lock(processing_queue_mutex_);
+    return processing_queue_.size();
+  }
+
+  std::optional<SynchronizedClouds> extract_synchronized_locked() {
+    while (std::all_of(queues_.begin(), queues_.end(),
+                       [](const auto &queue) { return !queue.empty(); })) {
+      std::array<std::size_t, kSensorCount> best_indices{};
+      std::int64_t best_span = std::numeric_limits<std::int64_t>::max();
+      std::int64_t best_latest = std::numeric_limits<std::int64_t>::max();
+      bool found = false;
+
+      for (std::size_t front_index = 0U; front_index < queues_[kFront].size();
+           ++front_index) {
+        const auto front_stamp =
+            stamp_nanoseconds(*queues_[kFront][front_index]);
+        for (std::size_t left_index = 0U; left_index < queues_[kLeft].size();
+             ++left_index) {
+          const auto left_stamp =
+              stamp_nanoseconds(*queues_[kLeft][left_index]);
+          for (std::size_t right_index = 0U;
+               right_index < queues_[kRight].size(); ++right_index) {
+            const auto right_stamp =
+                stamp_nanoseconds(*queues_[kRight][right_index]);
+            const auto earliest =
+                std::min({front_stamp, left_stamp, right_stamp});
+            const auto latest =
+                std::max({front_stamp, left_stamp, right_stamp});
+            const auto span = latest - earliest;
+            if (span <= sync_tolerance_ns_ &&
+                (span < best_span ||
+                 (span == best_span && latest < best_latest))) {
+              best_indices = {front_index, left_index, right_index};
+              best_span = span;
+              best_latest = latest;
+              found = true;
+            }
+          }
+        }
+      }
+
+      if (found) {
+        SynchronizedClouds synchronized;
+        for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
+          counters_.skew_drops += best_indices[sensor];
+          synchronized.clouds[sensor] = queues_[sensor][best_indices[sensor]];
+          queues_[sensor].erase(
+              queues_[sensor].begin(),
+              queues_[sensor].begin() +
+                  static_cast<std::ptrdiff_t>(best_indices[sensor] + 1U));
+        }
+        synchronized.skew_ms = static_cast<double>(best_span) / 1.0e6;
+        ++counters_.synchronized_sets;
+        counters_.last_sync_skew_ms = synchronized.skew_ms;
+        counters_.maximum_sync_skew_ms =
+            std::max(counters_.maximum_sync_skew_ms, synchronized.skew_ms);
+        return synchronized;
+      }
+
+      std::size_t oldest_sensor = 0U;
+      auto oldest_stamp = stamp_nanoseconds(*queues_[0U].front());
+      auto latest_stamp = oldest_stamp;
+      for (std::size_t sensor = 1U; sensor < kSensorCount; ++sensor) {
+        const auto stamp = stamp_nanoseconds(*queues_[sensor].front());
+        if (stamp < oldest_stamp) {
+          oldest_stamp = stamp;
+          oldest_sensor = sensor;
+        }
+        latest_stamp = std::max(latest_stamp, stamp);
+      }
+
+      if (latest_stamp - oldest_stamp > sync_tolerance_ns_) {
+        queues_[oldest_sensor].pop_front();
+        ++counters_.skew_drops;
+        continue;
+      }
+      break;
+    }
+    return std::nullopt;
+  }
+
+  void process_synchronized_set(const SynchronizedClouds &synchronized) {
+    const auto start = std::chrono::steady_clock::now();
+    std::array<PerceptionWsLuminarResult, kSensorCount> adapted;
+    std::array<std::vector<PointXYZIR>, kSensorCount> points;
+    std::array<SegmentationResult, kSensorCount> segmentations;
+
+    try {
+      for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
+        adapted[sensor] = cloud_adapter_.adapt(*synchronized.clouds[sensor],
+                                               sensors_[sensor].sensor_id);
+        points[sensor] = std::move(adapted[sensor].points);
+      }
+
+      // The three range images are independent. Explicit async launch ensures
+      // each one is segmented concurrently before the seam merge.
+      std::array<std::future<SegmentationResult>, kSensorCount> futures;
+      for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
+        futures[sensor] =
+            std::async(std::launch::async, [this, &adapted, &points, sensor]() {
+              return segmenter_->segment(
+                  points[sensor], adapted[sensor].layer_median_elevation_rad);
+            });
+      }
+      for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
+        segmentations[sensor] = futures[sensor].get();
+      }
+
+      std::vector<SensorSegmentation> sensor_results;
+      sensor_results.reserve(kSensorCount);
+      for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
+        SensorSegmentation result;
+        result.sensor_id = sensors_[sensor].sensor_id;
+        result.min_azimuth_rad = segmenter_->config().min_azimuth_rad;
+        result.max_azimuth_rad = segmenter_->config().max_azimuth_rad;
+        result.transform_to_output = sensors_[sensor].transform_to_base;
+        result.points = std::move(points[sensor]);
+        result.segmentation = std::move(segmentations[sensor]);
+        sensor_results.push_back(std::move(result));
+      }
+      const auto merged = merger_->merge(sensor_results);
+
+      const auto algorithm_finish = std::chrono::steady_clock::now();
+      const auto latency_ms =
+          std::chrono::duration<double, std::milli>(algorithm_finish - start)
+              .count();
+      std::uint64_t sequence = 0U;
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        sequence = ++counters_.processed_sets;
+        counters_.last_latency_ms = latency_ms;
+        counters_.maximum_latency_ms =
+            std::max(counters_.maximum_latency_ms, latency_ms);
+      }
+
+      auto header = synchronized.clouds[kFront]->header;
+      header.frame_id = output_frame_;
+      const bool publish_visualization =
+          (sequence - 1U) % visualization_publish_every_n_sets_ == 0U;
+      const auto output_start = std::chrono::steady_clock::now();
+      if (publish_visualization) {
+        segmented_publisher_->publish(make_cloud(merged, header, false));
+        non_ground_publisher_->publish(make_cloud(merged, header, true));
+        marker_publisher_->publish(make_markers(merged, header));
+      }
+      const auto output_finish = std::chrono::steady_clock::now();
+      const auto output_latency_ms = std::chrono::duration<double, std::milli>(
+                                         output_finish - output_start)
+                                         .count();
+      const auto total_latency_ms =
+          std::chrono::duration<double, std::milli>(output_finish - start)
+              .count();
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        counters_.published_visualization_sets +=
+            publish_visualization ? 1U : 0U;
+        counters_.last_output_latency_ms = output_latency_ms;
+        counters_.maximum_output_latency_ms =
+            std::max(counters_.maximum_output_latency_ms, output_latency_ms);
+        counters_.last_total_latency_ms = total_latency_ms;
+        counters_.maximum_total_latency_ms =
+            std::max(counters_.maximum_total_latency_ms, total_latency_ms);
+      }
+
+      std_msgs::msg::Float64 latency_message;
+      latency_message.data = latency_ms;
+      latency_publisher_->publish(latency_message);
+      publish_diagnostics(header, adapted, sensor_results, merged,
+                          synchronized.skew_ms, latency_ms, output_latency_ms,
+                          total_latency_ms, publish_visualization);
+    } catch (const std::exception &error) {
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        ++counters_.processing_errors;
+      }
+      auto header = synchronized.clouds[kFront]->header;
+      header.frame_id = output_frame_;
+      publish_error_diagnostic(header, synchronized.skew_ms, error.what());
+      RCLCPP_ERROR(get_logger(), "Stage A set failed: %s", error.what());
+    }
+  }
+
+  Cloud make_cloud(const MultiSensorMergeResult &merged,
+                   const std_msgs::msg::Header &header,
+                   bool non_ground_only) const {
+    using sensor_msgs::msg::PointField;
+    constexpr std::uint32_t kPointStep = 48U;
+
+    const auto point_count =
+        non_ground_only
+            ? static_cast<std::size_t>(std::count_if(
+                  merged.points.begin(), merged.points.end(),
+                  [](const MergedPoint &point) { return point.label >= 0; }))
+            : merged.points.size();
+
+    Cloud cloud;
+    cloud.header = header;
+    cloud.height = 1U;
+    cloud.width = static_cast<std::uint32_t>(point_count);
+    cloud.fields = {
+        point_field("x", 0U, PointField::FLOAT32),
+        point_field("y", 4U, PointField::FLOAT32),
+        point_field("z", 8U, PointField::FLOAT32),
+        point_field("intensity", 12U, PointField::FLOAT32),
+        point_field("label", 16U, PointField::INT32),
+        point_field("sensor_id", 20U, PointField::UINT16),
+        point_field("class", 22U, PointField::UINT8),
+        point_field("ring", 24U, PointField::UINT16),
+        point_field("range", 28U, PointField::FLOAT32),
+        point_field("azimuth", 32U, PointField::FLOAT32),
+        point_field("elevation", 36U, PointField::FLOAT32),
+        point_field("timestamp", 40U, PointField::FLOAT64),
+    };
+    cloud.is_bigendian = false;
+    cloud.point_step = kPointStep;
+    cloud.row_step = cloud.point_step * cloud.width;
+    cloud.data.resize(static_cast<std::size_t>(cloud.row_step), 0U);
+    cloud.is_dense = true;
+
+    std::size_t output_index = 0U;
+    for (const auto &point : merged.points) {
+      if (non_ground_only && point.label < 0) {
+        continue;
+      }
+      auto *output = cloud.data.data() + output_index * kPointStep;
+      write_value(output, 0U, static_cast<float>(point.x));
+      write_value(output, 4U, static_cast<float>(point.y));
+      write_value(output, 8U, static_cast<float>(point.z));
+      write_value(output, 12U, static_cast<float>(point.intensity));
+      write_value(output, 16U, point.label);
+      write_value(output, 20U, point.sensor_id);
+      write_value(output, 22U, static_cast<std::uint8_t>(point.point_class));
+      write_value(output, 24U, point.ring);
+      write_value(output, 28U, static_cast<float>(point.range));
+      write_value(output, 32U, static_cast<float>(point.azimuth));
+      write_value(output, 36U, static_cast<float>(point.elevation));
+      write_value(output, 40U, point.relative_time_s);
+      ++output_index;
+    }
+    return cloud;
+  }
+
+  visualization_msgs::msg::MarkerArray
+  make_markers(const MultiSensorMergeResult &merged,
+               const std_msgs::msg::Header &header) const {
+    visualization_msgs::msg::MarkerArray output;
+    visualization_msgs::msg::Marker clear;
+    clear.header = header;
+    clear.ns = "segmentation_aabb";
+    clear.id = 0;
+    clear.action = visualization_msgs::msg::Marker::DELETEALL;
+    output.markers.push_back(std::move(clear));
+
+    output.markers.reserve(merged.clusters.size() + 1U);
+    for (const auto &cluster : merged.clusters) {
+      if (cluster.point_offsets.size() < marker_minimum_points_) {
+        continue;
+      }
+      visualization_msgs::msg::Marker marker;
+      marker.header = header;
+      marker.ns = "segmentation_aabb";
+      marker.id = cluster.label;
+      marker.type = visualization_msgs::msg::Marker::CUBE;
+      marker.action = visualization_msgs::msg::Marker::ADD;
+      marker.pose.position.x =
+          0.5 * (cluster.minimum[0U] + cluster.maximum[0U]);
+      marker.pose.position.y =
+          0.5 * (cluster.minimum[1U] + cluster.maximum[1U]);
+      marker.pose.position.z =
+          0.5 * (cluster.minimum[2U] + cluster.maximum[2U]);
+      marker.pose.orientation.w = 1.0;
+      marker.scale.x = std::max(marker_minimum_scale_m_,
+                                cluster.maximum[0U] - cluster.minimum[0U]);
+      marker.scale.y = std::max(marker_minimum_scale_m_,
+                                cluster.maximum[1U] - cluster.minimum[1U]);
+      marker.scale.z = std::max(marker_minimum_scale_m_,
+                                cluster.maximum[2U] - cluster.minimum[2U]);
+
+      const auto color_seed =
+          static_cast<std::uint32_t>(cluster.label >= 0 ? cluster.label : 0);
+      marker.color.r =
+          static_cast<float>(64U + (53U * color_seed) % 192U) / 255.0F;
+      marker.color.g =
+          static_cast<float>(64U + (97U * color_seed) % 192U) / 255.0F;
+      marker.color.b =
+          static_cast<float>(64U + (193U * color_seed) % 192U) / 255.0F;
+      marker.color.a = static_cast<float>(marker_alpha_);
+      output.markers.push_back(std::move(marker));
+    }
+    return output;
+  }
+
+  RuntimeCounters counter_snapshot() const {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    return counters_;
+  }
+
+  void publish_diagnostics(
+      const std_msgs::msg::Header &header,
+      const std::array<PerceptionWsLuminarResult, kSensorCount> &adapted,
+      const std::vector<SensorSegmentation> &sensor_results,
+      const MultiSensorMergeResult &merged, double skew_ms, double latency_ms,
+      double output_latency_ms, double total_latency_ms,
+      bool visualization_published) {
+    const auto counters = counter_snapshot();
+    diagnostic_msgs::msg::DiagnosticArray message;
+    message.header = header;
+    DiagnosticStatus status;
+    status.name = "lidar_detection/point_cloud_segmentation";
+    status.hardware_id = "laguna_av24_perception_ws_three_lidar";
+    status.level = latency_ms < latency_warning_ms_ ? DiagnosticStatus::OK
+                                                    : DiagnosticStatus::WARN;
+    status.message =
+        latency_ms < latency_warning_ms_
+            ? "three-LiDAR set segmented"
+            : "segmentation exceeded the 100 ms Laguna frame period";
+
+    for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
+      const auto prefix = sensors_[sensor].name + ".";
+      add_value(status, prefix + "received_messages",
+                count_string(counters.received_messages[sensor]));
+      add_value(status, prefix + "frame_mismatches",
+                count_string(counters.frame_mismatches[sensor]));
+      add_value(status, prefix + "input_points",
+                count_string(adapted[sensor].stats.input_points));
+      add_value(status, prefix + "valid_points",
+                count_string(adapted[sensor].stats.valid_points));
+      add_value(
+          status, prefix + "zero_or_negative_depth",
+          count_string(adapted[sensor].stats.zero_or_negative_depth_points));
+      add_value(status, prefix + "non_finite_points",
+                count_string(adapted[sensor].stats.non_finite_points));
+      add_value(status, prefix + "maximum_ring",
+                count_string(adapted[sensor].stats.maximum_ring));
+      add_value(status, prefix + "scan_time_min_s",
+                number_string(adapted[sensor].stats.minimum_relative_time_s));
+      add_value(status, prefix + "scan_time_max_s",
+                number_string(adapted[sensor].stats.maximum_relative_time_s));
+      add_value(
+          status, prefix + "clusters",
+          count_string(sensor_results[sensor].segmentation.stats.clusters));
+      add_value(status, prefix + "clustered_points",
+                count_string(sensor_results[sensor]
+                                 .segmentation.stats.clustered_input_points));
+    }
+
+    add_value(status, "synchronized_sets",
+              count_string(counters.synchronized_sets));
+    add_value(status, "processed_sets", count_string(counters.processed_sets));
+    add_value(status, "processing_errors",
+              count_string(counters.processing_errors));
+    add_value(status, "processing_queue_depth",
+              count_string(processing_queue_depth()));
+    add_value(status, "maximum_processing_queue_depth",
+              count_string(counters.maximum_processing_queue_depth));
+    add_value(status, "processing_queue_drops",
+              count_string(counters.processing_queue_drops));
+    add_value(
+        status, "sync_drops_total",
+        count_string(counters.queue_overflow_drops + counters.skew_drops));
+    add_value(status, "sync_queue_overflow_drops",
+              count_string(counters.queue_overflow_drops));
+    add_value(status, "sync_skew_drops", count_string(counters.skew_drops));
+    add_value(status, "sync_skew_ms", number_string(skew_ms));
+    add_value(status, "maximum_sync_skew_ms",
+              number_string(counters.maximum_sync_skew_ms));
+    add_value(status, "latency_ms", number_string(latency_ms));
+    add_value(status, "maximum_latency_ms",
+              number_string(counters.maximum_latency_ms));
+    add_value(status, "output_latency_ms", number_string(output_latency_ms));
+    add_value(status, "maximum_output_latency_ms",
+              number_string(counters.maximum_output_latency_ms));
+    add_value(status, "total_latency_ms", number_string(total_latency_ms));
+    add_value(status, "maximum_total_latency_ms",
+              number_string(counters.maximum_total_latency_ms));
+    add_value(status, "visualization_published",
+              visualization_published ? "true" : "false");
+    add_value(status, "visualization_publish_every_n_sets",
+              count_string(visualization_publish_every_n_sets_));
+    add_value(status, "published_visualization_sets",
+              count_string(counters.published_visualization_sets));
+    add_value(status, "merged_clusters",
+              count_string(merged.stats.output_clusters));
+    add_value(status, "cross_sensor_cluster_unions",
+              count_string(merged.stats.cluster_unions));
+    add_value(status, "merged_valid_points",
+              count_string(merged.points.size()));
+    message.status.push_back(std::move(status));
+    diagnostics_publisher_->publish(message);
+  }
+
+  void publish_error_diagnostic(const std_msgs::msg::Header &header,
+                                double skew_ms, const std::string &error) {
+    const auto counters = counter_snapshot();
+    diagnostic_msgs::msg::DiagnosticArray message;
+    message.header = header;
+    DiagnosticStatus status;
+    status.name = "lidar_detection/point_cloud_segmentation";
+    status.hardware_id = "laguna_av24_perception_ws_three_lidar";
+    status.level = DiagnosticStatus::ERROR;
+    status.message = error;
+    add_value(status, "synchronized_sets",
+              count_string(counters.synchronized_sets));
+    add_value(status, "processed_sets", count_string(counters.processed_sets));
+    add_value(status, "processing_errors",
+              count_string(counters.processing_errors));
+    add_value(status, "sync_skew_ms", number_string(skew_ms));
+    message.status.push_back(std::move(status));
+    diagnostics_publisher_->publish(message);
+  }
+
+  std::array<SensorConfig, kSensorCount> sensors_;
+  PerceptionWsLuminarAdapter cloud_adapter_;
+  std::unique_ptr<RangeImageSegmenter> segmenter_;
+  std::unique_ptr<MultiSensorMerger> merger_;
+
+  std::string output_frame_;
+  std::int64_t sync_tolerance_ns_{1000000LL};
+  std::size_t sync_queue_size_{8U};
+  std::size_t input_qos_depth_{5U};
+  std::size_t processing_queue_size_{16U};
+  std::string input_reliability_{"reliable"};
+  bool strict_input_frame_id_{true};
+  double latency_warning_ms_{100.0};
+  double marker_alpha_{0.35};
+  double marker_minimum_scale_m_{0.05};
+  std::size_t marker_minimum_points_{5U};
+  std::size_t visualization_publish_every_n_sets_{5U};
+
+  std::string segmented_topic_;
+  std::string non_ground_topic_;
+  std::string markers_topic_;
+  std::string diagnostics_topic_;
+  std::string latency_topic_;
+
+  std::array<rclcpp::Subscription<Cloud>::SharedPtr, kSensorCount>
+      subscriptions_;
+  rclcpp::Publisher<Cloud>::SharedPtr segmented_publisher_;
+  rclcpp::Publisher<Cloud>::SharedPtr non_ground_publisher_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
+      marker_publisher_;
+  rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
+      diagnostics_publisher_;
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr latency_publisher_;
+
+  mutable std::mutex queue_mutex_;
+  std::array<std::deque<CloudConstPtr>, kSensorCount> queues_;
+  RuntimeCounters counters_;
+
+  mutable std::mutex processing_queue_mutex_;
+  std::condition_variable processing_queue_condition_;
+  std::deque<SynchronizedClouds> processing_queue_;
+  bool stop_processing_{false};
+  std::thread processing_thread_;
+};
+
+} // namespace lidar_detection
+
+int main(int argc, char **argv) {
+  rclcpp::init(argc, argv);
+  try {
+    rclcpp::spin(std::make_shared<lidar_detection::LagunaSegmentationNode>());
+  } catch (const std::exception &error) {
+    RCLCPP_FATAL(rclcpp::get_logger("laguna_segmentation"), "Fatal error: %s",
+                 error.what());
+    rclcpp::shutdown();
+    return 1;
+  }
+  rclcpp::shutdown();
+  return 0;
+}

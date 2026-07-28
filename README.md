@@ -1,0 +1,378 @@
+# Laguna LiDAR Vehicle Detection and Tracking
+
+This ROS 2 Jazzy package implements and validates the methodology from
+Cellina, Corno, and Savaresi, “LiDAR-Based Vehicle Detection and Tracking for
+Autonomous Racing” (`2501.14502v1.pdf`) on the Laguna AV-24 recording.
+
+Development is intentionally gated:
+
+1. **A — Point Cloud Segmentation:** implement, run unit/integration tests,
+   audit a real three-LiDAR replay, and commit.
+2. **B — Vehicle Detection and Pose Estimation:** start only after A passes,
+   then validate and commit independently.
+3. **C — Target Tracking:** start only after B passes, then validate and
+   commit independently.
+4. Export and verify a Foxglove layout showing point segmentation, detections,
+   target position, target velocity, and tracking diagnostics during replay.
+
+The authoritative dataset root is:
+
+```text
+/media/roar/data1/rosbags/Laguna
+```
+
+The authoritative Stage A three-LiDAR input is:
+
+```text
+/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded
+```
+
+That bag is already decoded by the sibling checkout:
+
+```text
+/home/roar/Documents/perception-ws
+```
+
+This repository does **not** contain another raw-PCAP decoder. It consumes the
+exact 18-field Luminar `PointCloud2` contract emitted by
+`perception-ws/src/pcap/src/decoders/luminar_iris_decoder.cpp` and reuses that
+checkout's vendored Luminar `CombinedData`/field registration headers. CMake
+derives the dependency as `../perception-ws`; an alternate sibling location can
+be supplied with `-DPERCEPTION_WS_ROOT=/absolute/path/to/perception-ws`.
+
+The only Laguna map authorized for Stage B and later is referenced in place,
+not copied into this repository:
+
+```text
+/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd
+```
+
+No Putnam map, origin, or artifact path is valid for this project.
+
+See [the methodology alignment](docs/methodology_alignment.md) for the frozen
+paper interpretation, measured Laguna input contract, known evidence gaps, and
+stage gates.
+
+Current status: **Stage A is accepted.** Its input-contract, real-replay,
+quality-proxy, sensitivity, and test evidence are recorded in
+[the Stage A acceptance record](docs/stage_a_acceptance.md) and the accompanying
+[machine-readable summary](docs/stage_a_acceptance.json). Stage B may start only
+from the dedicated Stage A Git commit.
+
+## Reproducible Stage A commands
+
+All commands below consume the already-decoded MCAP. They never read raw LiDAR
+PCAP and never invoke or implement a decoder. Use these path definitions in
+each terminal:
+
+```bash
+export LIDAR_DETECTION_ROOT=/home/roar/Documents/Lidar-detection
+export PERCEPTION_WS_ROOT=/home/roar/Documents/perception-ws
+export RACE_COMMON_ROOT=/home/roar/Documents/race_common
+export LAGUNA_ROOT=/media/roar/data1/rosbags/Laguna
+export DECODED_LIDAR_BAG="${LAGUNA_ROOT}/prep_bag/ls_jul_26_3lidar_decoded"
+export RAW_VEHICLE_BAG="${LAGUNA_ROOT}/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap"
+export STAGE_A_PERF_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_perf_final"
+export STAGE_A_QUALITY_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_multiwindow_final"
+```
+
+### Source, build, and test
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+source "${RACE_COMMON_ROOT}/install/setup.bash"
+
+colcon build \
+  --symlink-install \
+  --packages-select lidar_detection \
+  --cmake-args "-DPERCEPTION_WS_ROOT=${PERCEPTION_WS_ROOT}"
+
+source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
+colcon test \
+  --packages-select lidar_detection \
+  --event-handlers console_direct+
+colcon test-result --verbose
+```
+
+Do not accept Stage A unless `colcon test` and `colcon test-result --verbose`
+finish with no failures.
+
+### Audit the decoded-bag and extrinsic contract
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+
+python3 scripts/audit_laguna_assumptions.py \
+  --bag "${DECODED_LIDAR_BAG}" \
+  --race-common "${RACE_COMMON_ROOT}" \
+  --perception-ws "${PERCEPTION_WS_ROOT}" \
+  --urdf "${RACE_COMMON_ROOT}/src/external/common/race_metadata/urdf/iac_car/av24.urdf" \
+  --sample-frames 4 \
+  --json-out stage_a_artifacts/assumption_audit.json
+```
+
+Only the decoded schema, three topics, timing, frame IDs, and AV-24 extrinsics
+belong to the Stage A verdict. A map section, if present as a later-stage
+preflight, is Stage B evidence and must not determine Stage A acceptance.
+
+### Performance replay: launch, record, and reliably play
+
+The performance/data-flow bag and broad quality bag are separate. Start a fresh
+node and recorder for each so counters and output files are unambiguous.
+
+Terminal 1 — launch Stage A:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
+
+ros2 launch lidar_detection laguna_segmentation.launch.py
+```
+
+Terminal 2 — record `/clock`, diagnostics, latency, and every visualization
+output. Input receipt is audited from the node's per-sensor diagnostic
+counters; the three 10 Hz multi-megabyte inputs do not need to be duplicated
+inside this evidence bag. Choose a new `STAGE_A_PERF_BAG` if it already exists:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
+
+ros2 bag record \
+  --storage mcap \
+  --output "${STAGE_A_PERF_BAG}" \
+  /clock \
+  /lidar_detection/segmented_points \
+  /lidar_detection/non_ground_points \
+  /lidar_detection/cluster_markers \
+  /lidar_detection/segmentation_diagnostics \
+  /lidar_detection/segmentation_latency_ms
+```
+
+Terminal 3 — play a reproducible ten-second window after the node and recorder
+are ready:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+
+ros2 bag play "${DECODED_LIDAR_BAG}" \
+  --clock 100 \
+  --start-offset 1063 \
+  --playback-duration 10 \
+  --qos-profile-overrides-path \
+    "${LIDAR_DETECTION_ROOT}/config/laguna_replay_reliable_qos.yaml" \
+  --wait-for-all-acked 10000
+```
+
+Stop the recorder cleanly with `Ctrl-C` after playback so `metadata.yaml` and
+the MCAP footer are finalized. A process starting, a partial bag, or readable
+topics without final accounting is not a successful replay.
+
+### Replay performance and data-flow summary
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
+
+python3 scripts/summarize_stage_a_replay.py \
+  "${STAGE_A_PERF_BAG}" \
+  --output stage_a_artifacts/stage_a_perf_final_acceptance.json
+```
+
+This summary gates data flow and performance only. Its `accepted=true` does not
+claim segmentation quality or ground truth.
+
+### Broad multi-window quality bag
+
+Restart the Stage A node, then record a second bag in another terminal:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
+
+ros2 bag record \
+  --storage mcap \
+  --output "${STAGE_A_QUALITY_BAG}" \
+  /clock \
+  /lidar_detection/segmented_points \
+  /lidar_detection/segmentation_diagnostics \
+  /lidar_detection/segmentation_latency_ms
+```
+
+After the fresh node and recorder are ready, play ten five-second windows in
+ascending source-time order. At the configured 2 Hz visualization rate this
+produces 100 broad-scene segmented frames:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+
+for OFFSET_S in 100 500 800 950 1058 1150 1300 1450 1580 1628; do
+  ros2 bag play "${DECODED_LIDAR_BAG}" \
+    --clock 100 \
+    --start-offset "${OFFSET_S}" \
+    --playback-duration 5 \
+    --qos-profile-overrides-path \
+      "${LIDAR_DETECTION_ROOT}/config/laguna_replay_reliable_qos.yaml" \
+    --wait-for-all-acked 10000
+done
+```
+
+Stop the recorder cleanly after the final window. Verify that
+`/lidar_detection/segmented_points` contains exactly 100 messages before using
+this bag in the quality evaluators.
+
+### Three quality evaluators
+
+Primary Section V-like normal/PCA plus KNN automated geometric proxy:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+
+python3 scripts/evaluate_stage_a_normal_knn.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  --output stage_a_artifacts/stage_a_final_normal_knn.json
+```
+
+This command returns success when it produced a valid report; it has no
+built-in quality pass threshold. It is not human-labelled ground truth.
+The final gate also requires five frozen sensitivity reports. Generate them
+from the same broad bag:
+
+```bash
+python3 scripts/evaluate_stage_a_normal_knn.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  --output stage_a_artifacts/stage_a_final_normal_sensitivity_default.json
+
+python3 scripts/evaluate_stage_a_normal_knn.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  --ground-minimum-abs-normal-z 0.85 \
+  --ground-maximum-abs-normal-xy-component 0.45 \
+  --non-ground-maximum-abs-normal-z 0.80 \
+  --non-ground-minimum-abs-normal-xy-component 0.50 \
+  --output stage_a_artifacts/stage_a_final_normal_sensitivity_looser.json
+
+python3 scripts/evaluate_stage_a_normal_knn.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  --ground-minimum-abs-normal-z 0.95 \
+  --ground-maximum-abs-normal-xy-component 0.25 \
+  --non-ground-maximum-abs-normal-z 0.50 \
+  --non-ground-minimum-abs-normal-xy-component 0.75 \
+  --output stage_a_artifacts/stage_a_final_normal_sensitivity_strict.json
+
+python3 scripts/evaluate_stage_a_normal_knn.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  --normal-neighbors 16 \
+  --normal-max-radius-m 2.0 \
+  --output stage_a_artifacts/stage_a_final_normal_sensitivity_n16_r2.json
+
+python3 scripts/evaluate_stage_a_normal_knn.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  --normal-neighbors 32 \
+  --normal-max-radius-m 3.0 \
+  --output stage_a_artifacts/stage_a_final_normal_sensitivity_n32_r3.json
+```
+
+Conservative anchor-connected local-plane advisory proxy:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+
+python3 scripts/evaluate_stage_a_ground_quality.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  --output stage_a_artifacts/stage_a_final_ground_advisory.json
+```
+
+Its project-specific `accepted` field is advisory and cannot independently
+accept or reject Stage A.
+
+Transponder-pose-aligned opponent clustering proxy:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+source "${RACE_COMMON_ROOT}/install/setup.bash"
+
+python3 scripts/evaluate_stage_a_opponent_proxy.py \
+  "${STAGE_A_QUALITY_BAG}" \
+  "${RAW_VEHICLE_BAG}" \
+  --minimum-roi-points 100 \
+  --json-out stage_a_artifacts/stage_a_final_opponent_proxy.json
+```
+
+The target and ego inputs are CG poses. The evaluator shifts both rearward by
+the AV-24 planar CG offset of `1.248 m` before scoring. This is a cluster
+compactness/spill proxy, not point-level vehicle or wall ground truth.
+The final report must contain at least 50 Stage A frames; a short-window proxy
+cannot satisfy the combined acceptance gate.
+
+### Combined fail-closed Stage A gate
+
+Run this only after producing the final broad reports above:
+
+```bash
+cd "${LIDAR_DETECTION_ROOT}"
+source /opt/ros/jazzy/setup.bash
+source "${PERCEPTION_WS_ROOT}/install/setup.bash"
+source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
+
+python3 scripts/assess_stage_a_acceptance.py \
+  --assumptions stage_a_artifacts/assumption_audit.json \
+  --replay stage_a_artifacts/stage_a_perf_final_acceptance.json \
+  --normal-primary stage_a_artifacts/stage_a_final_normal_knn.json \
+  --normal-sensitivity \
+    stage_a_artifacts/stage_a_final_normal_sensitivity_default.json \
+  --normal-sensitivity \
+    stage_a_artifacts/stage_a_final_normal_sensitivity_looser.json \
+  --normal-sensitivity \
+    stage_a_artifacts/stage_a_final_normal_sensitivity_strict.json \
+  --normal-sensitivity \
+    stage_a_artifacts/stage_a_final_normal_sensitivity_n16_r2.json \
+  --normal-sensitivity \
+    stage_a_artifacts/stage_a_final_normal_sensitivity_n32_r3.json \
+  --opponent stage_a_artifacts/stage_a_final_opponent_proxy.json \
+  --output stage_a_artifacts/stage_a_final_verdict.json
+```
+
+This is the only machine-readable combined Stage A verdict. It fail-closes on
+the input contract, replay result, proxy provenance, normal+KNN coverage and
+non-ground metrics, all three sensor F1 values, all five sensitivities,
+sensitivity F1 span, common broad-bag provenance, unique parameter sets, broad
+opponent frame/ROI requirements, and every opponent hard check. It still
+reports engineering acceptance against automated proxies, not accuracy against
+human ground truth.
+
+### Exit codes and interpretation
+
+| Command | `0` | `1` | `2` |
+|---|---|---|---|
+| assumptions audit | audited contract passed | input/audit failure | not used |
+| replay summary | performance/data-flow gates passed | invalid or unreadable input | a gate failed |
+| normal+KNN proxy | valid report produced | evaluator/input failure | not used |
+| ground advisory proxy | configured advisory gates passed | evaluator/input failure | an advisory gate failed |
+| opponent pose proxy | configured proxy gates passed | evaluator/input failure | a proxy gate failed |
+| combined Stage A gate | every frozen Stage A gate passed | invalid/missing report | one or more Stage A gates failed |
+
+An exit code of zero from any one evaluator is never sufficient for Stage A
+acceptance. The tracked acceptance record documents the exact combined verdict
+used for the Stage A commit; reruns must satisfy the same fail-closed gate.

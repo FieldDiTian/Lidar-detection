@@ -1,0 +1,21 @@
+# Three-topic extension of perception-ws/config/localization/
+# laguna_play_reliable.yaml. Reliable transport is required for deterministic
+# offline replay of 3.6 MB Luminar frames; the recorded sensor QoS is still
+# retained in the source bag and live/on-car operation may select best_effort.
+/luminar_front/points:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+/luminar_left/points:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+/luminar_right/points:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 10

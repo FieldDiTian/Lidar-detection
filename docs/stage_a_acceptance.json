@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "stage": "A - Point Cloud Segmentation",
+  "accepted": true,
+  "failures": [],
+  "evidence_scope": {
+    "human_labelled_ground_truth_available": false,
+    "map_required_for_stage_a": false,
+    "normal_knn_is_automated_geometric_proxy": true,
+    "opponent_pose_is_transponder_derived_proxy": true
+  },
+  "input_contract": {
+    "passed": true,
+    "decoded_bag_messages": 49422,
+    "messages_per_lidar": 16474,
+    "map_excluded_from_stage_a_verdict": true
+  },
+  "replay": {
+    "accepted": true,
+    "input_sets_per_sensor": 100,
+    "processed_sets": 100,
+    "processing_queue_drops": 0,
+    "processing_errors": 0,
+    "maximum_sync_skew_ms": 0.19232,
+    "algorithm_latency_mean_ms": 29.40290231,
+    "algorithm_latency_p95_ms": 33.88712535,
+    "algorithm_latency_maximum_ms": 37.546813
+  },
+  "normal_knn_proxy": {
+    "frames": 100,
+    "evaluated_points": 11975435,
+    "coverage": 0.9484106323938694,
+    "non_ground_tpr": 0.7911525144029944,
+    "non_ground_ppv": 0.9295334351204401,
+    "non_ground_f1": 0.8547785429652259,
+    "sensor_f1": {
+      "front": 0.8219120555856951,
+      "left": 0.8973286901977412,
+      "right": 0.8360102895835285
+    },
+    "sensitivity_reports": 5,
+    "sensitivity_f1_minimum": 0.8501011590348981,
+    "sensitivity_f1_maximum": 0.8559981110567408,
+    "sensitivity_f1_span": 0.005896952021842705
+  },
+  "opponent_pose_proxy": {
+    "accepted": true,
+    "total_frames": 100,
+    "reference_aligned_frames": 94,
+    "usable_frames": 51,
+    "minimum_roi_points": 100,
+    "median_non_ground_coverage": 0.5527950310559007,
+    "p90_significant_vehicle_clusters": 3.0,
+    "maximum_extent_x_m": 5.154483487939455,
+    "maximum_extent_y_m": 3.4507356798015083,
+    "maximum_outside_fraction": 0.09326424870466321,
+    "probable_mix_frames": 0
+  },
+  "tests": {
+    "ctest_entries": 9,
+    "colcon_reported_tests": 78,
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0
+  },
+  "artifact_sha256": {
+    "combined_acceptance": "3da67705ffb48fc6baae4c9cd8b1ecab01d73b9ab7db728d2d528c8723c29cda",
+    "assumption_audit": "acba21593614d13b9100f41a060f19d8bf5a70d52565b726006929248f9aea32",
+    "replay_summary": "493421f315e525647b93930420faf1d20cff24a9309cd4702d8a370e7ddeb621",
+    "normal_default": "50e24eb9a0c3867e452b5a0e3c9c480bac2afc5df602d1ffe5467e233ce5030e",
+    "normal_strict": "fe1d6ef1fa917036859d5749296603eabd936f4b2677973ea7ec9589d2802f49",
+    "normal_looser": "698ab6ec315aeb9a1fb3abfa03384bc184d5feb3fef561b1a219447807c0bdc4",
+    "normal_n16_r2": "071f54fb3cc776c3958066238469fad22a13310e8cc8552e893fb3cb0b9e3b3a",
+    "normal_n32_r3": "7411f5dd1277e1ae8764d325dc3230e75bf3ff6c3eaa62dcf7a4a5bc111cd501",
+    "opponent_proxy": "07c0c4673670f5def1841d3b81a9b09fb880c1d797255bf090da6bbe1eb7c3b3"
+  }
+}

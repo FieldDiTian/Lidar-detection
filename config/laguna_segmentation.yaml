@@ -1,0 +1,87 @@
+laguna_segmentation:
+  ros__parameters:
+    use_sim_time: true
+    output_frame: base_link
+
+    synchronization:
+      # The decoded Laguna bag uses identical stamps; retain 1 ms tolerance for
+      # transport jitter while making any larger skew auditable.
+      tolerance_ms: 1.0
+      queue_size: 8
+      qos_depth: 10
+      processing_queue_size: 16
+      # Matches config/laguna_replay_reliable_qos.yaml for deterministic
+      # offline testing of three simultaneous multi-megabyte clouds.
+      input_reliability: reliable
+      strict_input_frame_id: true
+
+    sensors:
+      front:
+        topic: /luminar_front/points
+        frame_id: luminar_front
+        sensor_id: 0
+        # race_common AV-24: base_link -> luminar_front, xyz + rpy [m, rad].
+        extrinsic_xyz_rpy: [2.222, 0.005, 0.448, 0.0, 0.0, 0.0]
+      left:
+        topic: /luminar_left/points
+        frame_id: luminar_left
+        sensor_id: 1
+        # +112.5 degrees.
+        extrinsic_xyz_rpy: [1.564, 0.149, 0.535, 0.0, 0.0, 1.9634954084936207]
+      right:
+        topic: /luminar_right/points
+        frame_id: luminar_right
+        sensor_id: 2
+        # -112.5 degrees.
+        extrinsic_xyz_rpy: [1.574, -0.153, 0.535, 0.0, 0.0, -1.9634954084936207]
+
+    segmentation:
+      # Laguna measurements: 64 rings and about 120--126 degrees horizontal FOV.
+      max_rows: 64
+      columns: 1100
+      min_azimuth_rad: -1.11
+      max_azimuth_rad: 1.11
+      wrap_azimuth: false
+      collect_debug_images: false
+
+      # Paper Table I / Section III-A.
+      savitzky_golay_window: 5
+      ground_slope_threshold_rad: 0.3490658503988659  # 20 degrees
+      segment_beta_threshold_rad: 0.04363323129985824  # 2.5 degrees
+      ngrir_window: 9
+      ngrir_max_range_difference_m: 5.0
+
+    merge:
+      maximum_point_distance_m: 1.8
+      seam_band_rad: 0.2617993877991494  # 15 degrees
+      front_left:
+        enabled: true
+        front_side: maximum
+        left_side: minimum
+      front_right:
+        enabled: true
+        front_side: minimum
+        right_side: maximum
+      rear:
+        enabled: false
+        left_side: maximum
+        right_side: minimum
+
+    outputs:
+      segmented_points_topic: /lidar_detection/segmented_points
+      non_ground_points_topic: /lidar_detection/non_ground_points
+      cluster_markers_topic: /lidar_detection/cluster_markers
+      diagnostics_topic: /lidar_detection/segmentation_diagnostics
+      latency_topic: /lidar_detection/segmentation_latency_ms
+
+    diagnostics:
+      # The measured decoded Laguna period is approximately 100 ms.
+      latency_warning_ms: 100.0
+
+    visualization:
+      marker_alpha: 0.35
+      marker_minimum_scale_m: 0.05
+      marker_minimum_points: 5
+      # Heavy point clouds/markers are for Foxglove, not the 10 Hz algorithm
+      # path. Publish them deterministically at 2 Hz; diagnostics stay at 10 Hz.
+      publish_every_n_sets: 5

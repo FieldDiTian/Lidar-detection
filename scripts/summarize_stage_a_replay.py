@@ -1,0 +1,780 @@
+#!/usr/bin/env python3
+"""Summarize and gate a Stage A Laguna segmentation replay recording.
+
+This script is deliberately limited to performance and data-flow acceptance.
+It does not estimate segmentation precision, recall, or any other perception
+quality metric without independently labelled ground truth.
+
+The input must be a finalized rosbag2 directory containing ``metadata.yaml``.
+The bag is expected to record the Stage A diagnostic, latency, and visualization
+topics. Input delivery is measured from the node's monotonic
+``*.received_messages`` diagnostic counters; raw input topics are also reported
+when they were included in the acceptance recording.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import statistics
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+import yaml
+
+
+DIAGNOSTIC_NAME = "lidar_detection/point_cloud_segmentation"
+DIAGNOSTICS_TOPIC = "/lidar_detection/segmentation_diagnostics"
+LATENCY_TOPIC = "/lidar_detection/segmentation_latency_ms"
+
+INPUT_TOPICS = {
+    "front": "/luminar_front/points",
+    "left": "/luminar_left/points",
+    "right": "/luminar_right/points",
+}
+
+VISUALIZATION_TOPICS = (
+    "/lidar_detection/segmented_points",
+    "/lidar_detection/non_ground_points",
+    "/lidar_detection/cluster_markers",
+)
+
+EXPECTED_TOPIC_TYPES = {
+    DIAGNOSTICS_TOPIC: "diagnostic_msgs/msg/DiagnosticArray",
+    LATENCY_TOPIC: "std_msgs/msg/Float64",
+}
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    """Acceptance limits for a nominal multi-second replay window."""
+
+    min_input_messages: int = 50
+    min_synchronized_sets: int = 50
+    min_sync_rate: float = 0.95
+    min_processing_rate: float = 0.95
+    min_diagnostic_messages: int = 50
+    min_latency_messages: int = 50
+    min_visualization_messages: int = 1
+    max_processing_queue_drops: int = 0
+    max_processing_errors: int = 0
+    max_algorithm_p95_ms: float = 100.0
+    max_sync_skew_ms: float = 1.0
+
+
+@dataclass(frozen=True)
+class BagMetadata:
+    path: Path
+    storage_identifier: str
+    duration_s: float
+    total_message_count: int
+    topic_counts: dict[str, int]
+    topic_types: dict[str, str]
+
+
+@dataclass(frozen=True)
+class DiagnosticObservation:
+    """One normalized DiagnosticStatus selected from a DiagnosticArray."""
+
+    timestamp_ns: int
+    level: int
+    message: str
+    values: dict[str, str]
+
+
+@dataclass(frozen=True)
+class BagObservations:
+    latencies_ms: list[float]
+    diagnostics: list[DiagnosticObservation]
+
+
+def _non_negative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("value must be non-negative")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise argparse.ArgumentTypeError("value must be finite and positive")
+    return parsed
+
+
+def _rate(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or not 0.0 <= parsed <= 1.0:
+        raise argparse.ArgumentTypeError("rate must be between 0 and 1")
+    return parsed
+
+
+def _require_mapping(value: Any, description: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{description} must be a mapping")
+    return value
+
+
+def _diagnostic_level(value: Any) -> int:
+    """Normalize Jazzy's one-byte uint8 Python representation."""
+
+    if isinstance(value, (bytes, bytearray)):
+        if len(value) != 1:
+            raise RuntimeError(
+                f"invalid DiagnosticStatus level byte sequence: {value!r}"
+            )
+        return value[0]
+    return int(value)
+
+
+def load_metadata(bag_directory: Path) -> BagMetadata:
+    """Load the stable topic/count portion of rosbag2 ``metadata.yaml``."""
+
+    bag_directory = bag_directory.resolve()
+    metadata_path = bag_directory / "metadata.yaml"
+    if not bag_directory.is_dir():
+        raise ValueError(f"rosbag2 directory does not exist: {bag_directory}")
+    if not metadata_path.is_file():
+        raise ValueError(f"rosbag2 metadata is missing: {metadata_path}")
+
+    try:
+        document = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as error:
+        raise ValueError(f"cannot read rosbag2 metadata: {error}") from error
+
+    root = _require_mapping(document, "metadata document")
+    info = _require_mapping(
+        root.get("rosbag2_bagfile_information"),
+        "rosbag2_bagfile_information",
+    )
+    duration = _require_mapping(info.get("duration"), "duration")
+    try:
+        duration_s = int(duration["nanoseconds"]) / 1.0e9
+        total_count = int(info["message_count"])
+        storage_identifier = str(info["storage_identifier"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"invalid core rosbag2 metadata: {error}") from error
+
+    topic_counts: dict[str, int] = {}
+    topic_types: dict[str, str] = {}
+    topic_entries = info.get("topics_with_message_count", [])
+    if not isinstance(topic_entries, list):
+        raise ValueError("topics_with_message_count must be a list")
+    for entry in topic_entries:
+        entry_map = _require_mapping(entry, "topic entry")
+        topic_metadata = _require_mapping(
+            entry_map.get("topic_metadata"), "topic_metadata"
+        )
+        try:
+            name = str(topic_metadata["name"])
+            message_type = str(topic_metadata["type"])
+            count = int(entry_map["message_count"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"invalid topic metadata: {error}") from error
+        if count < 0:
+            raise ValueError(f"negative message count for {name}")
+        topic_counts[name] = count
+        topic_types[name] = message_type
+
+    return BagMetadata(
+        path=bag_directory,
+        storage_identifier=storage_identifier,
+        duration_s=duration_s,
+        total_message_count=total_count,
+        topic_counts=topic_counts,
+        topic_types=topic_types,
+    )
+
+
+def read_observations(metadata: BagMetadata) -> BagObservations:
+    """Deserialize only the two small acceptance topics with rosbag2_py."""
+
+    try:
+        import rosbag2_py
+        from rclpy.serialization import deserialize_message
+        from rosidl_runtime_py.utilities import get_message
+    except ImportError as error:
+        raise RuntimeError(
+            "ROS 2 Python modules are unavailable; source "
+            "/opt/ros/jazzy/setup.bash before running this script"
+        ) from error
+
+    for topic, expected_type in EXPECTED_TOPIC_TYPES.items():
+        actual_type = metadata.topic_types.get(topic)
+        if actual_type is not None and actual_type != expected_type:
+            raise RuntimeError(
+                f"{topic} has type {actual_type}, expected {expected_type}"
+            )
+
+    reader = rosbag2_py.SequentialReader()
+    storage_options = rosbag2_py.StorageOptions(
+        uri=str(metadata.path),
+        storage_id=metadata.storage_identifier,
+    )
+    converter_options = rosbag2_py.ConverterOptions(
+        input_serialization_format="cdr",
+        output_serialization_format="cdr",
+    )
+    try:
+        reader.open(storage_options, converter_options)
+    except Exception as error:
+        raise RuntimeError(f"cannot open rosbag2 recording: {error}") from error
+
+    available_types = {
+        topic.name: topic.type for topic in reader.get_all_topics_and_types()
+    }
+    message_classes: dict[str, Any] = {}
+    for topic, expected_type in EXPECTED_TOPIC_TYPES.items():
+        if topic in available_types:
+            try:
+                message_classes[topic] = get_message(available_types[topic])
+            except (AttributeError, LookupError, RuntimeError) as error:
+                raise RuntimeError(
+                    f"cannot load ROS message type {available_types[topic]} "
+                    f"for {topic}: {error}"
+                ) from error
+
+    latencies_ms: list[float] = []
+    diagnostics: list[DiagnosticObservation] = []
+    try:
+        while reader.has_next():
+            topic, serialized, timestamp_ns = reader.read_next()
+            message_class = message_classes.get(topic)
+            if message_class is None:
+                continue
+            message = deserialize_message(serialized, message_class)
+            if topic == LATENCY_TOPIC:
+                latency_ms = float(message.data)
+                if not math.isfinite(latency_ms) or latency_ms < 0.0:
+                    raise RuntimeError(
+                        f"invalid algorithm latency {latency_ms!r} at "
+                        f"{timestamp_ns}"
+                    )
+                latencies_ms.append(latency_ms)
+                continue
+
+            for status in message.status:
+                if status.name != DIAGNOSTIC_NAME:
+                    continue
+                diagnostics.append(
+                    DiagnosticObservation(
+                        timestamp_ns=int(timestamp_ns),
+                        level=_diagnostic_level(status.level),
+                        message=str(status.message),
+                        values={
+                            str(pair.key): str(pair.value)
+                            for pair in status.values
+                        },
+                    )
+                )
+    except RuntimeError:
+        raise
+    except Exception as error:
+        raise RuntimeError(
+            f"cannot deserialize acceptance recording: {error}"
+        ) from error
+
+    return BagObservations(
+        latencies_ms=latencies_ms,
+        diagnostics=diagnostics,
+    )
+
+
+def percentile(values: Sequence[float], quantile: float) -> float | None:
+    """Return a linearly interpolated percentile, or ``None`` when empty."""
+
+    if not values:
+        return None
+    ordered = sorted(float(value) for value in values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * quantile
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return ordered[lower]
+    fraction = position - lower
+    return ordered[lower] * (1.0 - fraction) + ordered[upper] * fraction
+
+
+def _parse_counter(values: Mapping[str, str], key: str) -> int | None:
+    raw_value = values.get(key)
+    if raw_value is None:
+        return None
+    try:
+        value = int(raw_value)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _parse_float(values: Mapping[str, str], key: str) -> float | None:
+    raw_value = values.get(key)
+    if raw_value is None:
+        return None
+    try:
+        value = float(raw_value)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _maximum_diagnostic_counter(
+    diagnostics: Iterable[DiagnosticObservation], key: str
+) -> int | None:
+    parsed = [
+        value
+        for diagnostic in diagnostics
+        if (value := _parse_counter(diagnostic.values, key)) is not None
+    ]
+    return max(parsed) if parsed else None
+
+
+def _maximum_diagnostic_float(
+    diagnostics: Iterable[DiagnosticObservation], key: str
+) -> float | None:
+    parsed = [
+        value
+        for diagnostic in diagnostics
+        if (value := _parse_float(diagnostic.values, key)) is not None
+    ]
+    return max(parsed) if parsed else None
+
+
+def _latest_complete_diagnostic(
+    diagnostics: Sequence[DiagnosticObservation],
+) -> DiagnosticObservation | None:
+    required_keys = {
+        "front.received_messages",
+        "left.received_messages",
+        "right.received_messages",
+        "synchronized_sets",
+        "processed_sets",
+        "processing_queue_drops",
+        "processing_errors",
+    }
+    candidates = [
+        diagnostic
+        for diagnostic in diagnostics
+        if required_keys.issubset(diagnostic.values)
+    ]
+    return max(candidates, key=lambda item: item.timestamp_ns) if candidates else None
+
+
+def _check(
+    checks: dict[str, dict[str, Any]],
+    failures: list[str],
+    name: str,
+    actual: int | float | None,
+    operator: str,
+    threshold: int | float,
+    passed: bool,
+    failure: str,
+) -> None:
+    checks[name] = {
+        "actual": actual,
+        "operator": operator,
+        "threshold": threshold,
+        "passed": passed,
+    }
+    if not passed:
+        failures.append(failure)
+
+
+def build_summary(
+    metadata: BagMetadata,
+    observations: BagObservations,
+    thresholds: Thresholds,
+) -> dict[str, Any]:
+    """Build the JSON-compatible summary and all acceptance decisions."""
+
+    diagnostics = observations.diagnostics
+    final_diagnostic = _latest_complete_diagnostic(diagnostics)
+    final_values = final_diagnostic.values if final_diagnostic else {}
+
+    node_input_counts = {
+        sensor: _parse_counter(final_values, f"{sensor}.received_messages")
+        for sensor in INPUT_TOPICS
+    }
+    recorded_input_counts = {
+        sensor: metadata.topic_counts.get(topic, 0)
+        for sensor, topic in INPUT_TOPICS.items()
+    }
+    output_counts = {
+        topic: metadata.topic_counts.get(topic, 0)
+        for topic in (
+            *VISUALIZATION_TOPICS,
+            DIAGNOSTICS_TOPIC,
+            LATENCY_TOPIC,
+        )
+    }
+
+    synchronized_sets = _parse_counter(final_values, "synchronized_sets")
+    processed_sets = _parse_counter(final_values, "processed_sets")
+    processing_queue_drops = _maximum_diagnostic_counter(
+        diagnostics, "processing_queue_drops"
+    )
+    processing_errors = _maximum_diagnostic_counter(
+        diagnostics, "processing_errors"
+    )
+    maximum_queue_depth = _maximum_diagnostic_counter(
+        diagnostics, "maximum_processing_queue_depth"
+    )
+    maximum_sync_skew_ms = _maximum_diagnostic_float(
+        diagnostics, "maximum_sync_skew_ms"
+    )
+
+    known_input_counts = [
+        count for count in node_input_counts.values() if count is not None
+    ]
+    minimum_input_count = (
+        min(known_input_counts)
+        if len(known_input_counts) == len(INPUT_TOPICS)
+        else None
+    )
+    maximum_input_count = (
+        max(known_input_counts)
+        if len(known_input_counts) == len(INPUT_TOPICS)
+        else None
+    )
+    input_balance_rate = (
+        minimum_input_count / maximum_input_count
+        if minimum_input_count is not None
+        and maximum_input_count is not None
+        and maximum_input_count > 0
+        else None
+    )
+    sync_rate = (
+        synchronized_sets / maximum_input_count
+        if synchronized_sets is not None
+        and maximum_input_count is not None
+        and maximum_input_count > 0
+        else None
+    )
+    processing_rate = (
+        processed_sets / synchronized_sets
+        if processed_sets is not None
+        and synchronized_sets is not None
+        and synchronized_sets > 0
+        else None
+    )
+
+    latencies = observations.latencies_ms
+    latency_statistics = {
+        "samples": len(latencies),
+        "mean_ms": statistics.fmean(latencies) if latencies else None,
+        "median_ms": statistics.median(latencies) if latencies else None,
+        "p95_ms": percentile(latencies, 0.95),
+        "maximum_ms": max(latencies) if latencies else None,
+    }
+
+    checks: dict[str, dict[str, Any]] = {}
+    failures: list[str] = []
+    for sensor, count in node_input_counts.items():
+        _check(
+            checks,
+            failures,
+            f"{sensor}_input_messages",
+            count,
+            ">=",
+            thresholds.min_input_messages,
+            count is not None and count >= thresholds.min_input_messages,
+            f"{sensor} node input count is missing or below "
+            f"{thresholds.min_input_messages}: {count}",
+        )
+
+    _check(
+        checks,
+        failures,
+        "synchronized_sets",
+        synchronized_sets,
+        ">=",
+        thresholds.min_synchronized_sets,
+        synchronized_sets is not None
+        and synchronized_sets >= thresholds.min_synchronized_sets,
+        "synchronized set count is missing or below "
+        f"{thresholds.min_synchronized_sets}: {synchronized_sets}",
+    )
+    _check(
+        checks,
+        failures,
+        "sync_rate",
+        sync_rate,
+        ">=",
+        thresholds.min_sync_rate,
+        sync_rate is not None and sync_rate >= thresholds.min_sync_rate,
+        f"synchronization rate is missing or below "
+        f"{thresholds.min_sync_rate:.3f}: {sync_rate}",
+    )
+    _check(
+        checks,
+        failures,
+        "processing_rate",
+        processing_rate,
+        ">=",
+        thresholds.min_processing_rate,
+        processing_rate is not None
+        and processing_rate >= thresholds.min_processing_rate,
+        f"processing rate is missing or below "
+        f"{thresholds.min_processing_rate:.3f}: {processing_rate}",
+    )
+    _check(
+        checks,
+        failures,
+        "diagnostic_messages",
+        output_counts[DIAGNOSTICS_TOPIC],
+        ">=",
+        thresholds.min_diagnostic_messages,
+        output_counts[DIAGNOSTICS_TOPIC]
+        >= thresholds.min_diagnostic_messages,
+        f"recorded diagnostic count is below "
+        f"{thresholds.min_diagnostic_messages}: "
+        f"{output_counts[DIAGNOSTICS_TOPIC]}",
+    )
+    _check(
+        checks,
+        failures,
+        "latency_messages",
+        output_counts[LATENCY_TOPIC],
+        ">=",
+        thresholds.min_latency_messages,
+        output_counts[LATENCY_TOPIC] >= thresholds.min_latency_messages,
+        f"recorded latency count is below {thresholds.min_latency_messages}: "
+        f"{output_counts[LATENCY_TOPIC]}",
+    )
+    for topic in VISUALIZATION_TOPICS:
+        count = output_counts[topic]
+        _check(
+            checks,
+            failures,
+            f"recorded_{topic.rsplit('/', maxsplit=1)[-1]}",
+            count,
+            ">=",
+            thresholds.min_visualization_messages,
+            count >= thresholds.min_visualization_messages,
+            f"recorded output {topic} count is below "
+            f"{thresholds.min_visualization_messages}: {count}",
+        )
+
+    _check(
+        checks,
+        failures,
+        "processing_queue_drops",
+        processing_queue_drops,
+        "<=",
+        thresholds.max_processing_queue_drops,
+        processing_queue_drops is not None
+        and processing_queue_drops <= thresholds.max_processing_queue_drops,
+        f"processing queue drops are missing or exceed "
+        f"{thresholds.max_processing_queue_drops}: {processing_queue_drops}",
+    )
+    _check(
+        checks,
+        failures,
+        "processing_errors",
+        processing_errors,
+        "<=",
+        thresholds.max_processing_errors,
+        processing_errors is not None
+        and processing_errors <= thresholds.max_processing_errors,
+        f"processing errors are missing or exceed "
+        f"{thresholds.max_processing_errors}: {processing_errors}",
+    )
+    latency_p95_ms = latency_statistics["p95_ms"]
+    _check(
+        checks,
+        failures,
+        "algorithm_latency_p95_ms",
+        latency_p95_ms,
+        "<=",
+        thresholds.max_algorithm_p95_ms,
+        latency_p95_ms is not None
+        and latency_p95_ms <= thresholds.max_algorithm_p95_ms,
+        f"algorithm latency p95 is missing or exceeds "
+        f"{thresholds.max_algorithm_p95_ms:.3f} ms: {latency_p95_ms}",
+    )
+    _check(
+        checks,
+        failures,
+        "maximum_sync_skew_ms",
+        maximum_sync_skew_ms,
+        "<=",
+        thresholds.max_sync_skew_ms,
+        maximum_sync_skew_ms is not None
+        and maximum_sync_skew_ms <= thresholds.max_sync_skew_ms,
+        f"maximum synchronization skew is missing or exceeds "
+        f"{thresholds.max_sync_skew_ms:.3f} ms: {maximum_sync_skew_ms}",
+    )
+
+    error_diagnostic_count = sum(
+        diagnostic.level >= 2 for diagnostic in diagnostics
+    )
+    _check(
+        checks,
+        failures,
+        "error_diagnostic_messages",
+        error_diagnostic_count,
+        "<=",
+        0,
+        error_diagnostic_count == 0,
+        f"recording contains {error_diagnostic_count} ERROR diagnostics",
+    )
+
+    return {
+        "schema_version": 1,
+        "acceptance_scope": {
+            "performance_and_data_flow": True,
+            "perception_quality_ground_truth_evaluated": False,
+            "note": (
+                "This report does not claim segmentation precision, recall, "
+                "or Section V perception-quality results without independent "
+                "labelled ground truth."
+            ),
+        },
+        "source_bag": {
+            "path": str(metadata.path),
+            "storage_identifier": metadata.storage_identifier,
+            "duration_s": metadata.duration_s,
+            "total_message_count": metadata.total_message_count,
+        },
+        "topic_counts": {
+            "all_recorded_topics": dict(sorted(metadata.topic_counts.items())),
+            "raw_input_topics_recorded": recorded_input_counts,
+            "node_input_counters": node_input_counts,
+            "required_outputs_recorded": output_counts,
+        },
+        "data_flow": {
+            "synchronized_sets": synchronized_sets,
+            "processed_sets": processed_sets,
+            "input_balance_rate": input_balance_rate,
+            "sync_rate": sync_rate,
+            "processing_rate": processing_rate,
+            "processing_queue_drops": processing_queue_drops,
+            "processing_errors": processing_errors,
+            "maximum_processing_queue_depth": maximum_queue_depth,
+            "maximum_sync_skew_ms": maximum_sync_skew_ms,
+            "diagnostic_observations_deserialized": len(diagnostics),
+            "error_diagnostic_messages": error_diagnostic_count,
+        },
+        "algorithm_latency": latency_statistics,
+        "thresholds": asdict(thresholds),
+        "checks": checks,
+        "accepted": not failures,
+        "failures": failures,
+    }
+
+
+def summarize_bag(
+    bag_directory: Path, thresholds: Thresholds
+) -> dict[str, Any]:
+    metadata = load_metadata(bag_directory)
+    observations = read_observations(metadata)
+    return build_summary(metadata, observations, thresholds)
+
+
+def create_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Gate Stage A replay performance/data flow from a finalized "
+            "rosbag2 recording. This is not a ground-truth quality evaluator."
+        )
+    )
+    parser.add_argument("bag", type=Path, help="finalized rosbag2 directory")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="also write the JSON report to this path",
+    )
+    parser.add_argument(
+        "--min-input-messages",
+        type=_non_negative_int,
+        default=Thresholds.min_input_messages,
+    )
+    parser.add_argument(
+        "--min-synchronized-sets",
+        type=_non_negative_int,
+        default=Thresholds.min_synchronized_sets,
+    )
+    parser.add_argument(
+        "--min-sync-rate",
+        type=_rate,
+        default=Thresholds.min_sync_rate,
+    )
+    parser.add_argument(
+        "--min-processing-rate",
+        type=_rate,
+        default=Thresholds.min_processing_rate,
+    )
+    parser.add_argument(
+        "--min-diagnostic-messages",
+        type=_non_negative_int,
+        default=Thresholds.min_diagnostic_messages,
+    )
+    parser.add_argument(
+        "--min-latency-messages",
+        type=_non_negative_int,
+        default=Thresholds.min_latency_messages,
+    )
+    parser.add_argument(
+        "--min-visualization-messages",
+        type=_non_negative_int,
+        default=Thresholds.min_visualization_messages,
+    )
+    parser.add_argument(
+        "--max-processing-queue-drops",
+        type=_non_negative_int,
+        default=Thresholds.max_processing_queue_drops,
+    )
+    parser.add_argument(
+        "--max-processing-errors",
+        type=_non_negative_int,
+        default=Thresholds.max_processing_errors,
+    )
+    parser.add_argument(
+        "--max-algorithm-p95-ms",
+        type=_positive_float,
+        default=Thresholds.max_algorithm_p95_ms,
+    )
+    parser.add_argument(
+        "--max-sync-skew-ms",
+        type=_positive_float,
+        default=Thresholds.max_sync_skew_ms,
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = create_argument_parser().parse_args(argv)
+    thresholds = Thresholds(
+        min_input_messages=arguments.min_input_messages,
+        min_synchronized_sets=arguments.min_synchronized_sets,
+        min_sync_rate=arguments.min_sync_rate,
+        min_processing_rate=arguments.min_processing_rate,
+        min_diagnostic_messages=arguments.min_diagnostic_messages,
+        min_latency_messages=arguments.min_latency_messages,
+        min_visualization_messages=arguments.min_visualization_messages,
+        max_processing_queue_drops=arguments.max_processing_queue_drops,
+        max_processing_errors=arguments.max_processing_errors,
+        max_algorithm_p95_ms=arguments.max_algorithm_p95_ms,
+        max_sync_skew_ms=arguments.max_sync_skew_ms,
+    )
+
+    try:
+        summary = summarize_bag(arguments.bag, thresholds)
+        rendered = json.dumps(summary, indent=2, sort_keys=True) + "\n"
+        if arguments.output is not None:
+            arguments.output.parent.mkdir(parents=True, exist_ok=True)
+            arguments.output.write_text(rendered, encoding="utf-8")
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Stage A replay summary error: {error}", file=sys.stderr)
+        return 1
+
+    sys.stdout.write(rendered)
+    return 0 if summary["accepted"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
