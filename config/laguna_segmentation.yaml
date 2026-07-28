@@ -15,6 +15,15 @@ laguna_segmentation:
       input_reliability: reliable
       strict_input_frame_id: true
 
+    input_adapter:
+      # Laguna's perception-ws decoder deliberately preserves the Luminar Iris
+      # SDK likelihood that a return is from a real-world object. The SDK
+      # encodes 0--100% over uint8 0--255, so 128 is approximately 50%.
+      # This gate removes sensor-declared low-authenticity returns before the
+      # paper's range image. It is a Laguna input-domain adapter, not a Stage B
+      # vehicle classifier and not a paper parameter.
+      minimum_existence_probability_uint8: 128
+
     sensors:
       front:
         topic: /luminar_front/points
@@ -51,10 +60,12 @@ laguna_segmentation:
       # paper's Luminar Hydra and Laguna's Luminar Iris specify 1 cm range
       # precision. Eq. (1)'s direction between two observed returns is not
       # observable below one precision interval; mean-filled cells stay on the
-      # paper path. In the retained 500-frame sensitivity evidence, 7.5 mm
-      # satisfies the frozen 1% p95 / 2% maximum targetedness gates while
-      # 10 mm fails. Zero disables the guard exactly.
-      minimum_ground_pair_distance_m: 0.0075
+      # paper path. After the SDK existence-probability input adapter is
+      # applied, the predeclared 7.5 mm candidate narrowly fails the frozen 1%
+      # p95 scope gate (1.00487%). The more conservative predeclared 5 mm
+      # candidate passes at 0.45719% p95 / 0.66135% maximum. Zero disables the
+      # guard exactly.
+      minimum_ground_pair_distance_m: 0.005
       segment_beta_threshold_rad: 0.04363323129985824  # 2.5 degrees
       ngrir_window: 9
       ngrir_max_range_difference_m: 5.0

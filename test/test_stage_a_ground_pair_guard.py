@@ -68,7 +68,7 @@ def test_pairwise_guard_audit_accepts_targeted_supported_change():
         for index in range(40)
     }
     guarded = {
-        index: frame(0.0075, points[:-1], guarded=1)
+        index: frame(0.005, points[:-1], guarded=1)
         for index in range(40)
     }
 
@@ -98,7 +98,7 @@ def test_pairwise_guard_audit_rejects_cohort_wide_and_unsupported_change():
     }
     guarded = {
         index: frame(
-            0.0075,
+            0.005,
             points[:80],
             guarded=100,
             zero_support=1,
@@ -129,7 +129,7 @@ def test_pairwise_guard_audit_rejects_threshold_zero_output_drift():
         for index in range(40)
     }
     guarded = {
-        index: frame(0.0075, points[:-1], guarded=1)
+        index: frame(0.005, points[:-1], guarded=1)
         for index in range(40)
     }
 

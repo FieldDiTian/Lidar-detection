@@ -65,16 +65,16 @@ See [the methodology alignment](docs/methodology_alignment.md) for the frozen
 paper interpretation, measured Laguna input contract, known evidence gaps, and
 stage gates.
 
-Current status: **Stage A is accepted after a strict-paper and Laguna
-observability corrective replay.** Each Range Image pixel retains only its
-highest-reflectance return, empty cells use the disclosed same-column
-arithmetic-mean policy, and Equation (1) rejects only observed-return
-connecting vectors shorter than the frozen `7.5 mm` Laguna spatial-baseline
-adapter. Fresh replay, paired threshold-zero compatibility, broad
-quality-proxy, sensitivity, and isolated Stage A tests all pass. See
-[the Stage A acceptance record](docs/stage_a_acceptance.md) for the exact
-scope and evidence. Stage B may proceed only from the dedicated corrective
-Stage A commit.
+Current status: **Stage A is accepted after the Laguna decoded-input
+correction.** The already-decoded Iris cloud preserves the SDK's per-return
+existence probability; Laguna uses the inclusive raw boundary `128/255`
+(approximately `50%`) before the paper range image. This is a
+sensor-authenticity input adapter, not a Stage B classifier, and all emitted
+rays still contribute elevation metadata for row ordering. Fresh 100-frame
+performance, 500-frame broad-scene, 40-frame compatibility/A-B, five
+normal/KNN sensitivity, opponent-proxy, build, and test gates pass. See
+[the Stage A acceptance record](docs/stage_a_acceptance.md). Stage B may
+resume only from the corrective Stage A commit containing that record.
 
 ## Reproducible Stage A commands
 
@@ -272,7 +272,7 @@ python3 scripts/summarize_stage_a_replay.py \
 The paper has no minimum connecting-vector parameter. Laguna's 64-layer Iris
 stream nevertheless contains adjacent observed returns separated by only a
 few millimetres, below the sensor's spatial precision. The configured
-`7.5 mm` value is therefore an input-observability adapter, not a replacement
+`5 mm` value is therefore an input-observability adapter, not a replacement
 for the paper's `20 deg` ground threshold.
 
 Record the compact cluster cloud, diagnostics, and latency over the same
@@ -281,7 +281,7 @@ four-second source window (`--start-offset 1268.8`) for:
 1. a frozen pre-change threshold-zero reference;
 2. the current code with
    `segmentation.minimum_ground_pair_distance_m:=0`;
-3. the current Laguna configuration (`0.0075 m`).
+3. the current Laguna configuration (`0.005 m`).
 
 Then run the fail-closed paired audit:
 
@@ -427,7 +427,7 @@ python3 scripts/assess_stage_a_acceptance.py \
 
 This is the only machine-readable combined Stage A verdict. It fail-closes on
 the input contract; formal and 500-frame broad replay results; the paired
-threshold-zero/guarded audit; the `7.5 mm`, `1%/2%`, and zero-support
+threshold-zero/guarded audit; the `5 mm`, `1%/2%`, and zero-support
 observability contract; proxy provenance; normal+KNN coverage and non-ground
 metrics; all three sensor F1 values; all five sensitivities; sensitivity F1
 span; common broad-bag provenance; unique parameter sets; broad opponent

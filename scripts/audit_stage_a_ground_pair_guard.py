@@ -4,7 +4,7 @@
 All three input bags must be produced from the same decoded-LiDAR seek window.
 The zero-threshold reference is a frozen pre-change run, the baseline is the
 current implementation with ``minimum_ground_pair_distance_m=0``, and the
-guarded run uses the Laguna value of 0.0075 m.  The two zero-threshold clouds
+guarded run uses the Laguna value of 0.005 m.  The two zero-threshold clouds
 must be bit-for-bit identical.  Baseline/guarded semantic header stamps,
 diagnostic support, and clustered XYZ membership are compared fail-closed.
 Cluster labels are not compared directly for the guarded delta because a local
@@ -41,7 +41,7 @@ SENSORS = ("front", "left", "right")
 class AuditThresholds:
     minimum_frames: int = 40
     baseline_distance_m: float = 0.0
-    guarded_distance_m: float = 0.0075
+    guarded_distance_m: float = 0.005
     maximum_guard_p95_fraction: float = 0.01
     maximum_guard_fraction: float = 0.02
     maximum_changed_xyz_p95_fraction: float = 0.01

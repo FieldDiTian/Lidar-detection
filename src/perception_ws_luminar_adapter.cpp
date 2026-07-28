@@ -156,6 +156,16 @@ PerceptionWsLuminarAdapter::adapt(const sensor_msgs::msg::PointCloud2 &cloud,
       ++result.stats.zero_or_negative_depth_points;
       continue;
     }
+    // This is the Luminar SDK's sensor-authenticity probability in the
+    // already-decoded input domain, not the paper's B classifier.  Apply it
+    // only to otherwise finite, positive-depth returns so the accounting
+    // categories remain mutually exclusive.  Their emitted-ray elevation was
+    // intentionally retained above for MEMS layer ordering.
+    if (input.lidar_data.existence_probability_percent <
+        minimum_existence_probability_percent_) {
+      ++result.stats.rejected_existence_probability_points;
+      continue;
+    }
 
     PointXYZIR output;
     output.x = x;

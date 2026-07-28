@@ -36,7 +36,11 @@ COLUMN_HOLE_FILL_POLICY = (
 GROUND_PAIR_OBSERVABILITY_POLICY = (
     "minimum_3d_connecting_vector_distance"
 )
-LAGUNA_MINIMUM_GROUND_PAIR_DISTANCE_M = 0.0075
+LAGUNA_MINIMUM_GROUND_PAIR_DISTANCE_M = 0.005
+INPUT_EXISTENCE_PROBABILITY_POLICY = (
+    "sdk_existence_probability_minimum_uint8"
+)
+LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8 = 128
 
 INPUT_TOPICS = {
     "front": "/luminar_front/points",
@@ -538,6 +542,132 @@ def _paper_semantics(
     }
 
 
+def _input_adapter(
+    diagnostics: Sequence[DiagnosticObservation],
+) -> dict[str, Any]:
+    """Verify Laguna SDK input filtering without treating it as paper policy."""
+
+    policy_frames = 0
+    accounting_frames = 0
+    rejected_total = 0
+    failures: list[str] = []
+    per_sensor = {
+        sensor: {
+            "input_points_total": 0,
+            "valid_points_total": 0,
+            "zero_or_negative_depth_total": 0,
+            "non_finite_points_total": 0,
+            "rejected_existence_probability_points_total": 0,
+        }
+        for sensor in INPUT_TOPICS
+    }
+
+    for frame_index, diagnostic in enumerate(diagnostics):
+        values = diagnostic.values
+        minimum_existence_probability = _parse_counter(
+            values, "minimum_existence_probability_uint8"
+        )
+        policies_match = (
+            values.get("input_existence_probability_policy")
+            == INPUT_EXISTENCE_PROBABILITY_POLICY
+            and minimum_existence_probability
+            == LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8
+        )
+        if policies_match:
+            policy_frames += 1
+        else:
+            failures.append(
+                f"diagnostic {frame_index} input-adapter policy mismatch"
+            )
+
+        frame_accounting = True
+        for sensor in INPUT_TOPICS:
+            input_points = _parse_counter(
+                values, f"{sensor}.input_points"
+            )
+            valid_points = _parse_counter(
+                values, f"{sensor}.valid_points"
+            )
+            zero_or_negative_depth = _parse_counter(
+                values, f"{sensor}.zero_or_negative_depth"
+            )
+            non_finite_points = _parse_counter(
+                values, f"{sensor}.non_finite_points"
+            )
+            rejected_existence_probability = _parse_counter(
+                values,
+                f"{sensor}.rejected_existence_probability_points",
+            )
+            if (
+                input_points is None
+                or valid_points is None
+                or zero_or_negative_depth is None
+                or non_finite_points is None
+                or rejected_existence_probability is None
+                or input_points
+                != (
+                    valid_points
+                    + zero_or_negative_depth
+                    + non_finite_points
+                    + rejected_existence_probability
+                )
+            ):
+                frame_accounting = False
+                failures.append(
+                    f"diagnostic {frame_index} {sensor} input-adapter "
+                    "accounting mismatch"
+                )
+                continue
+
+            sensor_totals = per_sensor[sensor]
+            sensor_totals["input_points_total"] += input_points
+            sensor_totals["valid_points_total"] += valid_points
+            sensor_totals[
+                "zero_or_negative_depth_total"
+            ] += zero_or_negative_depth
+            sensor_totals["non_finite_points_total"] += non_finite_points
+            sensor_totals[
+                "rejected_existence_probability_points_total"
+            ] += rejected_existence_probability
+            rejected_total += rejected_existence_probability
+
+        if frame_accounting:
+            accounting_frames += 1
+
+    rejection_activated = rejected_total > 0
+    if diagnostics and not rejection_activated:
+        failures.append(
+            "existence-probability input rejection was not activated"
+        )
+
+    return {
+        "scope": (
+            "Laguna decoded SDK input adaptation; this policy and threshold "
+            "are not parameters published by the paper."
+        ),
+        "input_existence_probability_policy": (
+            INPUT_EXISTENCE_PROBABILITY_POLICY
+        ),
+        "minimum_existence_probability_uint8": (
+            LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8
+        ),
+        "diagnostic_frames": len(diagnostics),
+        "policy_verified_frames": policy_frames,
+        "accounting_verified_frames": accounting_frames,
+        "rejected_existence_probability_points_total": rejected_total,
+        "rejection_activated": rejection_activated,
+        "per_sensor": per_sensor,
+        "all_verified": (
+            bool(diagnostics)
+            and policy_frames == len(diagnostics)
+            and accounting_frames == len(diagnostics)
+            and rejection_activated
+            and not failures
+        ),
+        "failures": failures,
+    }
+
+
 def _check(
     checks: dict[str, dict[str, Any]],
     failures: list[str],
@@ -648,6 +778,7 @@ def build_summary(
     checks: dict[str, dict[str, Any]] = {}
     failures: list[str] = []
     paper_semantics = _paper_semantics(diagnostics, thresholds)
+    input_adapter = _input_adapter(diagnostics)
     for sensor, count in node_input_counts.items():
         _check(
             checks,
@@ -800,6 +931,17 @@ def build_summary(
     _check(
         checks,
         failures,
+        "decoded_sdk_input_adapter",
+        input_adapter["all_verified"],
+        "==",
+        True,
+        input_adapter["all_verified"] is True,
+        "decoded SDK existence-probability input-adapter diagnostics are "
+        f"incomplete or inconsistent: {input_adapter['failures']}",
+    )
+    _check(
+        checks,
+        failures,
         "strict_paper_semantics",
         paper_semantics["all_verified"],
         "==",
@@ -859,7 +1001,7 @@ def build_summary(
     )
 
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "acceptance_scope": {
             "performance_and_data_flow": True,
             "perception_quality_ground_truth_evaluated": False,
@@ -895,6 +1037,7 @@ def build_summary(
             "error_diagnostic_messages": error_diagnostic_count,
         },
         "algorithm_latency": latency_statistics,
+        "input_adapter": input_adapter,
         "paper_semantics": paper_semantics,
         "thresholds": asdict(thresholds),
         "checks": checks,

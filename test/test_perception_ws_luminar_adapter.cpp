@@ -19,6 +19,55 @@ using SdkCloud =
     lum::drivers::lidar::iris::types::point_cloud::UnstructuredCombinedLayer;
 using PointField = sensor_msgs::msg::PointField;
 
+sensor_msgs::msg::PointCloud2 encode_as_perception_ws_cloud(
+    const SdkCloud &sdk_cloud, const std::vector<double> &relative_times) {
+  if (sdk_cloud.size() != relative_times.size()) {
+    throw std::runtime_error(
+        "relative time count must match the SDK cloud size");
+  }
+
+  auto cloud = lum::com::UnstructuredCombinedPointCloudCodec::encode(sdk_cloud);
+  cloud.header.frame_id = "luminar_front";
+
+  std::size_t timestamp_offset = 0U;
+  bool timestamp_found = false;
+  for (auto &field : cloud.fields) {
+    if (field.name == "timestamp") {
+      timestamp_offset = field.offset;
+      field.datatype = PointField::FLOAT64;
+      field.count = 1U;
+      timestamp_found = true;
+      break;
+    }
+  }
+  if (!timestamp_found) {
+    throw std::runtime_error("SDK cloud did not register timestamp");
+  }
+
+  for (std::size_t index = 0U; index < relative_times.size(); ++index) {
+    std::memcpy(cloud.data.data() + index * cloud.point_step + timestamp_offset,
+                &relative_times[index], sizeof(relative_times[index]));
+  }
+  return cloud;
+}
+
+void set_finite_return(
+    lum::drivers::lidar::iris::types::point::CombinedData &point, float x,
+    float elevation, std::uint16_t line_index,
+    std::uint8_t existence_probability_percent) {
+  point.common_data.x = decltype(point.common_data.x){x};
+  point.common_data.y = decltype(point.common_data.y){0.0F};
+  point.common_data.z = decltype(point.common_data.z){0.0F};
+  point.common_data.reflectance = 0.5F;
+  point.polar_data.azimuth = decltype(point.polar_data.azimuth){0.0F};
+  point.polar_data.elevation =
+      decltype(point.polar_data.elevation){elevation};
+  point.polar_data.depth = decltype(point.polar_data.depth){x};
+  point.lidar_data.line_index = line_index;
+  point.lidar_data.existence_probability_percent =
+      existence_probability_percent;
+}
+
 sensor_msgs::msg::PointCloud2 make_perception_ws_cloud() {
   SdkCloud sdk_cloud(3U);
 
@@ -58,30 +107,22 @@ sensor_msgs::msg::PointCloud2 make_perception_ws_cloud() {
   malformed.polar_data.depth = decltype(malformed.polar_data.depth){2.0F};
   malformed.lidar_data.line_index = 5U;
 
-  auto cloud = lum::com::UnstructuredCombinedPointCloudCodec::encode(sdk_cloud);
-  cloud.header.frame_id = "luminar_front";
+  return encode_as_perception_ws_cloud(sdk_cloud, {0.0, 0.049, 0.099});
+}
 
-  std::size_t timestamp_offset = 0U;
-  bool timestamp_found = false;
-  for (auto &field : cloud.fields) {
-    if (field.name == "timestamp") {
-      timestamp_offset = field.offset;
-      field.datatype = PointField::FLOAT64;
-      field.count = 1U;
-      timestamp_found = true;
-      break;
-    }
-  }
-  if (!timestamp_found) {
-    throw std::runtime_error("SDK cloud did not register timestamp");
-  }
+sensor_msgs::msg::PointCloud2 make_confidence_boundary_cloud() {
+  SdkCloud sdk_cloud(3U);
 
-  const double relative_times[] = {0.0, 0.049, 0.099};
-  for (std::size_t index = 0U; index < 3U; ++index) {
-    std::memcpy(cloud.data.data() + index * cloud.point_step + timestamp_offset,
-                &relative_times[index], sizeof(relative_times[index]));
-  }
-  return cloud;
+  auto &below = sdk_cloud.atNoCheck(0U);
+  set_finite_return(below, 5.0F, -0.4F, 2U, 127U);
+
+  auto &at_threshold = sdk_cloud.atNoCheck(1U);
+  set_finite_return(at_threshold, 6.0F, 0.2F, 2U, 128U);
+
+  auto &no_return = sdk_cloud.atNoCheck(2U);
+  set_finite_return(no_return, 0.0F, 0.6F, 2U, 0U);
+
+  return encode_as_perception_ws_cloud(sdk_cloud, {0.0, 0.01, 0.02});
 }
 
 } // namespace
@@ -109,6 +150,12 @@ TEST(PerceptionWsLuminarAdapter,
   EXPECT_EQ(result.stats.valid_points, 1U);
   EXPECT_EQ(result.stats.zero_or_negative_depth_points, 1U);
   EXPECT_EQ(result.stats.non_finite_points, 1U);
+  EXPECT_EQ(result.stats.rejected_existence_probability_points, 0U);
+  EXPECT_EQ(result.stats.input_points,
+            result.stats.valid_points +
+                result.stats.zero_or_negative_depth_points +
+                result.stats.non_finite_points +
+                result.stats.rejected_existence_probability_points);
   EXPECT_EQ(result.stats.maximum_ring, 3U);
   EXPECT_DOUBLE_EQ(result.stats.minimum_relative_time_s, 0.0);
   EXPECT_DOUBLE_EQ(result.stats.maximum_relative_time_s, 0.0);
@@ -119,9 +166,55 @@ TEST(PerceptionWsLuminarAdapter,
   EXPECT_NEAR(result.layer_median_elevation_rad[5U], 0.3, 1.0e-6);
 }
 
+TEST(PerceptionWsLuminarAdapter,
+     AppliesInclusiveSdkProbabilityBoundaryAndRetainsRayMetadata) {
+  const lidar_detection::PerceptionWsLuminarAdapter adapter(128U);
+  const auto result = adapter.adapt(make_confidence_boundary_cloud(), 9U);
+
+  ASSERT_EQ(result.points.size(), 1U);
+  EXPECT_DOUBLE_EQ(result.points.front().x, 6.0);
+  EXPECT_EQ(result.points.front().ring, 2U);
+  EXPECT_EQ(result.points.front().sensor_id, 9U);
+  EXPECT_EQ(result.points.front().input_index, 1U);
+
+  EXPECT_EQ(adapter.minimum_existence_probability_percent(), 128U);
+  EXPECT_EQ(result.stats.input_points, 3U);
+  EXPECT_EQ(result.stats.valid_points, 1U);
+  EXPECT_EQ(result.stats.zero_or_negative_depth_points, 1U);
+  EXPECT_EQ(result.stats.non_finite_points, 0U);
+  EXPECT_EQ(result.stats.rejected_existence_probability_points, 1U);
+  EXPECT_EQ(result.stats.input_points,
+            result.stats.valid_points +
+                result.stats.zero_or_negative_depth_points +
+                result.stats.non_finite_points +
+                result.stats.rejected_existence_probability_points);
+
+  // The accepted return, the SDK-rejected return, and the explicit no-return
+  // ray all retain finite elevation metadata. Their median is 0.2 rad.
+  ASSERT_EQ(result.layer_median_elevation_rad.size(), 3U);
+  EXPECT_NEAR(result.layer_median_elevation_rad[2U], 0.2, 1.0e-6);
+}
+
+TEST(PerceptionWsLuminarAdapter, DefaultProbabilityThresholdPreservesReturns) {
+  const lidar_detection::PerceptionWsLuminarAdapter adapter;
+  const auto result = adapter.adapt(make_confidence_boundary_cloud(), 9U);
+
+  EXPECT_EQ(adapter.minimum_existence_probability_percent(), 0U);
+  EXPECT_EQ(result.stats.valid_points, 2U);
+  EXPECT_EQ(result.stats.rejected_existence_probability_points, 0U);
+}
+
 TEST(PerceptionWsLuminarAdapter, RejectsSchemaNotProducedByPerceptionWs) {
   auto cloud = make_perception_ws_cloud();
   cloud.fields.at(11U).name = "ring";
+
+  const lidar_detection::PerceptionWsLuminarAdapter adapter;
+  EXPECT_THROW(adapter.adapt(cloud, 0U), std::runtime_error);
+}
+
+TEST(PerceptionWsLuminarAdapter, RejectsReorderedPerceptionWsMetadata) {
+  auto cloud = make_perception_ws_cloud();
+  std::swap(cloud.fields.at(10U), cloud.fields.at(11U));
 
   const lidar_detection::PerceptionWsLuminarAdapter adapter;
   EXPECT_THROW(adapter.adapt(cloud, 0U), std::runtime_error);

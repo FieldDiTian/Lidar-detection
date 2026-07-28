@@ -161,6 +161,10 @@ def test_launch_yaml_and_audit_extrinsics_are_consistent(parameters):
 
 
 def test_laguna_range_image_and_paper_parameters(parameters):
+    assert parameters["input_adapter"] == {
+        "minimum_existence_probability_uint8": 128
+    }
+
     segmentation = parameters["segmentation"]
     assert segmentation["max_rows"] >= 64
     assert segmentation["columns"] == 1100
@@ -176,7 +180,7 @@ def test_laguna_range_image_and_paper_parameters(parameters):
     # Dataset/sensor observability adapter; this is deliberately separate from
     # the paper's 20-degree semantic threshold.
     assert segmentation["minimum_ground_pair_distance_m"] == pytest.approx(
-        0.0075
+        0.005
     )
     assert segmentation["segment_beta_threshold_rad"] == pytest.approx(
         math.radians(2.5)

@@ -45,7 +45,14 @@ def make_diagnostic(
     for sensor in ("front", "left", "right"):
         sensor_values.update(
             {
+                f"{sensor}.input_points": "1013",
                 f"{sensor}.valid_points": "1000",
+                f"{sensor}.zero_or_negative_depth": "2",
+                f"{sensor}.non_finite_points": "1",
+                (
+                    f"{sensor}."
+                    "rejected_existence_probability_points"
+                ): "10",
                 f"{sensor}.clustered_points": "399",
                 f"{sensor}.ground_points": "600",
                 f"{sensor}.pixel_collisions": "1",
@@ -67,6 +74,10 @@ def make_diagnostic(
         level=level,
         message="three-LiDAR set segmented",
         values={
+            "input_existence_probability_policy": (
+                stage_a_summary.INPUT_EXISTENCE_PROBABILITY_POLICY
+            ),
+            "minimum_existence_probability_uint8": "128",
             "pixel_collision_policy": (
                 stage_a_summary.PIXEL_COLLISION_POLICY
             ),
@@ -76,7 +87,7 @@ def make_diagnostic(
             "ground_pair_observability_policy": (
                 stage_a_summary.GROUND_PAIR_OBSERVABILITY_POLICY
             ),
-            "minimum_ground_pair_distance_m": "0.007500",
+            "minimum_ground_pair_distance_m": "0.005000",
             "front.received_messages": str(received),
             "left.received_messages": str(received),
             "right.received_messages": str(received),
@@ -157,10 +168,25 @@ def test_performance_and_data_flow_acceptance_is_not_quality_claim():
     )
 
     assert summary["accepted"] is True
+    assert summary["schema_version"] == 3
     assert summary["failures"] == []
     assert summary["data_flow"]["sync_rate"] == pytest.approx(0.99)
     assert summary["data_flow"]["processing_rate"] == pytest.approx(1.0)
     assert summary["algorithm_latency"]["p95_ms"] < 100.0
+    assert summary["input_adapter"]["all_verified"] is True
+    assert (
+        summary["input_adapter"]["minimum_existence_probability_uint8"]
+        == 128
+    )
+    assert (
+        summary["input_adapter"][
+            "rejected_existence_probability_points_total"
+        ]
+        == 30
+    )
+    assert "not parameters published by the paper" in (
+        summary["input_adapter"]["scope"]
+    )
     assert summary["paper_semantics"]["all_verified"] is True
     assert summary["paper_semantics"]["pixel_collisions_total"] == 3
     assert (
@@ -175,6 +201,86 @@ def test_performance_and_data_flow_acceptance_is_not_quality_claim():
         ]
         is False
     )
+
+
+@pytest.mark.parametrize("threshold", ("127", "129"))
+def test_input_adapter_threshold_is_fail_closed_at_uint8_boundary(threshold):
+    diagnostic = make_diagnostic()
+    diagnostic.values["minimum_existence_probability_uint8"] = threshold
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    assert summary["input_adapter"]["policy_verified_frames"] == 0
+    assert summary["checks"]["decoded_sdk_input_adapter"]["passed"] is False
+    assert summary["paper_semantics"]["all_verified"] is True
+
+
+def test_input_adapter_missing_counter_fails_closed():
+    diagnostic = make_diagnostic()
+    del diagnostic.values["left.non_finite_points"]
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    assert summary["input_adapter"]["accounting_verified_frames"] == 0
+    assert any(
+        "left input-adapter accounting mismatch" in failure
+        for failure in summary["input_adapter"]["failures"]
+    )
+    assert summary["paper_semantics"]["all_verified"] is True
+
+
+def test_input_adapter_point_accounting_mismatch_fails_closed():
+    diagnostic = make_diagnostic()
+    diagnostic.values["right.input_points"] = "1012"
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    assert summary["input_adapter"]["accounting_verified_frames"] == 0
+    assert summary["checks"]["decoded_sdk_input_adapter"]["passed"] is False
+    assert summary["paper_semantics"]["all_verified"] is True
+
+
+def test_input_adapter_must_reject_at_least_one_sdk_return():
+    diagnostic = make_diagnostic()
+    for sensor in ("front", "left", "right"):
+        diagnostic.values[
+            f"{sensor}.rejected_existence_probability_points"
+        ] = "0"
+        diagnostic.values[f"{sensor}.input_points"] = "1003"
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    assert summary["input_adapter"]["accounting_verified_frames"] == 1
+    assert summary["input_adapter"]["rejection_activated"] is False
+    assert summary["paper_semantics"]["all_verified"] is True
 
 
 def test_rejects_latency_loss_queue_drop_and_output_loss():

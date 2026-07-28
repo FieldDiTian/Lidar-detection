@@ -26,6 +26,12 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 
+INPUT_EXISTENCE_PROBABILITY_POLICY = (
+    "sdk_existence_probability_minimum_uint8"
+)
+LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8 = 128
+
+
 @dataclass(frozen=True)
 class Thresholds:
     """Frozen Laguna Stage A engineering gates.
@@ -50,7 +56,7 @@ class Thresholds:
     broad_replay_frames: int = 500
     ground_pair_audit_frames: int = 40
     ground_pair_baseline_distance_m: float = 0.0
-    ground_pair_guarded_distance_m: float = 0.0075
+    ground_pair_guarded_distance_m: float = 0.005
     maximum_ground_pair_guard_p95_fraction: float = 0.01
     maximum_ground_pair_guard_fraction: float = 0.02
     maximum_ground_pair_changed_xyz_p95_fraction: float = 0.01
@@ -213,7 +219,54 @@ def assess(
         True,
     )
     exact("real_replay_performance_and_data_flow", replay.get("accepted"), True)
-    exact("replay_schema_with_strict_paper_semantics", replay.get("schema_version"), 2)
+    exact(
+        "replay_schema_with_strict_paper_semantics",
+        replay.get("schema_version"),
+        3,
+    )
+    replay_input_adapter = _object(replay.get("input_adapter"))
+    exact(
+        "replay_input_adapter_verified",
+        replay_input_adapter.get("all_verified"),
+        True,
+    )
+    exact(
+        "replay_input_adapter_policy",
+        replay_input_adapter.get("input_existence_probability_policy"),
+        INPUT_EXISTENCE_PROBABILITY_POLICY,
+    )
+    exact(
+        "replay_input_adapter_threshold_uint8",
+        replay_input_adapter.get("minimum_existence_probability_uint8"),
+        LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8,
+    )
+    exact(
+        "replay_input_adapter_policy_covers_all_diagnostics",
+        replay_input_adapter.get("policy_verified_frames"),
+        replay_input_adapter.get("diagnostic_frames"),
+    )
+    exact(
+        "replay_input_adapter_accounting_covers_all_diagnostics",
+        replay_input_adapter.get("accounting_verified_frames"),
+        replay_input_adapter.get("diagnostic_frames"),
+    )
+    at_least(
+        "replay_input_adapter_diagnostic_frames",
+        replay_input_adapter.get("diagnostic_frames"),
+        1,
+    )
+    at_least(
+        "replay_input_adapter_rejected_points",
+        replay_input_adapter.get(
+            "rejected_existence_probability_points_total"
+        ),
+        1,
+    )
+    exact(
+        "replay_input_adapter_rejection_activated",
+        replay_input_adapter.get("rejection_activated"),
+        True,
+    )
     exact(
         "strict_paper_semantics_verified",
         replay.get("paper_semantics", {}).get("all_verified"),
@@ -237,6 +290,11 @@ def assess(
         False,
     )
     replay_paper_semantics = _object(replay.get("paper_semantics"))
+    exact(
+        "replay_input_adapter_covers_paper_diagnostic_cohort",
+        replay_input_adapter.get("diagnostic_frames"),
+        replay_paper_semantics.get("diagnostic_frames"),
+    )
     exact(
         "replay_ground_pair_observability_policy",
         replay_paper_semantics.get("ground_pair_observability_policy"),
@@ -294,10 +352,11 @@ def assess(
         )
     )
     broad_semantics = _object(broad_replay.get("paper_semantics"))
+    broad_input_adapter = _object(broad_replay.get("input_adapter"))
     exact(
         "broad_replay_schema",
         broad_replay.get("schema_version"),
-        2,
+        3,
     )
     exact(
         "broad_replay_accepted",
@@ -323,6 +382,48 @@ def assess(
         "broad_replay_accounting_frames",
         broad_semantics.get("accounting_verified_frames"),
         thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_input_adapter_verified",
+        broad_input_adapter.get("all_verified"),
+        True,
+    )
+    exact(
+        "broad_replay_input_adapter_policy",
+        broad_input_adapter.get("input_existence_probability_policy"),
+        INPUT_EXISTENCE_PROBABILITY_POLICY,
+    )
+    exact(
+        "broad_replay_input_adapter_threshold_uint8",
+        broad_input_adapter.get("minimum_existence_probability_uint8"),
+        LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8,
+    )
+    exact(
+        "broad_replay_input_adapter_diagnostic_frames",
+        broad_input_adapter.get("diagnostic_frames"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_input_adapter_policy_frames",
+        broad_input_adapter.get("policy_verified_frames"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_input_adapter_accounting_frames",
+        broad_input_adapter.get("accounting_verified_frames"),
+        thresholds.broad_replay_frames,
+    )
+    at_least(
+        "broad_replay_input_adapter_rejected_points",
+        broad_input_adapter.get(
+            "rejected_existence_probability_points_total"
+        ),
+        1,
+    )
+    exact(
+        "broad_replay_input_adapter_rejection_activated",
+        broad_input_adapter.get("rejection_activated"),
+        True,
     )
     exact(
         "broad_replay_processed_sets",

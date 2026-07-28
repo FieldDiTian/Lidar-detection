@@ -108,6 +108,16 @@ std::uint16_t checked_sensor_id(std::int64_t value,
   return static_cast<std::uint16_t>(value);
 }
 
+std::uint8_t checked_uint8(std::int64_t value,
+                           const std::string &parameter) {
+  if (value < 0 ||
+      value >
+          static_cast<std::int64_t>(std::numeric_limits<std::uint8_t>::max())) {
+    throw std::invalid_argument(parameter + " must be in [0, 255]");
+  }
+  return static_cast<std::uint8_t>(value);
+}
+
 RigidTransform3d transform_from_parameter(const std::vector<double> &xyz_rpy,
                                           const std::string &parameter) {
   if (xyz_rpy.size() != 6U ||
@@ -224,6 +234,13 @@ private:
                      "synchronization.processing_queue_size");
     strict_input_frame_id_ =
         declare_parameter<bool>("synchronization.strict_input_frame_id", true);
+
+    const auto minimum_existence_probability_uint8 = checked_uint8(
+        declare_parameter<std::int64_t>(
+            "input_adapter.minimum_existence_probability_uint8", 0),
+        "input_adapter.minimum_existence_probability_uint8");
+    cloud_adapter_ = PerceptionWsLuminarAdapter(
+        minimum_existence_probability_uint8);
 
     RangeImageSegmentationConfig segmentation_config;
     segmentation_config.max_rows = checked_size(
@@ -883,6 +900,11 @@ private:
               "nearest_same_column_non_empty_arithmetic_mean");
     add_value(status, "ground_pair_observability_policy",
               "minimum_3d_connecting_vector_distance");
+    add_value(status, "input_existence_probability_policy",
+              "sdk_existence_probability_minimum_uint8");
+    add_value(
+        status, "minimum_existence_probability_uint8",
+        count_string(cloud_adapter_.minimum_existence_probability_percent()));
     add_value(
         status, "minimum_ground_pair_distance_m",
         number_string(segmenter_->config().minimum_ground_pair_distance_m));
@@ -902,6 +924,10 @@ private:
           count_string(adapted[sensor].stats.zero_or_negative_depth_points));
       add_value(status, prefix + "non_finite_points",
                 count_string(adapted[sensor].stats.non_finite_points));
+      add_value(
+          status, prefix + "rejected_existence_probability_points",
+          count_string(adapted[sensor]
+                           .stats.rejected_existence_probability_points));
       add_value(status, prefix + "maximum_ring",
                 count_string(adapted[sensor].stats.maximum_ring));
       add_value(status, prefix + "scan_time_min_s",

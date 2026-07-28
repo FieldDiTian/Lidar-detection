@@ -21,8 +21,20 @@ SPEC.loader.exec_module(stage_a_acceptance)
 
 def replay_report() -> dict:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "accepted": True,
+        "input_adapter": {
+            "all_verified": True,
+            "input_existence_probability_policy": (
+                "sdk_existence_probability_minimum_uint8"
+            ),
+            "minimum_existence_probability_uint8": 128,
+            "diagnostic_frames": 100,
+            "policy_verified_frames": 100,
+            "accounting_verified_frames": 100,
+            "rejected_existence_probability_points_total": 3000,
+            "rejection_activated": True,
+        },
         "paper_semantics": {
             "all_verified": True,
             "pixel_collision_policy": (
@@ -34,7 +46,7 @@ def replay_report() -> dict:
             "ground_pair_observability_policy": (
                 "minimum_3d_connecting_vector_distance"
             ),
-            "minimum_ground_pair_distance_m": 0.0075,
+            "minimum_ground_pair_distance_m": 0.005,
             "diagnostic_frames": 100,
             "observability_verified_frames": 100,
             "observed_ground_pairs_below_minimum_distance_total": 9000,
@@ -50,7 +62,7 @@ def replay_report() -> dict:
 
 def broad_replay_report(source: str = "/tmp/broad") -> dict:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "accepted": True,
         "source_bag": {
             "path": source,
@@ -69,6 +81,18 @@ def broad_replay_report(source: str = "/tmp/broad") -> dict:
                 "/lidar_detection/segmentation_diagnostics": 500,
             }
         },
+        "input_adapter": {
+            "all_verified": True,
+            "input_existence_probability_policy": (
+                "sdk_existence_probability_minimum_uint8"
+            ),
+            "minimum_existence_probability_uint8": 128,
+            "diagnostic_frames": 500,
+            "policy_verified_frames": 500,
+            "accounting_verified_frames": 500,
+            "rejected_existence_probability_points_total": 15000,
+            "rejection_activated": True,
+        },
         "paper_semantics": {
             "accounting_verified_frames": 500,
             "diagnostic_frames": 500,
@@ -76,7 +100,7 @@ def broad_replay_report(source: str = "/tmp/broad") -> dict:
             "ground_pair_observability_policy": (
                 "minimum_3d_connecting_vector_distance"
             ),
-            "minimum_ground_pair_distance_m": 0.0075,
+            "minimum_ground_pair_distance_m": 0.005,
             "observed_ground_pairs_below_minimum_distance_total": 190000,
             "observed_ground_pair_guard_fraction_p95": 0.0097,
             "observed_ground_pair_guard_fraction_maximum": 0.0171,
@@ -98,7 +122,7 @@ def ground_pair_report() -> dict:
         "thresholds": {
             "minimum_frames": 40,
             "baseline_distance_m": 0.0,
-            "guarded_distance_m": 0.0075,
+            "guarded_distance_m": 0.005,
             "maximum_guard_p95_fraction": 0.01,
             "maximum_guard_fraction": 0.02,
             "maximum_changed_xyz_p95_fraction": 0.01,
@@ -402,6 +426,90 @@ def test_replay_must_prove_the_same_ground_pair_policy_and_scope():
 @pytest.mark.parametrize(
     ("path", "value", "failed_check"),
     [
+        (
+            ("schema_version",),
+            2,
+            "replay_schema_with_strict_paper_semantics",
+        ),
+        (
+            ("input_adapter", "minimum_existence_probability_uint8"),
+            127,
+            "replay_input_adapter_threshold_uint8",
+        ),
+        (
+            ("input_adapter", "minimum_existence_probability_uint8"),
+            129,
+            "replay_input_adapter_threshold_uint8",
+        ),
+        (
+            ("input_adapter", "policy_verified_frames"),
+            99,
+            "replay_input_adapter_policy_covers_all_diagnostics",
+        ),
+        (
+            ("input_adapter", "accounting_verified_frames"),
+            99,
+            "replay_input_adapter_accounting_covers_all_diagnostics",
+        ),
+        (
+            (
+                "input_adapter",
+                "rejected_existence_probability_points_total",
+            ),
+            0,
+            "replay_input_adapter_rejected_points",
+        ),
+        (
+            ("input_adapter", "rejection_activated"),
+            False,
+            "replay_input_adapter_rejection_activated",
+        ),
+    ],
+)
+def test_formal_replay_input_adapter_contract_fails_closed(
+    path,
+    value,
+    failed_check,
+):
+    replay = replay_report()
+    _replace_nested(replay, path, value)
+
+    report = accepted_report(replay=replay)
+
+    assert report["accepted"] is False
+    assert report["checks"][failed_check]["passed"] is False
+
+
+def test_formal_replay_missing_input_adapter_field_fails_closed():
+    replay = replay_report()
+    del replay["input_adapter"]["input_existence_probability_policy"]
+
+    report = accepted_report(replay=replay)
+
+    assert report["accepted"] is False
+    assert report["checks"]["replay_input_adapter_policy"]["passed"] is False
+
+
+def test_formal_input_adapter_must_cover_paper_diagnostic_cohort():
+    replay = replay_report()
+    replay["input_adapter"]["diagnostic_frames"] = 99
+    replay["input_adapter"]["policy_verified_frames"] = 99
+    replay["input_adapter"]["accounting_verified_frames"] = 99
+
+    report = accepted_report(replay=replay)
+
+    assert report["accepted"] is False
+    assert (
+        report["checks"][
+            "replay_input_adapter_covers_paper_diagnostic_cohort"
+        ]["passed"]
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "failed_check"),
+    [
         (("accepted",), False, "broad_replay_accepted"),
         (
             ("paper_semantics", "diagnostic_frames"),
@@ -452,6 +560,34 @@ def test_replay_must_prove_the_same_ground_pair_policy_and_scope():
             1,
             "broad_replay_processing_queue_drops",
         ),
+        (
+            ("schema_version",),
+            2,
+            "broad_replay_schema",
+        ),
+        (
+            ("input_adapter", "minimum_existence_probability_uint8"),
+            127,
+            "broad_replay_input_adapter_threshold_uint8",
+        ),
+        (
+            ("input_adapter", "policy_verified_frames"),
+            499,
+            "broad_replay_input_adapter_policy_frames",
+        ),
+        (
+            ("input_adapter", "accounting_verified_frames"),
+            499,
+            "broad_replay_input_adapter_accounting_frames",
+        ),
+        (
+            (
+                "input_adapter",
+                "rejected_existence_probability_points_total",
+            ),
+            0,
+            "broad_replay_input_adapter_rejected_points",
+        ),
     ],
 )
 def test_broad_replay_ground_pair_scope_fails_closed(
@@ -466,6 +602,21 @@ def test_broad_replay_ground_pair_scope_fails_closed(
 
     assert report["accepted"] is False
     assert report["checks"][failed_check]["passed"] is False
+
+
+def test_broad_replay_missing_input_adapter_field_fails_closed():
+    broad = broad_replay_report()
+    del broad["input_adapter"]["accounting_verified_frames"]
+
+    report = accepted_report(broad_replay=broad)
+
+    assert report["accepted"] is False
+    assert (
+        report["checks"]["broad_replay_input_adapter_accounting_frames"][
+            "passed"
+        ]
+        is False
+    )
 
 
 def test_quality_proxies_must_match_the_broad_replay_source():

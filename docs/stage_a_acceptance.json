@@ -3,55 +3,60 @@
   "stage": "A - Point Cloud Segmentation",
   "accepted": true,
   "failures": [],
-  "dimensional_contract": {
-    "stage_a": "3D point cloud segmentation; reversible 2D range/elevation/label index images preserve R3 points",
-    "stage_b": "3D cluster points to planar {x,y,psi,W,L}; no vehicle height, roll, pitch, or 3D vehicle box",
-    "stage_c": "planar CVTR {x,y,v,course,yaw_rate} with {x,y} measurements",
-    "stage_a_marker_role": "3D axis-aligned segmentation debug AABB only; not a detected vehicle box"
-  },
-  "evidence_scope": {
-    "human_labelled_ground_truth_available": false,
+  "acceptance_date": "2026-07-28",
+  "acceptance_scope": {
+    "dataset": "Laguna",
+    "engineering_acceptance_not_human_labelled_accuracy": true,
     "map_required_for_stage_a": false,
-    "normal_knn_is_automated_geometric_proxy": true,
-    "ground_local_plane_is_advisory_proxy": true,
-    "opponent_pose_is_transponder_derived_proxy": true
+    "decoder_reimplemented": false,
+    "decoded_input_reused_from_perception_ws": true
+  },
+  "dimensional_contract": {
+    "stage_a": "3D point cloud segmentation through reversible 2D range/elevation/label index images",
+    "stage_b": "3D cluster points to planar {x,y,psi,W,L}; no height, roll, pitch, or 3D vehicle box",
+    "stage_c": "planar CVTR {x,y,v,course,yaw_rate} with {x,y} measurements",
+    "stage_a_cube_role": "3D segmentation debug AABB only; never a detected-vehicle box"
   },
   "input_contract": {
-    "passed": true,
     "decoded_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
-    "decoded_bag_messages": 49422,
+    "duration_s": 1647.280357143,
     "messages_per_lidar": 16474,
-    "decoded_duration_s": 1647.280357143,
-    "decoder_reused_from_perception_ws": true,
-    "race_common_extrinsics_verified": true,
-    "map_excluded_from_stage_a_verdict": true
+    "topics": [
+      "/luminar_front/points",
+      "/luminar_left/points",
+      "/luminar_right/points"
+    ],
+    "race_common_av24_extrinsics_verified": true,
+    "perception_ws_exact_18_field_schema_verified": true,
+    "laguna_map_excluded_from_stage_a_verdict": true
   },
-  "paper_semantics": {
-    "verified": true,
-    "pixel_collision_policy": "highest_reflectance_unique_return",
-    "column_hole_fill_policy": "nearest_same_column_non_empty_arithmetic_mean",
-    "ground_slope_geometry": "3D connecting vector",
-    "ground_slope_threshold_deg": 20.0,
-    "savitzky_golay_window": 5,
-    "ngrir_window": 9,
-    "ngrir_max_range_difference_m": 5.0,
-    "cluster_beta_threshold_deg": 2.5,
-    "cross_sensor_merge_distance_m": 1.8
-  },
-  "observability_adapter": {
-    "dataset": "Laguna",
+  "sdk_existence_probability_adapter": {
     "paper_parameter": false,
-    "policy": "minimum_3d_connecting_vector_distance",
-    "minimum_ground_pair_distance_m": 0.0075,
-    "strict_lower_boundary": true,
-    "applies_only_when_both_cells_are_observed_returns": true,
-    "mean_filled_cells_follow_unmodified_paper_path": true,
-    "zero_configuration_disables_guard_exactly": true,
-    "maximum_guard_fraction": 0.02,
-    "maximum_guard_p95_fraction": 0.01,
-    "maximum_zero_support_observed_pixels": 0
+    "policy": "sdk_existence_probability_minimum_uint8",
+    "minimum_inclusive_uint8": 128,
+    "uint8_represents_percent_range": "0..255 represents 0..100 percent",
+    "finite_emitted_ray_elevation_retained_for_row_ordering": true,
+    "input_accounting_classes": [
+      "valid",
+      "zero_or_negative_depth",
+      "non_finite",
+      "rejected_existence_probability"
+    ],
+    "broad_frames": 500,
+    "broad_rejected_points": 2210572,
+    "front_hotspot_diagnostic": {
+      "sampled_frames": 20,
+      "hotspot_points_rejected_fraction": 0.9888,
+      "opponent_roi_points_retained_fraction": 0.9671,
+      "data_qualifier_or_blockage_used": false
+    }
   },
-  "threshold_sensitivity": {
+  "ground_pair_observability_adapter": {
+    "paper_parameter": false,
+    "minimum_3d_connecting_vector_distance_m": 0.005,
+    "strict_lower_boundary": true,
+    "applies_only_to_two_observed_returns": true,
+    "mean_filled_cells_follow_paper_path": true,
     "candidate_grid_mm": [
       0.0,
       2.5,
@@ -62,208 +67,143 @@
       15.0,
       20.0
     ],
-    "retained_broad_evidence_mm": [
-      7.5,
-      10.0
-    ],
-    "selection_did_not_use_prediction_or_stage_b": true,
-    "broad_10mm": {
-      "accepted": false,
+    "sdk128_broad_7p5mm_rejected": {
       "frames": 500,
-      "guard_fraction_p95": 0.016430357711269244,
-      "guard_fraction_maximum": 0.0321699277278336,
-      "zero_support_observed_pixels": 0
+      "guard_fraction_p95": 0.010048666351517847,
+      "guard_fraction_maximum": 0.015525654295431022
     },
-    "broad_7p5mm": {
-      "accepted": true,
+    "sdk128_broad_5mm_accepted": {
       "frames": 500,
-      "guard_fraction_p95": 0.009711470939614565,
-      "guard_fraction_maximum": 0.017098536929314297,
+      "guard_fraction_p95": 0.004571893961201563,
+      "guard_fraction_maximum": 0.006613486057135065,
       "zero_support_observed_pixels": 0
-    }
-  },
-  "zero_threshold_compatibility": {
-    "accepted": true,
-    "paired_frames": 40,
-    "same_semantic_stamp_cohort": true,
-    "bit_for_bit_cloud_data_identical": true,
-    "cloud_data_sequence_sha256_reference": "7571c638f5e19c9eb822b5f9042a5256f6c73d242dae28bc2aa3bc88a9794b93",
-    "cloud_data_sequence_sha256_current": "7571c638f5e19c9eb822b5f9042a5256f6c73d242dae28bc2aa3bc88a9794b93",
-    "scope": "clustered PointCloud2.data sequence; not whole MCAP container"
-  },
-  "ground_pair_ab": {
-    "accepted": true,
-    "paired_frames": 40,
-    "first_stamp_ns": 1785084644301950902,
-    "last_stamp_ns": 1785084648201950906,
-    "baseline_distance_m": 0.0,
-    "guarded_distance_m": 0.0075,
-    "baseline_xyz_points": 1734849,
-    "guarded_xyz_points": 1732063,
-    "removed_xyz_points": 3158,
-    "added_xyz_points": 372,
-    "guard_fraction_p95": 0.002849307976353449,
-    "guard_fraction_maximum": 0.005199950476662127,
-    "changed_xyz_fraction_p95": 0.0028334223083547,
-    "changed_xyz_fraction_maximum": 0.0031071843505984706,
-    "zero_support_observed_pixels": 0,
-    "per_sensor": {
-      "front": {
-        "observed_guarded_pairs": 822,
-        "ground_point_delta": 228,
-        "clustered_point_delta": -228,
-        "cluster_delta": -32
-      },
-      "left": {
-        "observed_guarded_pairs": 618,
-        "ground_point_delta": 4,
-        "clustered_point_delta": -4,
-        "cluster_delta": -1
-      },
-      "right": {
-        "observed_guarded_pairs": 3212,
-        "ground_point_delta": 2554,
-        "clustered_point_delta": -2554,
-        "cluster_delta": -487
-      }
     }
   },
   "formal_replay": {
     "accepted": true,
-    "input_sets_per_sensor": 100,
-    "synchronized_sets": 100,
+    "frames": 100,
     "processed_sets": 100,
     "processing_queue_drops": 0,
     "processing_errors": 0,
-    "maximum_processing_queue_depth": 1,
-    "maximum_sync_skew_ms": 0.19232,
-    "algorithm_latency_mean_ms": 31.260855000000003,
-    "algorithm_latency_median_ms": 31.294400500000002,
-    "algorithm_latency_p95_ms": 35.57583045,
-    "algorithm_latency_maximum_ms": 38.183642,
-    "observed_guarded_pairs": 9054,
-    "guard_fraction_p95": 0.0017135182385733128,
-    "guard_fraction_maximum": 0.0026706827309236946,
-    "zero_support_observed_pixels": 0,
-    "pixel_collisions": 22,
-    "discarded_collision_points": 22,
-    "segmented_outputs": 20,
-    "non_ground_outputs": 20,
-    "marker_outputs": 20,
-    "compact_cluster_outputs": 100,
-    "diagnostic_outputs": 100,
-    "latency_outputs": 100
+    "algorithm_latency_mean_ms": 30.64845971,
+    "algorithm_latency_p95_ms": 35.3282216,
+    "algorithm_latency_maximum_ms": 36.663726,
+    "sdk_rejected_points": 327468,
+    "ground_guard_fraction_p95": 0.0006496439104992662,
+    "ground_guard_fraction_maximum": 0.0008347925235167162
   },
   "broad_replay": {
     "accepted": true,
-    "input_sets_per_sensor": 500,
-    "synchronized_sets": 500,
+    "frames": 500,
+    "windows": 10,
     "processed_sets": 500,
     "processing_queue_drops": 0,
     "processing_errors": 0,
-    "maximum_processing_queue_depth": 1,
-    "maximum_sync_skew_ms": 0.192989,
-    "algorithm_latency_mean_ms": 44.036295968,
-    "algorithm_latency_median_ms": 39.5636795,
-    "algorithm_latency_p95_ms": 74.98807719999998,
-    "algorithm_latency_maximum_ms": 84.106706,
-    "observed_guarded_pairs": 190375,
-    "guard_fraction_p95": 0.009711470939614565,
-    "guard_fraction_maximum": 0.017098536929314297,
-    "zero_support_observed_pixels": 0,
-    "pixel_collisions": 181,
-    "discarded_collision_points": 181,
-    "segmented_outputs": 100,
-    "non_ground_outputs": 100,
-    "marker_outputs": 100,
+    "algorithm_latency_mean_ms": 42.061091716,
+    "algorithm_latency_p95_ms": 73.34491284999999,
+    "algorithm_latency_maximum_ms": 78.242991,
+    "sdk_rejected_points": 2210572,
     "compact_cluster_outputs": 500,
     "diagnostic_outputs": 500,
-    "latency_outputs": 500
+    "latency_outputs": 500,
+    "each_visualization_output": 100
+  },
+  "zero_threshold_compatibility_and_ab": {
+    "accepted": true,
+    "paired_frames": 40,
+    "zero_threshold_bit_for_bit_cloud_data_identical": true,
+    "zero_threshold_cloud_data_sequence_sha256": "711171774cce3b6d74aebb5630e0c8fc3ae9205e1bdcf9d6f3ebd116c4dafd38",
+    "guarded_cloud_data_sequence_sha256": "f0bc482023ef6d91852f512aafdfd6381237d5076a1ac8ca25fb32ebb293f431",
+    "guard_fraction_p95": 0.001295853510446731,
+    "guard_fraction_maximum": 0.0025611473940325264,
+    "changed_xyz_fraction_p95": 0.001435317624300015,
+    "changed_xyz_fraction_maximum": 0.001863091037402964,
+    "zero_support_observed_pixels": 0
   },
   "normal_knn_proxy": {
     "frames": 100,
-    "eligible_points": 12626807,
-    "evaluated_points": 11975397,
-    "coverage": 0.9484105522480861,
-    "non_ground_tpr": 0.7887862188924822,
-    "non_ground_ppv": 0.9305652289142196,
-    "non_ground_f1": 0.8538301221479954,
+    "coverage": 0.9482814172669841,
+    "non_ground_tpr": 0.7904115895102781,
+    "non_ground_ppv": 0.9290366232685604,
+    "non_ground_f1": 0.8541360055551905,
     "sensor_f1": {
-      "front": 0.8195433474191575,
-      "left": 0.8961956483567595,
-      "right": 0.8373127619928465
+      "front": 0.8221782667173309,
+      "left": 0.8955732223361238,
+      "right": 0.8373104983245109
     },
     "sensitivity_reports": 5,
-    "sensitivity_unique_parameter_sets": 5,
-    "sensitivity_worst_coverage": 0.9304099603328062,
-    "sensitivity_worst_tpr": 0.7818561008250935,
-    "sensitivity_worst_ppv": 0.9148464182869389,
-    "sensitivity_worst_f1": 0.849172671847639,
-    "sensitivity_worst_sensor_f1": 0.8167730998177253,
-    "sensitivity_f1_span": 0.00586330956198533
+    "sensitivity_worst_coverage": 0.9291898320684548,
+    "sensitivity_worst_tpr": 0.7835143721675347,
+    "sensitivity_worst_ppv": 0.9129450110337508,
+    "sensitivity_worst_f1": 0.8493383723412106,
+    "sensitivity_worst_sensor_f1": 0.8193102945826729,
+    "sensitivity_f1_span": 0.006283624946833766
   },
   "opponent_pose_proxy": {
-    "verdict": "PASS",
-    "total_frames": 100,
+    "accepted": true,
+    "proxy_not_point_ground_truth": true,
+    "stage_a_frames": 100,
     "reference_aligned_frames": 94,
-    "usable_frames": 51,
-    "median_non_ground_coverage": 0.546583850931677,
+    "usable_frames": 47,
+    "median_non_ground_coverage": 0.5636363636363636,
     "p90_significant_vehicle_clusters": 3.0,
-    "maximum_extent_x_m": 5.154483487939455,
-    "maximum_extent_y_m": 3.4507356798015083,
-    "maximum_outside_fraction": 0.09326424870466321,
+    "maximum_dominant_extent_x_m": 5.154483487939455,
+    "maximum_dominant_extent_y_m": 3.208900995076471,
+    "maximum_dominant_outside_fraction": 0.09677419354838712,
     "probable_mix_frames": 0
   },
   "ground_quality_advisory": {
     "accepted": false,
     "affects_stage_a_verdict": false,
+    "reason": "not the paper normal/PCA plus KNN reference method",
     "frames": 100,
-    "coverage": 0.41948469596337407,
-    "non_ground_tpr": 0.835492006835946,
-    "non_ground_ppv": 0.7587955281472886,
-    "non_ground_f1": 0.795298946618919
+    "coverage": 0.41814964417721023,
+    "non_ground_tpr": 0.8682669901772118,
+    "non_ground_ppv": 0.729842351036002,
+    "non_ground_f1": 0.7930596550506538
   },
   "tests": {
-    "candidate_scope": "Stage A files only; no Stage B source, dependency, node, or test",
-    "base_commit": "db706113211b",
-    "candidate_segmentation_node_sha256": "cd198b9ce1271b9420eb95ad6536a609f455d7910aecd15a56eb855a84e6c9df",
-    "ctest_entries": 10,
-    "colcon_reported_tests": 124,
-    "range_image_tests": 22,
-    "adapter_tests": 3,
-    "merger_tests": 5,
+    "build_passed": true,
+    "colcon_tests": 325,
     "errors": 0,
     "failures": 0,
-    "skipped": 0
+    "skipped": 1,
+    "skipped_scope": "opt-in exact 32.5M point map runtime audit; Stage B and later"
   },
   "combined_verdict": {
-    "schema_version": 2,
     "accepted": true,
-    "check_count": 99,
-    "failure_count": 0,
-    "input_entry_count": 11,
-    "unique_input_artifact_count": 10
+    "failed_checks": [],
+    "artifact_sha256": "77a6baaad880cdcbc59027e2060238dd349db01b38a26f11bd2df906ab4c5cbe"
   },
   "artifact_sha256": {
-    "combined_acceptance": "f476eabac5da11826af4d3f0e457c46736a064032a1a60686ec8538fdbd5d3b8",
-    "assumption_audit": "9f63ce927d036bcab78ae49c98ead4b60bb7c5e5d8ca6ccbc045a800ddf2cf14",
-    "formal_replay_summary": "ec35273451a296ffc31d0e38c1cc23a53496c99d1634e4d7105d01da38c2f6be",
-    "broad_replay_summary": "6e494c5adeb7208b4a2e1065344dfed9efa8d5969053d903bae3a610ec10b475",
-    "broad_10mm_rejected_summary": "e342214d7a7d8076e7348646c7ba4e74784036a4dfccc1ea7177d3c560ab4e74",
-    "ground_pair_ab": "b3d8c995ad5bd4be065424c284a18f928b027776583f75c2f2d4841d57173506",
-    "normal_default": "ebb2e3d1f5f9490d660db0fcfb14abecbe686ca3cd3e15186f4fd61a21fb75d8",
-    "normal_strict": "b811c63b2c1211d9127e50e79c7def925cbf38e4a061e12f53d1dda8f476a8ab",
-    "normal_looser": "296b4b1298929dfff5c706e49160ac6b98a3505f983e12fdb19c5bd9acdc4289",
-    "normal_n16_r2": "cbee24adfdc19f277774dc17734d4340e681796a209bd4eeb26f0c3690dc4920",
-    "normal_n32_r3": "2c5210a422475e96e529c9be8d6a6753e9a3fe727324b801b643bccd2e171db9",
-    "opponent_proxy": "4ccf8e9f38d2d02f352a4e9c122fbc07d05e0bedabc6a7f618822468a6c20f28",
-    "ground_quality_advisory": "d7080e1b5c6db2d554544236416dfce556c606f144a5e8571ad54b2beb24cab7",
-    "formal_replay_mcap": "da4c239a4db183cb194eb92d60ba7781ac72f0f4b318eb03b6dc442a66a64af7",
-    "broad_replay_mcap": "829b49d6e6392d5cfa1cad64be7570b7f9bf2db4e7ef4d8abdf1fe9112caa84e",
     "segmentation_types_source": "4839976f08acad0a862eb0a4d1dd70360ce6289c3aead9277c341d3563c61742",
     "range_image_segmenter_source": "4f5d849d10e0d5a3b060d64c5a78c3b975eb34b20f60690a2475719935358b6d",
-    "segmentation_node_source": "03217762ba8961647274235c71dec3911113810030fbe217099234732a2c3b46",
-    "laguna_segmentation_config": "69ce775e44cabfb64f9708209a97e108e2a3847e205883959aaeaa447cd2368a",
-    "ground_pair_audit_script": "334b17d32792e6a808f7c83dd8da1a4dd00964e4bd17f36f34b40e19f2d69ccb"
+    "segmentation_node_source": "98b7b6ab4e8f6c57eacd4109c570483ddbd92b6639667a8c2b2f050b033be071",
+    "laguna_segmentation_config": "d3d44b23799247b4a755019930b1e82ceac38209f4d1e0aeaec435f78b070066",
+    "perception_ws_adapter_header": "b0a67eefca945f8b7eda170d187c503c47e671871f24c1e6e9436b320d514b7e",
+    "perception_ws_adapter_source": "93b5ceb12b493736f341c55f89f1f205a7919b871677dccf6aa8d59aa0dd1c9d",
+    "replay_summary_source": "a82f09323b15c7eda23d1b3351a2f6d798c38523896d71d4c699b497a82dd7ae",
+    "acceptance_source": "7b7f2a44043cbde49f7c5c959850bbb73fd9b1c22533e115fbdbc50eb5294177",
+    "ground_pair_audit_source": "52197def8df8d82de74d17c2c9f6d23a9fa7f02d929be48fbbfeb8954cb64968"
+  },
+  "evidence_sha256": {
+    "assumption_audit": "9f63ce927d036bcab78ae49c98ead4b60bb7c5e5d8ca6ccbc045a800ddf2cf14",
+    "formal_summary": "40a2ba52fac181789ef6a923a715d54e26a5144d71e400a70a42d3133aa275d3",
+    "broad_summary": "57e5698aaef4cbef4b830e924309eb6f1dfcad4c383a64dcce185c48960985fa",
+    "ground_pair_ab": "91c87775a18133e8c217de382e0e5dca14917a380c2d8e8a1c5d67eb5e588c9e",
+    "normal_default": "f4ec046e0a9ddbc2a62876fa75ae9a31af69922e0d2f61ac793db025b04aed54",
+    "normal_looser": "852f17dce1f81408413cd504014e37db8f0019dadaad50de5fd5cc08cb87e6e2",
+    "normal_strict": "2a9ffad085247a9a1b7112dae0a9bb47a3c198d73a3038b41022742186ed25c4",
+    "normal_n16_r2": "4fda698701c7c0a19e570c36fcfa1dc3d13d51529cdba8aa7e529e74d467a7cb",
+    "normal_n32_r3": "c4532ba6fbae75f8cd14551946f47c5dd5148398aecdcfcb023150f0fb992d1e",
+    "opponent_proxy": "bed514ca99ba4e3883d7a4248ea74586fcf7552d0071ac91f3e2eb2b91812394",
+    "ground_advisory": "3ada076a0e240fcdfa64c72e38b7a7f6061ebb06f95baaa396deaa16cf2d4180"
+  },
+  "large_artifact_sha256": {
+    "formal_mcap": "6dc4d59a3187576fc0fbc2900f8dc5430caf23e39ca9f9d0a3bf1c7d2406742f",
+    "broad_mcap": "2762bc28fe21b383f262384ea603f886292d12dc60523dcd52ca2e083ae5a3f2",
+    "zero_reference_mcap": "4a10a23e3d13fb8c0e441149d68b21ded9e7446d33f09ee00b2a3e5cb7c11541",
+    "zero_current_mcap": "8ef4d575d0bf44a276b842dc4a060e9f0a0a202d2dff9421d8d2d92f8fdd038b",
+    "guarded_5mm_mcap": "f89f981ccb2c4aa7327b8ef9f8268e70b1e455edde61d7f3fea6291b6dabcbe7"
   }
 }

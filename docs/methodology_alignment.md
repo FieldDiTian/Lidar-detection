@@ -37,6 +37,7 @@ paper.
 |---|---|
 | Unstructured, possibly non-uniform/time-varying scans | Measured PointCloud2 messages are unorganized (`height=1`) and carry per-point azimuth/elevation. The implementation must use the per-point values and must not use a fixed elevation table. |
 | XYZ, intensity, and ring/layer for every point | The bag was produced by the sibling `perception-ws` Luminar decoder. Its exact fields use `x/y/z`, `reflectance`, and `line_index`; Stage A reuses that checkout's Luminar SDK layout and maps `reflectance` to paper intensity and `line_index` to paper layer. It is deliberately not a generic decoder or alias layer. |
+| Input points represent sensor-accepted physical returns | `perception-ws` preserves the Iris SDK's `existence_probability_percent` (`uint8 0..255` representing `0..100%`). Laguna applies an inclusive `>=128` input gate before the paper range image. This is the sensor vendor's own return-authenticity metadata, not a learned detector, a vehicle-height/point-count rule, or a paper classifier parameter. All emitted-ray elevation metadata remains available for layer ordering even when a return is rejected. |
 | Adjacent or overlapping multi-LiDAR FOV | Three decoded topics have front/left/right frames. Current race_common yaw placement creates front-to-side overlap and a narrow rear gap between the two side sensors. Cross-sensor merging occurs only after transforming to `base_link`, and all three neighboring seams (front-left, front-right, left-right rear) use the paper's `thmrg`. |
 | Known target dimensions | Required by Stage B. The paper does not publish AV-21 target length/width, so those values must come from the Laguna vehicle metadata and remain configurable. |
 | Precise EGO localization and a track map | The synchronized Laguna vehicle bag contains map-frame localization and track paths. Stage B must interpolate the EGO pose at the LiDAR header timestamp; using callback/processing time is forbidden. |
@@ -116,9 +117,19 @@ preserving the paper thresholds.
 
 Although each message says `is_dense=true`, sampled zero-depth fractions vary
 from about `5.7%` to `58.5%`. A return is valid only when XYZ/depth are finite
-and `depth>0`. The current `metadata.yaml` also contains a known per-file count
-anomaly (`98,844` versus the MCAP/topic-summary total `49,422`); acceptance uses
-the MCAP summary and equal per-topic counts.
+and `depth>0`, and the configured Laguna adapter additionally requires the
+SDK raw existence-probability value to be at least `128` (approximately
+`50%`). A 20-frame diagnostic cohort found that this boundary rejected
+`98.88%` of a front-sensor-fixed, approximately `2.05 m` low-reflectance
+return surface while retaining `96.71%` of returns in the independently
+transponder-aligned opponent ROI. `data_qualifier`, `blockage_level`, and
+return index did not separate those cohorts and are therefore not used as
+filters. These figures justify testing the input adapter; only a fresh full
+Stage A acceptance replay can accept it, and the final 100/500-frame evidence
+documented in `stage_a_acceptance.md` does so. The current `metadata.yaml` also
+contains a known per-file count anomaly (`98,844` versus the
+MCAP/topic-summary total `49,422`); acceptance uses the MCAP summary and equal
+per-topic counts.
 
 ## Vehicle-fixed transforms
 
@@ -155,8 +166,12 @@ the audit test compares them against the named URDF source.
 Per sensor, in parallel:
 
 1. Adapt the already-decoded cloud through the exact `perception-ws` Luminar
-   schema, preserve all-ray layer/elevation metadata, reject zero-depth
-   placeholders from the output point set, and preserve relative timestamp.
+   schema, preserve all-ray layer/elevation metadata and relative timestamp,
+   reject zero-depth placeholders, then reject otherwise valid returns whose
+   SDK `existence_probability_percent` is below the inclusive Laguna boundary
+   `128`. Rejected returns still contribute their finite emitted-ray elevation
+   to layer ordering. The four accounting classes (valid, non-finite,
+   zero-depth, and SDK-probability rejected) must sum exactly to input points.
 2. Order layers top-to-bottom by all-ray median elevation, then build an
    azimuth-layer Range Image and an Elevation Image using each valid point's
    real `line_index`, azimuth, elevation, and depth.
@@ -174,7 +189,7 @@ Per sensor, in parallel:
    two distinct observed returns only a few millimetres apart on the same
    surface; below the sensor's spatial precision the direction of that vector
    is not observable. For two **observed** returns only, a connecting-vector
-   length strictly below `0.0075 m` is therefore recorded as an unavailable
+   length strictly below `0.005 m` is therefore recorded as an unavailable
    Equation (1) sample. Mean-filled cells retain the paper path. This is a
    Laguna input-observability adapter, not a paper threshold. Setting it to
    zero disables the adapter; on the audited 40-frame cohort, the clustered
@@ -204,8 +219,10 @@ cluster threshold:      2.5 deg
 NGRIR window:           9
 NGRIR depth threshold:  5.0 m
 cross-sensor merge:      1.80 m
+Laguna SDK existence
+probability minimum:      128/255  (input adapter, not paper)
 Laguna observed-pair
-minimum 3D baseline:      0.0075 m  (input adapter, not paper)
+minimum 3D baseline:      0.005 m   (input adapter, not paper)
 ```
 
 For NGRIR, window `9` means offsets `k=1..4`, not a radius of nine.
@@ -217,11 +234,13 @@ the current bridge-only implementation.
 
 Candidate values came from the frozen
 `0/2.5/5/7.5/10/12.5/15/20 mm` grid without using point class, target ROI, or
-Stage B output. The retained broad-window artifacts directly bind `7.5 mm`
-and `10 mm`. The frozen scope gates require the affected observed-pair
+Stage B output. The frozen scope gates require the affected observed-pair
 fraction to remain at or below `1%` p95 and `2%` maximum, with zero observed
-pixels losing all local SG support. The 500-frame `10 mm` run failed those
-scope gates; `7.5 mm` passed. A separate 40-frame A/B report requires the
+pixels losing all local SG support. After the SDK existence-probability input
+gate was introduced, the same 500-frame cohort made the old `7.5 mm`
+candidate narrowly fail at `1.00487%` p95. The predeclared, more conservative
+`5 mm` candidate passed at `0.45719%` p95 and `0.66135%` maximum, with zero
+unsupported observed pixels. A separate 40-frame A/B report requires the
 threshold-zero output to match the frozen threshold-zero PointCloud2 stream
 bit-for-bit before any guarded delta can be accepted.
 
