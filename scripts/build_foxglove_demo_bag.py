@@ -7,6 +7,7 @@ messages and their receive timeline, joins already-accepted Stage-B
 diagnostics/map poses by the exact sensor-header stamp, and adds:
 
 * planar Stage-B rectangles in ``map``;
+* two byte-preserved low-latency topics from a separate real tracker replay;
 * an explicitly offline, transponder-derived id=10 reference overlay; and
 * the three race-stack ``/bmp`` paths at every accepted window boundary.
 
@@ -23,6 +24,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
@@ -30,13 +32,45 @@ import sys
 from typing import Any, Iterable, Mapping, Sequence
 
 
-EXPECTED_FRAMES = 960
-EXPECTED_WINDOWS = 8
+EXPECTED_FRAMES = 600
+EXPECTED_WINDOWS = 5
 FRAMES_PER_WINDOW = 120
 MAP_FRAME = "map"
 DETECTION_TOPIC = "/lidar_detection/vehicle_detections"
 TRACKED_CLOUD_TOPIC = "/lidar_detection/tracked_vehicles"
 TRACKED_MARKERS_TOPIC = "/lidar_detection/tracked_vehicle_markers"
+ALL_TRACKS_TOPIC = "/lidar_detection/tracked_vehicles_all"
+LOW_LATENCY_CLOUD_TOPIC = (
+    "/lidar_detection/tracked_vehicles_low_latency"
+)
+LOW_LATENCY_MARKERS_TOPIC = (
+    "/lidar_detection/tracked_vehicle_low_latency_markers"
+)
+LOW_LATENCY_COPY_TOPICS = (
+    LOW_LATENCY_CLOUD_TOPIC,
+    LOW_LATENCY_MARKERS_TOPIC,
+)
+UI_CAPTURE_TOPIC_TYPES = {
+    "/clock": "rosgraph_msgs/msg/Clock",
+    DETECTION_TOPIC: "sensor_msgs/msg/PointCloud2",
+    TRACKED_CLOUD_TOPIC: "sensor_msgs/msg/PointCloud2",
+    ALL_TRACKS_TOPIC: "sensor_msgs/msg/PointCloud2",
+    "/lidar_detection/tracked_vehicle_poses":
+        "geometry_msgs/msg/PoseArray",
+    TRACKED_MARKERS_TOPIC: "visualization_msgs/msg/MarkerArray",
+    "/lidar_detection/primary_track_speed_mps": "std_msgs/msg/Float64",
+    "/lidar_detection/target_tracking_diagnostics":
+        "diagnostic_msgs/msg/DiagnosticArray",
+    "/lidar_detection/target_tracking_latency_ms":
+        "std_msgs/msg/Float64",
+    "/lidar_detection/segmentation_latency_ms": "std_msgs/msg/Float64",
+    "/lidar_detection/vehicle_detection_latency_ms":
+        "std_msgs/msg/Float64",
+    "/lidar_detection/vehicle_detection_total_latency_ms":
+        "std_msgs/msg/Float64",
+    LOW_LATENCY_CLOUD_TOPIC: "sensor_msgs/msg/PointCloud2",
+    LOW_LATENCY_MARKERS_TOPIC: "visualization_msgs/msg/MarkerArray",
+}
 DETECTION_MARKERS_TOPIC = (
     "/lidar_detection/visualization/detection_markers_map"
 )
@@ -51,7 +85,7 @@ STAGE_C_COPY_TOPICS = (
     "/clock",
     DETECTION_TOPIC,
     TRACKED_CLOUD_TOPIC,
-    "/lidar_detection/tracked_vehicles_all",
+    ALL_TRACKS_TOPIC,
     "/lidar_detection/tracked_vehicle_poses",
     TRACKED_MARKERS_TOPIC,
     "/lidar_detection/segmentation_latency_ms",
@@ -93,10 +127,33 @@ REQUIRED_TRACKED_FIELDS = (
     ("track_id", 16, 6, 1),
     ("speed_mps", 20, 7, 1),
 )
+REQUIRED_TRACK_STATE_FIELDS = (
+    *REQUIRED_TRACKED_FIELDS,
+    ("course_rad", 24, 7, 1),
+    ("yaw_rate_radps", 28, 7, 1),
+    ("lifecycle", 32, 6, 1),
+    ("age_iterations", 36, 6, 1),
+    ("total_hits", 40, 6, 1),
+    ("hits_in_window", 44, 6, 1),
+    ("history_size", 48, 6, 1),
+    ("consecutive_misses", 52, 6, 1),
+    ("associated", 56, 6, 1),
+    ("kinematics_initialized", 60, 6, 1),
+    ("source_index", 64, 5, 1),
+    ("innovation_squared", 68, 7, 1),
+    ("covariance", 72, 7, 25),
+    ("position_covariance_trace", 172, 7, 1),
+)
 SPEED_LABEL_PATTERN = re.compile(
     r"E(?P<epoch>\d+):ID(?P<track_id>\d+)"
     r"\s+(?P<speed>[+-]?\d+\.\d) m/s"
     r"\s+(?P<speed_kmh>[+-]?\d+\.\d) km/h"
+)
+LOW_LATENCY_STATE_PATTERN = re.compile(
+    r"(?P<lifecycle>TENTATIVE|CONFIRMED)"
+    r"\s+E(?P<epoch>\d+):ID(?P<track_id>\d+)"
+    r"\s+speed=(?P<speed>[+-]?\d+\.\d) m/s"
+    r"\s+course=(?P<course>[+-]?\d+\.\d) deg"
 )
 
 
@@ -120,6 +177,42 @@ def _sha256_file(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _canonical_json_sha256(value: Any) -> str:
+    encoded = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _write_json_atomic_new(path: Path, value: Mapping[str, Any]) -> None:
+    """Atomically create a JSON report and refuse every overwrite."""
+
+    resolved = path.resolve()
+    if resolved.exists():
+        raise FileExistsError(f"refusing to overwrite {resolved}")
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    temporary = resolved.with_name(
+        f".{resolved.name}.{os.getpid()}.tmp"
+    )
+    if temporary.exists():
+        raise FileExistsError(f"temporary output already exists: {temporary}")
+    try:
+        with temporary.open("x", encoding="utf-8") as stream:
+            json.dump(value, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, resolved)
+        temporary.unlink()
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def _bag_identity(path: Path) -> dict[str, Any]:
@@ -382,6 +475,237 @@ def decode_confirmed_track_records(
             "speed_mps": float(speed_mps),
         }
     return records
+
+
+def decode_track_state_records(
+    message: Any,
+    *,
+    require_current_association: bool,
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """Decode the complete Stage-C point record used by the UI audit."""
+    schema = _point_field_schema(message)
+    if schema != REQUIRED_TRACK_STATE_FIELDS:
+        raise ContractError("track-state PointCloud2 schema mismatch")
+    if message.header.frame_id != MAP_FRAME:
+        raise ContractError("track-state cloud is not in map")
+    if bool(message.is_bigendian):
+        raise ContractError("big-endian track-state cloud is unsupported")
+    if int(message.height) != 1 or int(message.point_step) != 176:
+        raise ContractError("track-state cloud is not exact 176-byte 1D")
+    if int(message.row_step) != int(message.width) * 176:
+        raise ContractError("track-state cloud row_step mismatch")
+    if len(message.data) != int(message.row_step):
+        raise ContractError("track-state cloud data size mismatch")
+
+    records: dict[tuple[int, int], dict[str, Any]] = {}
+    raw = bytes(message.data)
+    for index in range(int(message.width)):
+        offset = index * 176
+        x, y, z = struct.unpack_from("<fff", raw, offset)
+        epoch, track_id = struct.unpack_from("<II", raw, offset + 12)
+        speed_mps, course_rad, yaw_rate_radps = struct.unpack_from(
+            "<fff", raw, offset + 20
+        )
+        (
+            lifecycle,
+            age_iterations,
+            total_hits,
+            hits_in_window,
+            history_size,
+            consecutive_misses,
+            associated,
+            kinematics_initialized,
+        ) = struct.unpack_from("<IIIIIIII", raw, offset + 32)
+        source_index = struct.unpack_from("<i", raw, offset + 64)[0]
+        innovation_squared = struct.unpack_from("<f", raw, offset + 68)[0]
+        position_covariance_trace = struct.unpack_from(
+            "<f", raw, offset + 172
+        )[0]
+        finite_values = (
+            x,
+            y,
+            z,
+            speed_mps,
+            course_rad,
+            yaw_rate_radps,
+            innovation_squared,
+            position_covariance_trace,
+        )
+        if not all(math.isfinite(value) for value in finite_values):
+            raise ContractError("track-state cloud contains non-finite data")
+        if z != 0.0 or lifecycle not in (0, 1):
+            raise ContractError("track-state planar/lifecycle contract differs")
+        if associated not in (0, 1) or kinematics_initialized not in (0, 1):
+            raise ContractError("track-state boolean encoding differs")
+        if require_current_association and (
+            associated != 1
+            or consecutive_misses != 0
+            or source_index < 0
+        ):
+            raise ContractError(
+                "low-latency track is not a current-frame association"
+            )
+        key = (int(epoch), int(track_id))
+        if key in records:
+            raise ContractError(f"duplicate track-state key {key}")
+        records[key] = {
+            "x": float(x),
+            "y": float(y),
+            "speed_mps": float(speed_mps),
+            "course_rad": float(course_rad),
+            "yaw_rate_radps": float(yaw_rate_radps),
+            "lifecycle": int(lifecycle),
+            "age_iterations": int(age_iterations),
+            "total_hits": int(total_hits),
+            "hits_in_window": int(hits_in_window),
+            "history_size": int(history_size),
+            "consecutive_misses": int(consecutive_misses),
+            "associated": bool(associated),
+            "kinematics_initialized": bool(kinematics_initialized),
+            "source_index": int(source_index),
+            "raw_point": raw[offset:offset + 176],
+        }
+    return records
+
+
+def low_latency_visualization_failures(
+    tracks: Mapping[tuple[int, int], Mapping[str, Any]],
+    message: Any,
+) -> list[str]:
+    """Verify every fresh track's ring, optional arrow, and state label."""
+    from visualization_msgs.msg import Marker
+
+    if not message.markers:
+        return ["empty low-latency MarkerArray"]
+    clear = message.markers[0]
+    stamp_ns = _stamp_ns(clear.header)
+    if clear.action != Marker.DELETEALL or clear.header.frame_id != MAP_FRAME:
+        return ["low-latency markers lack map DELETEALL"]
+    namespaces = {
+        "stage_c_low_latency_position_ring": {},
+        "stage_c_low_latency_velocity": {},
+        "stage_c_low_latency_state_label": {},
+    }
+    failures: list[str] = []
+    for marker in message.markers[1:]:
+        if marker.ns not in namespaces:
+            failures.append(
+                f"unexpected low-latency namespace {marker.ns!r}"
+            )
+            continue
+        if (
+            marker.action != Marker.ADD
+            or marker.header.frame_id != MAP_FRAME
+            or _stamp_ns(marker.header) != stamp_ns
+        ):
+            failures.append(f"{marker.ns}:{marker.id}:bad action/frame/stamp")
+            continue
+        marker_id = int(marker.id)
+        if marker_id in namespaces[marker.ns]:
+            failures.append(f"{marker.ns}:{marker_id}:duplicate")
+            continue
+        namespaces[marker.ns][marker_id] = marker
+
+    expected_by_marker_id: dict[int, tuple[tuple[int, int], Mapping[str, Any]]] = {}
+    for key, track in tracks.items():
+        marker_id = key[1] % 2_147_483_647
+        if marker_id in expected_by_marker_id:
+            failures.append(f"{key}:marker-id collision")
+        expected_by_marker_id[marker_id] = (key, track)
+    expected_ids = set(expected_by_marker_id)
+    for namespace in (
+        "stage_c_low_latency_position_ring",
+        "stage_c_low_latency_state_label",
+    ):
+        if set(namespaces[namespace]) != expected_ids:
+            failures.append(f"{namespace}:track IDs disagree")
+
+    velocity_ids = set(namespaces["stage_c_low_latency_velocity"])
+    expected_velocity_ids = {
+        marker_id
+        for marker_id, (_, track) in expected_by_marker_id.items()
+        if bool(track["kinematics_initialized"])
+    }
+    if velocity_ids != expected_velocity_ids:
+        failures.append(
+            "low-latency velocity IDs do not match initialized tracks"
+        )
+
+    for marker_id, (key, track) in expected_by_marker_id.items():
+        ring = namespaces["stage_c_low_latency_position_ring"].get(marker_id)
+        label = namespaces["stage_c_low_latency_state_label"].get(marker_id)
+        if ring is None or label is None:
+            continue
+        if ring.type != Marker.LINE_STRIP or len(ring.points) != 33:
+            failures.append(f"{key}:position ring geometry differs")
+        else:
+            for point in ring.points:
+                radius = math.hypot(
+                    float(point.x) - float(track["x"]),
+                    float(point.y) - float(track["y"]),
+                )
+                if abs(radius - 1.0) > 0.001:
+                    failures.append(f"{key}:position ring center/radius differs")
+                    break
+        if label.type != Marker.TEXT_VIEW_FACING or math.hypot(
+            float(label.pose.position.x) - float(track["x"]),
+            float(label.pose.position.y) - float(track["y"]),
+        ) > 0.001:
+            failures.append(f"{key}:state label position differs")
+
+        if not bool(track["kinematics_initialized"]):
+            if int(track["lifecycle"]) != 0:
+                failures.append(
+                    f"{key}:confirmed track cannot have pending kinematics"
+                )
+            if label.text != "TENTATIVE speed=pending":
+                failures.append(f"{key}:pending state label differs")
+            continue
+        match = LOW_LATENCY_STATE_PATTERN.fullmatch(label.text)
+        if match is None:
+            failures.append(f"{key}:initialized state label is malformed")
+        else:
+            expected_lifecycle = (
+                "CONFIRMED" if int(track["lifecycle"]) == 1 else "TENTATIVE"
+            )
+            if (
+                match.group("lifecycle") != expected_lifecycle
+                or int(match.group("epoch")) != key[0]
+                or int(match.group("track_id")) != key[1]
+                or abs(
+                    float(match.group("speed")) - float(track["speed_mps"])
+                )
+                > 0.051
+                or abs(
+                    float(match.group("course"))
+                    - math.degrees(float(track["course_rad"]))
+                )
+                > 0.051
+            ):
+                failures.append(f"{key}:initialized state label differs")
+        velocity = namespaces["stage_c_low_latency_velocity"].get(marker_id)
+        if velocity is None:
+            continue
+        if velocity.type != Marker.ARROW or len(velocity.points) != 2:
+            failures.append(f"{key}:velocity arrow geometry differs")
+            continue
+        start, finish = velocity.points
+        if math.hypot(
+            float(start.x) - float(track["x"]),
+            float(start.y) - float(track["y"]),
+        ) > 0.001:
+            failures.append(f"{key}:velocity arrow origin differs")
+            continue
+        observed_dx = float(finish.x) - float(start.x)
+        observed_dy = float(finish.y) - float(start.y)
+        expected_length = min(float(track["speed_mps"]) * 0.5, 20.0)
+        expected_dx = expected_length * math.cos(float(track["course_rad"]))
+        expected_dy = expected_length * math.sin(float(track["course_rad"]))
+        if math.hypot(
+            observed_dx - expected_dx, observed_dy - expected_dy
+        ) > 0.001:
+            failures.append(f"{key}:velocity arrow vector differs")
+    return failures
 
 
 def decode_confirmed_marker_records(
@@ -730,6 +1054,62 @@ def _require_topic_types(
         raise ContractError(f"{label} topic contract mismatch: {failures}")
 
 
+def _serialized_topic_sequences(
+    bag: Path,
+    topics: Sequence[str],
+) -> tuple[dict[str, list[bytes]], dict[str, str]]:
+    reader = _open_reader(bag, topics)
+    types = _topic_types(reader)
+    output = {topic: [] for topic in topics}
+    while reader.has_next():
+        topic, serialized, _ = reader.read_next()
+        output[topic].append(bytes(serialized))
+    return output, types
+
+
+def _serialized_sequence_sha256(messages: Sequence[bytes]) -> str:
+    digest = hashlib.sha256()
+    for message in messages:
+        digest.update(len(message).to_bytes(8, byteorder="little"))
+        digest.update(message)
+    return digest.hexdigest()
+
+
+def _integer_sequence_sha256(values: Sequence[int]) -> str:
+    digest = hashlib.sha256()
+    for value in values:
+        digest.update(int(value).to_bytes(8, byteorder="little", signed=True))
+    return digest.hexdigest()
+
+
+def _percentile(values: Sequence[float], probability: float) -> float:
+    if not values:
+        raise ContractError("cannot summarize an empty latency sequence")
+    ordered = sorted(float(value) for value in values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * float(probability)
+    lower = int(math.floor(position))
+    upper = int(math.ceil(position))
+    if lower == upper:
+        return ordered[lower]
+    weight = position - lower
+    return ordered[lower] * (1.0 - weight) + ordered[upper] * weight
+
+
+def _latency_summary_ms(offsets_ns: Sequence[int]) -> dict[str, Any]:
+    if any(int(value) < 0 for value in offsets_ns):
+        raise ContractError("UI output predates its detection input")
+    values_ms = [int(value) / 1_000_000.0 for value in offsets_ns]
+    return {
+        "count": len(values_ms),
+        "median_ms": _percentile(values_ms, 0.5),
+        "p95_ms": _percentile(values_ms, 0.95),
+        "maximum_ms": max(values_ms),
+        "offset_sequence_sha256": _integer_sequence_sha256(offsets_ns),
+    }
+
+
 def _read_stage_b_join(
     bag: Path,
 ) -> tuple[dict[str, dict[int, bytes]], dict[str, str]]:
@@ -759,11 +1139,676 @@ def _read_stage_b_join(
             raise ContractError(f"duplicate Stage-B join stamp {topic}:{stamp}")
         output[topic][stamp] = bytes(serialized)
     if any(len(output[topic]) != EXPECTED_FRAMES for topic in output):
-        raise ContractError("Stage-B join topics are not 960-frame complete")
+        raise ContractError("Stage-B join topics are not 600-frame complete")
     return output, expected
 
 
-def _read_path_triplets(raw_bag: Path) -> dict[int, dict[str, Any]]:
+def _read_low_latency_join(
+    *,
+    formal_bag: Path,
+    ui_bag: Path,
+    expected_stamps: Sequence[int],
+) -> tuple[
+    dict[str, dict[int, tuple[bytes, int]]],
+    dict[str, str],
+    dict[str, Any],
+]:
+    """Audit a real UI replay and return only its two serialized UI topics."""
+    import rosbag2_py
+    from diagnostic_msgs.msg import DiagnosticArray
+    from rclpy.serialization import deserialize_message
+    from sensor_msgs.msg import PointCloud2
+    from visualization_msgs.msg import MarkerArray
+
+    comparison_topics = (
+        DETECTION_TOPIC,
+        TRACKED_CLOUD_TOPIC,
+        ALL_TRACKS_TOPIC,
+        "/lidar_detection/tracked_vehicle_poses",
+        "/lidar_detection/segmentation_latency_ms",
+        "/lidar_detection/vehicle_detection_latency_ms",
+        "/lidar_detection/vehicle_detection_total_latency_ms",
+    )
+    formal_sequences, formal_types = _serialized_topic_sequences(
+        formal_bag, comparison_topics
+    )
+    ui_sequences, ui_types = _serialized_topic_sequences(
+        ui_bag, comparison_topics
+    )
+    expected_comparison_types = {
+        DETECTION_TOPIC: "sensor_msgs/msg/PointCloud2",
+        TRACKED_CLOUD_TOPIC: "sensor_msgs/msg/PointCloud2",
+        ALL_TRACKS_TOPIC: "sensor_msgs/msg/PointCloud2",
+        "/lidar_detection/tracked_vehicle_poses":
+            "geometry_msgs/msg/PoseArray",
+        "/lidar_detection/segmentation_latency_ms": "std_msgs/msg/Float64",
+        "/lidar_detection/vehicle_detection_latency_ms":
+            "std_msgs/msg/Float64",
+        "/lidar_detection/vehicle_detection_total_latency_ms":
+            "std_msgs/msg/Float64",
+    }
+    _require_topic_types(
+        formal_types,
+        expected_comparison_types,
+        label="accepted Stage-C formal comparison",
+    )
+    _require_topic_types(
+        ui_types,
+        expected_comparison_types,
+        label="Stage-C low-latency UI comparison",
+    )
+    comparison_hashes: dict[str, str] = {}
+    for topic in comparison_topics:
+        formal_messages = formal_sequences[topic]
+        ui_messages = ui_sequences[topic]
+        if (
+            len(formal_messages) != EXPECTED_FRAMES
+            or len(ui_messages) != EXPECTED_FRAMES
+            or formal_messages != ui_messages
+        ):
+            raise ContractError(
+                f"UI replay deterministic payload differs on {topic}"
+            )
+        comparison_hashes[topic] = _serialized_sequence_sha256(
+            formal_messages
+        )
+
+    required_ui_types = {
+        LOW_LATENCY_CLOUD_TOPIC: "sensor_msgs/msg/PointCloud2",
+        LOW_LATENCY_MARKERS_TOPIC: "visualization_msgs/msg/MarkerArray",
+        "/lidar_detection/target_tracking_diagnostics":
+            "diagnostic_msgs/msg/DiagnosticArray",
+    }
+    reader = _open_reader(ui_bag)
+    observed_ui_types = _topic_types(reader)
+    _require_topic_types(
+        observed_ui_types,
+        required_ui_types,
+        label="Stage-C low-latency UI bag",
+    )
+    truth_topics = {
+        "/transponder/in",
+        "/perception/tracked_objects",
+    }.intersection(observed_ui_types)
+    if truth_topics:
+        raise ContractError(
+            f"online truth topics present in UI capture: {sorted(truth_topics)}"
+        )
+    reader.set_filter(
+        rosbag2_py.StorageFilter(
+            topics=[
+                DETECTION_TOPIC,
+                ALL_TRACKS_TOPIC,
+                LOW_LATENCY_CLOUD_TOPIC,
+                LOW_LATENCY_MARKERS_TOPIC,
+                "/lidar_detection/target_tracking_diagnostics",
+            ]
+        )
+    )
+
+    all_tracks_by_stamp: dict[
+        int, dict[tuple[int, int], dict[str, Any]]
+    ] = {}
+    detection_receive_by_stamp: dict[int, int] = {}
+    low_clouds: dict[
+        int,
+        tuple[bytes, dict[tuple[int, int], dict[str, Any]], int],
+    ] = {}
+    low_markers: dict[int, tuple[bytes, Any, int]] = {}
+    diagnostic_values_by_stamp: dict[int, dict[str, str]] = {}
+    while reader.has_next():
+        topic, serialized, receive_ns = reader.read_next()
+        if topic == DETECTION_TOPIC:
+            message = deserialize_message(serialized, PointCloud2)
+            stamp = _stamp_ns(message.header)
+            if stamp in detection_receive_by_stamp:
+                raise ContractError(
+                    f"duplicate UI detection receive stamp {stamp}"
+                )
+            detection_receive_by_stamp[stamp] = int(receive_ns)
+            continue
+        if topic in (ALL_TRACKS_TOPIC, LOW_LATENCY_CLOUD_TOPIC):
+            message = deserialize_message(serialized, PointCloud2)
+            stamp = _stamp_ns(message.header)
+            records = decode_track_state_records(
+                message,
+                require_current_association=(
+                    topic == LOW_LATENCY_CLOUD_TOPIC
+                ),
+            )
+            if topic == ALL_TRACKS_TOPIC:
+                if stamp in all_tracks_by_stamp:
+                    raise ContractError(
+                        f"duplicate UI all-track stamp {stamp}"
+                    )
+                all_tracks_by_stamp[stamp] = records
+            else:
+                if stamp in low_clouds:
+                    raise ContractError(
+                        f"duplicate UI low-latency cloud stamp {stamp}"
+                    )
+                low_clouds[stamp] = (
+                    bytes(serialized),
+                    records,
+                    int(receive_ns),
+                )
+            continue
+        if topic == LOW_LATENCY_MARKERS_TOPIC:
+            message = deserialize_message(serialized, MarkerArray)
+            if not message.markers:
+                raise ContractError("empty UI low-latency MarkerArray")
+            stamp = _stamp_ns(message.markers[0].header)
+            if stamp in low_markers:
+                raise ContractError(
+                    f"duplicate UI low-latency marker stamp {stamp}"
+                )
+            low_markers[stamp] = (
+                bytes(serialized),
+                message,
+                int(receive_ns),
+            )
+            continue
+        message = deserialize_message(serialized, DiagnosticArray)
+        stamp = _stamp_ns(message.header)
+        statuses = [
+            status
+            for status in message.status
+            if str(status.name) == "lidar_detection/target_tracking"
+        ]
+        if len(statuses) != 1 or stamp in diagnostic_values_by_stamp:
+            raise ContractError(
+                f"UI target-tracking diagnostics differ at {stamp}"
+            )
+        diagnostic_values_by_stamp[stamp] = {
+            str(item.key): str(item.value) for item in statuses[0].values
+        }
+
+    expected_stamp_list = [int(value) for value in expected_stamps]
+    for label, observed in (
+        ("detections", detection_receive_by_stamp),
+        ("all tracks", all_tracks_by_stamp),
+        ("low-latency clouds", low_clouds),
+        ("low-latency markers", low_markers),
+        ("target-tracking diagnostics", diagnostic_values_by_stamp),
+    ):
+        if list(observed) != expected_stamp_list:
+            raise ContractError(f"UI {label} stamp sequence differs")
+
+    low_join = {topic: {} for topic in LOW_LATENCY_COPY_TOPICS}
+    pending_instances = 0
+    initialized_instances = 0
+    tentative_instances = 0
+    confirmed_instances = 0
+    marker_failures: list[str] = []
+    cloud_offsets_ns: list[int] = []
+    marker_offsets_ns: list[int] = []
+    low_serialized_sequences: dict[str, list[bytes]] = {
+        topic: [] for topic in LOW_LATENCY_COPY_TOPICS
+    }
+    for stamp in expected_stamp_list:
+        all_records = all_tracks_by_stamp[stamp]
+        low_serialized, low_records, low_receive_ns = low_clouds[stamp]
+        expected_low_records = {
+            key: record
+            for key, record in all_records.items()
+            if bool(record["associated"])
+        }
+        if set(low_records) != set(expected_low_records):
+            raise ContractError(
+                f"UI low-latency track IDs differ at {stamp}"
+            )
+        for key, record in low_records.items():
+            if record["raw_point"] != expected_low_records[key]["raw_point"]:
+                raise ContractError(
+                    f"UI low-latency track payload differs at {stamp}:{key}"
+                )
+            if bool(record["kinematics_initialized"]):
+                initialized_instances += 1
+            else:
+                pending_instances += 1
+            if int(record["lifecycle"]) == 1:
+                confirmed_instances += 1
+            else:
+                tentative_instances += 1
+        marker_serialized, marker_message, marker_receive_ns = low_markers[
+            stamp
+        ]
+        marker_failures.extend(
+            f"{stamp}:{failure}"
+            for failure in low_latency_visualization_failures(
+                low_records, marker_message
+            )
+        )
+        values = diagnostic_values_by_stamp[stamp]
+        required_values = {
+            "adapter_errors": "0",
+            "processing_errors": "0",
+            "low_latency_ui_only": "true",
+            "low_latency_truth_assisted": "false",
+            "low_latency_fresh": "associated-current-frame",
+            "low_latency_tracks_topic": LOW_LATENCY_CLOUD_TOPIC,
+            "low_latency_markers_topic": LOW_LATENCY_MARKERS_TOPIC,
+        }
+        if any(
+            values.get(key) != expected
+            for key, expected in required_values.items()
+        ):
+            raise ContractError(
+                f"UI low-latency diagnostic contract differs at {stamp}"
+            )
+        if int(values.get("low_latency_output_tracks", "-1")) != len(
+            low_records
+        ):
+            raise ContractError(
+                f"UI low-latency diagnostic count differs at {stamp}"
+            )
+        detection_receive_ns = detection_receive_by_stamp[stamp]
+        cloud_offset_ns = int(low_receive_ns) - detection_receive_ns
+        marker_offset_ns = int(marker_receive_ns) - detection_receive_ns
+        if (
+            cloud_offset_ns < 0
+            or marker_offset_ns < 0
+            or cloud_offset_ns > 100_000_000
+            or marker_offset_ns > 100_000_000
+        ):
+            raise ContractError(
+                f"UI low-latency receive offset is invalid at {stamp}: "
+                f"cloud={cloud_offset_ns}, markers={marker_offset_ns}"
+            )
+        cloud_offsets_ns.append(cloud_offset_ns)
+        marker_offsets_ns.append(marker_offset_ns)
+        low_serialized_sequences[LOW_LATENCY_CLOUD_TOPIC].append(
+            low_serialized
+        )
+        low_serialized_sequences[LOW_LATENCY_MARKERS_TOPIC].append(
+            marker_serialized
+        )
+        low_join[LOW_LATENCY_CLOUD_TOPIC][stamp] = (
+            low_serialized,
+            cloud_offset_ns,
+        )
+        low_join[LOW_LATENCY_MARKERS_TOPIC][stamp] = (
+            marker_serialized,
+            marker_offset_ns,
+        )
+
+    if marker_failures:
+        raise ContractError(
+            f"UI low-latency marker audit failed: {marker_failures[:20]}"
+        )
+    if pending_instances <= 0 or initialized_instances <= 0:
+        raise ContractError(
+            "UI capture does not exercise both pending and initialized states"
+        )
+    return (
+        low_join,
+        {
+            LOW_LATENCY_CLOUD_TOPIC: "sensor_msgs/msg/PointCloud2",
+            LOW_LATENCY_MARKERS_TOPIC:
+                "visualization_msgs/msg/MarkerArray",
+        },
+        {
+            "bag": _bag_identity(ui_bag),
+            "frames": EXPECTED_FRAMES,
+            "semantic_stamps_equal_formal": True,
+            "canonical_deterministic_payloads_equal_formal": True,
+            "comparison_topic_sequence_sha256": dict(
+                sorted(comparison_hashes.items())
+            ),
+            "low_latency_topic_sequence_sha256": {
+                topic: _serialized_sequence_sha256(messages)
+                for topic, messages in sorted(
+                    low_serialized_sequences.items()
+                )
+            },
+            "receive_delay_from_detection": {
+                LOW_LATENCY_CLOUD_TOPIC:
+                    _latency_summary_ms(cloud_offsets_ns),
+                LOW_LATENCY_MARKERS_TOPIC:
+                    _latency_summary_ms(marker_offsets_ns),
+            },
+            "fresh_track_instances": (
+                pending_instances + initialized_instances
+            ),
+            "pending_speed_instances": pending_instances,
+            "initialized_speed_instances": initialized_instances,
+            "tentative_instances": tentative_instances,
+            "confirmed_instances": confirmed_instances,
+            "coasting_instances": 0,
+            "marker_errors": [],
+            "diagnostic_contract_frames": EXPECTED_FRAMES,
+            "online_truth_topics_absent": True,
+        },
+    )
+
+
+def _validate_file_record(
+    value: Any,
+    *,
+    label: str,
+) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ContractError(f"{label} file record is not an object")
+    path = Path(str(value.get("path", ""))).resolve()
+    if not path.is_file():
+        raise ContractError(f"{label} file is missing: {path}")
+    observed = {
+        "path": str(path),
+        "size_bytes": path.stat().st_size,
+        "sha256": _sha256_file(path),
+    }
+    expected = {
+        "path": str(Path(str(value.get("path", ""))).resolve()),
+        "size_bytes": int(value.get("size_bytes", -1)),
+        "sha256": str(value.get("sha256", "")),
+    }
+    if observed != expected:
+        raise ContractError(
+            f"{label} file identity differs: {observed} != {expected}"
+        )
+    return observed
+
+
+def _validate_ui_capture_manifest(
+    *,
+    manifest_path: Path,
+    ui_bag: Path,
+    stage_b_identity: Mapping[str, Any],
+    stage_c_identity: Mapping[str, Any],
+    stage_b_acceptance: Mapping[str, Any],
+    stage_c_acceptance: Mapping[str, Any],
+    low_latency_capture_audit: Mapping[str, Any],
+) -> dict[str, Any]:
+    manifest = _load_json(manifest_path)
+    declared_digest = manifest.get("manifest_sha256")
+    unsigned_manifest = dict(manifest)
+    unsigned_manifest.pop("manifest_sha256", None)
+    observed_digest = _canonical_json_sha256(unsigned_manifest)
+    if (
+        not isinstance(declared_digest, str)
+        or declared_digest != observed_digest
+        or manifest.get("manifest_sha256_kind")
+        != "canonical_json_without_manifest_sha256"
+    ):
+        raise ContractError("UI capture manifest digest differs")
+    exact_top_level = {
+        "schema_version": 1,
+        "artifact_kind": "foxglove_ui_source_capture_manifest",
+        "evidence_scope": "FOXGLOVE_VISUALIZATION_ONLY",
+        "formal_acceptance_eligible": False,
+        "stage_c_metrics_changed": False,
+        "execution_status": "CAPTURE_COMPLETE",
+        "capture_completed": True,
+    }
+    if any(
+        manifest.get(key) != expected
+        for key, expected in exact_top_level.items()
+    ):
+        raise ContractError("UI capture manifest top-level contract differs")
+
+    expected_b_binding = {
+        "aggregate_sha256": stage_b_identity.get("aggregate_sha256"),
+        "semantic_stamp_sha256": (
+            stage_b_acceptance.get("sealed_replay", {})
+            .get("result_bag", {})
+            .get("semantic_stamp_sha256")
+        ),
+    }
+    if manifest.get("input", {}).get(
+        "stage_b_result_binding"
+    ) != expected_b_binding:
+        raise ContractError("UI capture Stage-B binding differs")
+    capture_input = manifest.get("input", {})
+    if (
+        capture_input.get("frames") != EXPECTED_FRAMES
+        or capture_input.get("windows") != EXPECTED_WINDOWS
+        or capture_input.get("frames_per_window") != FRAMES_PER_WINDOW
+        or capture_input.get("formal_stage_c_bag")
+        != stage_c_identity
+    ):
+        raise ContractError("UI capture input window/formal binding differs")
+
+    if manifest.get("output_bag_identity") != _bag_identity(ui_bag):
+        raise ContractError("UI capture output bag identity differs")
+    if (
+        str(
+            Path(
+                str(
+                    manifest.get("output_bag_identity", {}).get(
+                        "path", ""
+                    )
+                )
+            ).resolve()
+        )
+        != str(ui_bag.resolve())
+    ):
+        raise ContractError("UI capture manifest points at another bag")
+
+    accepted_source = stage_c_acceptance.get("source_identity", {})
+    runtime = manifest.get("runtime_binding", {})
+    expected_runtime = {
+        "binary_sha256": accepted_source.get("binary_sha256"),
+        "config_sha256": accepted_source.get("config_sha256"),
+        "source_manifest_sha256": accepted_source.get(
+            "source_manifest_sha256"
+        ),
+        "compiled_source_manifest_sha256": accepted_source.get(
+            "compiled_source_manifest_sha256"
+        ),
+        "source_file_count": accepted_source.get("source_file_count"),
+        "compiled_source_file_count": accepted_source.get(
+            "compiled_source_file_count"
+        ),
+        "tested_source_manifest_sha256": accepted_source.get(
+            "tested_source_manifest_sha256"
+        ),
+    }
+    observed_runtime = {
+        "binary_sha256": runtime.get("binary", {}).get("sha256"),
+        "config_sha256": runtime.get("config", {}).get("sha256"),
+        "source_manifest_sha256": runtime.get(
+            "source_manifest_sha256"
+        ),
+        "compiled_source_manifest_sha256": runtime.get(
+            "compiled_source_manifest_sha256"
+        ),
+        "source_file_count": runtime.get("source_file_count"),
+        "compiled_source_file_count": runtime.get(
+            "compiled_source_file_count"
+        ),
+        "tested_source_manifest_sha256": runtime.get(
+            "tested_source_manifest_sha256"
+        ),
+    }
+    if (
+        observed_runtime != expected_runtime
+        or runtime.get("source_matches_stage_c_acceptance") is not True
+        or runtime.get(
+            "binary_config_match_stage_c_acceptance"
+        )
+        is not True
+    ):
+        raise ContractError("UI capture frozen runtime binding differs")
+    binary_record = _validate_file_record(
+        runtime.get("binary"), label="UI capture tracker binary"
+    )
+    config_record = _validate_file_record(
+        runtime.get("config"), label="UI capture tracker config"
+    )
+    tracker_command = runtime.get("tracker_command")
+    if (
+        not isinstance(tracker_command, list)
+        or tracker_command
+        != [
+            binary_record["path"],
+            "--ros-args",
+            "--params-file",
+            config_record["path"],
+            "-p",
+            "use_sim_time:=true",
+        ]
+    ):
+        raise ContractError("UI capture tracker command binding differs")
+
+    replay = manifest.get("replay_contract", {})
+    if (
+        replay.get("online_truth_used") is not False
+        or replay.get("recorded_topic_types")
+        != dict(sorted(UI_CAPTURE_TOPIC_TYPES.items()))
+        or replay.get("input_topics")
+        != [
+            "/clock",
+            DETECTION_TOPIC,
+            "/lidar_detection/segmentation_latency_ms",
+            "/lidar_detection/vehicle_detection_latency_ms",
+            "/lidar_detection/vehicle_detection_total_latency_ms",
+        ]
+    ):
+        raise ContractError("UI capture replay/truth contract differs")
+
+    sequences, observed_types = _serialized_topic_sequences(
+        ui_bag, tuple(sorted(UI_CAPTURE_TOPIC_TYPES))
+    )
+    if observed_types != UI_CAPTURE_TOPIC_TYPES:
+        raise ContractError("UI capture live topic/type set differs")
+    observed_counts = {
+        topic: len(messages)
+        for topic, messages in sorted(sequences.items())
+    }
+    expected_counts = {
+        topic: (13948 if topic == "/clock" else EXPECTED_FRAMES)
+        for topic in UI_CAPTURE_TOPIC_TYPES
+    }
+    observed_hashes = {
+        topic: _serialized_sequence_sha256(messages)
+        for topic, messages in sorted(sequences.items())
+    }
+    capture_audit = manifest.get("capture_audit", {})
+    if (
+        capture_audit.get("accepted") is not True
+        or capture_audit.get("topic_types")
+        != dict(sorted(UI_CAPTURE_TOPIC_TYPES.items()))
+        or capture_audit.get("topic_counts")
+        != dict(sorted(expected_counts.items()))
+        or observed_counts != dict(sorted(expected_counts.items()))
+        or capture_audit.get("reader_message_count")
+        != sum(expected_counts.values())
+        or capture_audit.get(
+            "topic_serialized_sequence_sha256"
+        )
+        != observed_hashes
+        or capture_audit.get("metadata_counts")
+        != _metadata_count_summary(ui_bag)
+        or capture_audit.get("truth_topics_absent")
+        != ["/transponder/in", "/perception/tracked_objects"]
+    ):
+        raise ContractError("UI capture exact content audit differs")
+    expected_semantic_digest = expected_b_binding[
+        "semantic_stamp_sha256"
+    ]
+    if (
+        capture_audit.get("semantic_stamp_sha256")
+        != expected_semantic_digest
+        or capture_audit.get("semantic_stamps_equal_stage_b") is not True
+        or capture_audit.get("diagnostics_contract")
+        != {
+            "adapter_errors": 0,
+            "expected_forward_gap_resets": 4,
+            "processing_errors": 0,
+        }
+    ):
+        raise ContractError("UI capture semantic/diagnostic audit differs")
+
+    manifest_low = capture_audit.get("low_latency", {})
+    exact_low_keys = (
+        "frames",
+        "semantic_stamps_equal_formal",
+        "canonical_deterministic_payloads_equal_formal",
+        "comparison_topic_sequence_sha256",
+        "low_latency_topic_sequence_sha256",
+        "receive_delay_from_detection",
+        "fresh_track_instances",
+        "pending_speed_instances",
+        "initialized_speed_instances",
+        "tentative_instances",
+        "confirmed_instances",
+        "coasting_instances",
+        "marker_errors",
+        "diagnostic_contract_frames",
+        "online_truth_topics_absent",
+    )
+    if {
+        key: manifest_low.get(key) for key in exact_low_keys
+    } != {
+        key: low_latency_capture_audit.get(key)
+        for key in exact_low_keys
+    }:
+        raise ContractError("UI capture low-latency audit differs")
+
+    error_scan = manifest.get("error_scan", {})
+    if (
+        error_scan.get("accepted") is not True
+        or error_scan.get("blocking_findings") != []
+    ):
+        raise ContractError("UI capture runtime error scan is not clean")
+    processes = manifest.get("processes")
+    if (
+        not isinstance(processes, Mapping)
+        or set(processes) != {"tracker", "recorder", "player"}
+    ):
+        raise ContractError("UI capture process set differs")
+    for name, process in processes.items():
+        if (
+            not isinstance(process, Mapping)
+            or process.get("return_code") not in (-2, 0, 130)
+            or not isinstance(process.get("command"), list)
+            or not process.get("command")
+        ):
+            raise ContractError(f"UI capture {name} process differs")
+        _validate_file_record(
+            process.get("log"), label=f"UI capture {name} log"
+        )
+    provenance = manifest.get("provenance", {})
+    if re.fullmatch(r"[0-9a-f]{40}", str(provenance.get("git_head"))) is None:
+        raise ContractError("UI capture Git provenance is malformed")
+    _validate_file_record(
+        provenance.get("runner"), label="UI capture runner"
+    )
+    return {
+        "path": str(manifest_path.resolve()),
+        "file_sha256": _sha256_file(manifest_path),
+        "manifest_sha256": declared_digest,
+        "artifact_kind": manifest["artifact_kind"],
+        "evidence_scope": manifest["evidence_scope"],
+        "formal_acceptance_eligible": False,
+        "capture_completed": True,
+        "git_head": provenance.get("git_head"),
+        "ros_domain_id": provenance.get("ros_domain_id"),
+        "output_bag_identity": manifest["output_bag_identity"],
+        "runtime_binding": observed_runtime,
+        "topic_counts": dict(sorted(observed_counts.items())),
+        "topic_serialized_sequence_sha256": observed_hashes,
+        "receive_delay_from_detection": manifest_low[
+            "receive_delay_from_detection"
+        ],
+        "fresh_track_instances": manifest_low[
+            "fresh_track_instances"
+        ],
+        "pending_speed_instances": manifest_low[
+            "pending_speed_instances"
+        ],
+        "initialized_speed_instances": manifest_low[
+            "initialized_speed_instances"
+        ],
+        "coasting_instances": manifest_low["coasting_instances"],
+        "process_logs_verified": True,
+        "blocking_runtime_errors": 0,
+    }
+
+
+def _read_path_triplets(
+    raw_bag: Path,
+) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
     from nav_msgs.msg import Path as PathMessage
     from rclpy.serialization import deserialize_message
 
@@ -775,6 +1820,9 @@ def _read_path_triplets(raw_bag: Path) -> dict[int, dict[str, Any]]:
         label="raw Laguna path bag",
     )
     by_stamp: dict[int, dict[str, Any]] = defaultdict(dict)
+    serialized_by_topic: dict[str, list[bytes]] = {
+        topic: [] for topic in PATH_TOPICS
+    }
     while reader.has_next():
         topic, serialized, _ = reader.read_next()
         message = deserialize_message(serialized, PathMessage)
@@ -783,7 +1831,26 @@ def _read_path_triplets(raw_bag: Path) -> dict[int, dict[str, Any]]:
             raise ContractError(f"duplicate raw Path at {stamp}:{topic}")
         if message.header.frame_id != MAP_FRAME:
             raise ContractError(f"raw Path is not in map: {topic}")
+        if not message.poses:
+            raise ContractError(f"raw Path is empty: {topic}:{stamp}")
+        for index, pose in enumerate(message.poses):
+            values = (
+                float(pose.pose.position.x),
+                float(pose.pose.position.y),
+                float(pose.pose.position.z),
+                float(pose.pose.orientation.x),
+                float(pose.pose.orientation.y),
+                float(pose.pose.orientation.z),
+                float(pose.pose.orientation.w),
+            )
+            if pose.header.frame_id != MAP_FRAME or not all(
+                math.isfinite(value) for value in values
+            ):
+                raise ContractError(
+                    f"raw Path geometry differs: {topic}:{stamp}:{index}"
+                )
         by_stamp[stamp][topic] = message
+        serialized_by_topic[topic].append(bytes(serialized))
     complete = {
         stamp: messages
         for stamp, messages in by_stamp.items()
@@ -791,7 +1858,22 @@ def _read_path_triplets(raw_bag: Path) -> dict[int, dict[str, Any]]:
     }
     if not complete:
         raise ContractError("raw Laguna bag has no complete path triplet")
-    return complete
+    return (
+        complete,
+        {
+            "bag_path": str(raw_bag.resolve()),
+            "complete_triplets": len(complete),
+            "source_topic_message_counts": {
+                topic: len(messages)
+                for topic, messages in sorted(serialized_by_topic.items())
+            },
+            "source_topic_sequence_sha256": {
+                topic: _serialized_sequence_sha256(messages)
+                for topic, messages in sorted(serialized_by_topic.items())
+            },
+            "geometry_validation": "NONEMPTY_FINITE_MAP_FRAME",
+        },
+    )
 
 
 def _retime_path(message: Any, stamp_ns: int) -> Any:
@@ -827,15 +1909,23 @@ def _validate_inputs(
         raise ContractError("Stage-C compact acceptance does not allow commit")
     stage_b_identity = directory_identity(stage_b_bag.resolve())
     stage_c_identity = _bag_identity(stage_c_bag)
+    sealed_b = stage_b_acceptance.get("sealed_replay", {})
+    formal_c = stage_c_acceptance.get("formal_replay", {})
+    if (
+        sealed_b.get("frames") != EXPECTED_FRAMES
+        or sealed_b.get("windows") != EXPECTED_WINDOWS
+        or sealed_b.get("frames_per_window") != FRAMES_PER_WINDOW
+        or formal_c.get("frames") != EXPECTED_FRAMES
+        or formal_c.get("windows") != EXPECTED_WINDOWS
+        or formal_c.get("frames_per_window") != FRAMES_PER_WINDOW
+    ):
+        raise ContractError(
+            "accepted Stage-B/Stage-C sealed600 window contract differs"
+        )
     expected_b = (
-        stage_b_acceptance.get("formal_replay", {})
-        .get("result_bag", {})
-        .get("aggregate_sha256")
+        sealed_b.get("result_bag", {}).get("aggregate_sha256")
     )
-    expected_c = (
-        stage_c_acceptance.get("formal_replay", {})
-        .get("aggregate_sha256")
-    )
+    expected_c = formal_c.get("aggregate_sha256")
     if stage_b_identity["aggregate_sha256"] != expected_b:
         raise ContractError("live Stage-B bag identity differs from acceptance")
     if stage_c_identity["aggregate_sha256"] != expected_c:
@@ -858,7 +1948,7 @@ def _validate_inputs(
         raise ContractError("Stage-B evaluation is not bound to Stage-B bag")
     frames = stage_b_evaluation.get("frames")
     if not isinstance(frames, list) or len(frames) != EXPECTED_FRAMES:
-        raise ContractError("Stage-B evaluation does not contain 960 frames")
+        raise ContractError("Stage-B evaluation does not contain 600 frames")
     stamps = [int(frame.get("stamp_ns", -1)) for frame in frames]
     if stamps != sorted(stamps):
         raise ContractError("Stage-B evaluation stamps are not ordered")
@@ -933,7 +2023,10 @@ def _audit_output(
     output_bag: Path,
     *,
     expected_types: Mapping[str, str],
+    expected_counts: Mapping[str, int],
     expected_detection_stamps: Sequence[int],
+    expected_low_latency_sequence_sha256: Mapping[str, str],
+    expected_low_latency_receive_delay: Mapping[str, Mapping[str, Any]],
     layout: Mapping[str, Any],
 ) -> dict[str, Any]:
     from rclpy.serialization import deserialize_message
@@ -948,6 +2041,8 @@ def _audit_output(
     counts: Counter[str] = Counter()
     detection_marker_stamps: list[int] = []
     reference_marker_stamps: list[int] = []
+    reference_resolved_frames = 0
+    detection_heading_labels: Counter[str] = Counter()
     marker_failures: list[str] = []
     confirmed_tracks_by_stamp: dict[
         int, dict[tuple[int, int], dict[str, float]]
@@ -956,9 +2051,72 @@ def _audit_output(
         int, dict[tuple[int, int], dict[str, float]]
     ] = {}
     confirmed_visualization_errors: list[str] = []
+    all_tracks_by_stamp: dict[
+        int, dict[tuple[int, int], dict[str, Any]]
+    ] = {}
+    low_tracks_by_stamp: dict[
+        int, dict[tuple[int, int], dict[str, Any]]
+    ] = {}
+    low_markers_by_stamp: dict[int, Any] = {}
+    low_latency_errors: list[str] = []
+    detection_receive_by_stamp: dict[int, int] = {}
+    low_receive_by_topic: dict[str, dict[int, int]] = {
+        topic: {} for topic in LOW_LATENCY_COPY_TOPICS
+    }
+    low_serialized_sequences: dict[str, list[bytes]] = {
+        topic: [] for topic in LOW_LATENCY_COPY_TOPICS
+    }
     while reader.has_next():
-        topic, serialized, _ = reader.read_next()
+        topic, serialized, receive_ns = reader.read_next()
         counts[topic] += 1
+        if topic == DETECTION_TOPIC:
+            message = deserialize_message(serialized, PointCloud2)
+            stamp = _stamp_ns(message.header)
+            if stamp in detection_receive_by_stamp:
+                low_latency_errors.append(
+                    f"{stamp}:{topic}:duplicate receive stamp"
+                )
+            else:
+                detection_receive_by_stamp[stamp] = int(receive_ns)
+            continue
+        if topic in (ALL_TRACKS_TOPIC, LOW_LATENCY_CLOUD_TOPIC):
+            message = deserialize_message(serialized, PointCloud2)
+            stamp = _stamp_ns(message.header)
+            target = (
+                all_tracks_by_stamp
+                if topic == ALL_TRACKS_TOPIC
+                else low_tracks_by_stamp
+            )
+            if stamp in target:
+                low_latency_errors.append(f"{stamp}:{topic}:duplicate")
+                continue
+            try:
+                target[stamp] = decode_track_state_records(
+                    message,
+                    require_current_association=(
+                        topic == LOW_LATENCY_CLOUD_TOPIC
+                    ),
+                )
+            except ContractError as error:
+                low_latency_errors.append(f"{stamp}:{topic}:{error}")
+            if topic == LOW_LATENCY_CLOUD_TOPIC:
+                low_receive_by_topic[topic][stamp] = int(receive_ns)
+                low_serialized_sequences[topic].append(bytes(serialized))
+            continue
+        if topic == LOW_LATENCY_MARKERS_TOPIC:
+            message = deserialize_message(serialized, MarkerArray)
+            stamp = (
+                _stamp_ns(message.markers[0].header)
+                if message.markers
+                else -1
+            )
+            if stamp in low_markers_by_stamp:
+                low_latency_errors.append(f"{stamp}:{topic}:duplicate")
+            else:
+                low_markers_by_stamp[stamp] = message
+                low_receive_by_topic[topic][stamp] = int(receive_ns)
+                low_serialized_sequences[topic].append(bytes(serialized))
+            continue
         if topic == TRACKED_CLOUD_TOPIC:
             message = deserialize_message(serialized, PointCloud2)
             stamp = _stamp_ns(message.header)
@@ -1011,6 +2169,13 @@ def _audit_output(
                 marker_failures.append(f"{topic}:{stamp}:non-map marker")
         if topic == DETECTION_MARKERS_TOPIC:
             detection_marker_stamps.append(stamp)
+            for marker in message.markers:
+                if marker.type != Marker.TEXT_VIEW_FACING:
+                    continue
+                if "YAW=TRACK" in marker.text:
+                    detection_heading_labels["YAW=TRACK"] += 1
+                elif "YAW=VAR" in marker.text:
+                    detection_heading_labels["YAW=VAR"] += 1
         else:
             reference_marker_stamps.append(stamp)
             labels = [
@@ -1022,6 +2187,8 @@ def _audit_output(
                 "REF id10 | transponder-derived | offline only"
             ]:
                 marker_failures.append(f"{topic}:{stamp}:reference label")
+            if labels:
+                reference_resolved_frames += 1
     for stamp in expected_detection_stamps:
         tracks = confirmed_tracks_by_stamp.get(int(stamp))
         markers = confirmed_markers_by_stamp.get(int(stamp))
@@ -1031,13 +2198,79 @@ def _audit_output(
             f"{stamp}:{failure}"
             for failure in confirmed_visualization_failures(tracks, markers)
         )
+        all_records = all_tracks_by_stamp.get(int(stamp))
+        low_records = low_tracks_by_stamp.get(int(stamp))
+        low_marker_message = low_markers_by_stamp.get(int(stamp))
+        if (
+            all_records is None
+            or low_records is None
+            or low_marker_message is None
+        ):
+            continue
+        expected_low = {
+            key: record
+            for key, record in all_records.items()
+            if bool(record["associated"])
+        }
+        if set(low_records) != set(expected_low):
+            low_latency_errors.append(
+                f"{stamp}:fresh/all-track composite IDs disagree"
+            )
+        else:
+            for key, record in low_records.items():
+                if record["raw_point"] != expected_low[key]["raw_point"]:
+                    low_latency_errors.append(
+                        f"{stamp}:{key}:fresh/all-track payload differs"
+                    )
+        low_latency_errors.extend(
+            f"{stamp}:{failure}"
+            for failure in low_latency_visualization_failures(
+                low_records, low_marker_message
+            )
+        )
     metadata_counts = _metadata_count_summary(output_bag)
     reader_message_count = sum(counts.values())
     expected_stamps = list(expected_detection_stamps)
     confirmed_instances = sum(
         len(records) for records in confirmed_tracks_by_stamp.values()
     )
+    low_latency_instances = sum(
+        len(records) for records in low_tracks_by_stamp.values()
+    )
+    low_latency_pending_instances = sum(
+        not bool(record["kinematics_initialized"])
+        for records in low_tracks_by_stamp.values()
+        for record in records.values()
+    )
+    observed_low_latency_sequence_sha256 = {
+        topic: _serialized_sequence_sha256(messages)
+        for topic, messages in sorted(low_serialized_sequences.items())
+    }
+    observed_low_latency_receive_delay: dict[str, dict[str, Any]] = {}
+    if list(detection_receive_by_stamp) == expected_stamps:
+        for topic in LOW_LATENCY_COPY_TOPICS:
+            receive_by_stamp = low_receive_by_topic[topic]
+            if list(receive_by_stamp) != expected_stamps:
+                continue
+            offsets_ns = [
+                receive_by_stamp[stamp]
+                - detection_receive_by_stamp[stamp]
+                for stamp in expected_stamps
+            ]
+            observed_low_latency_receive_delay[topic] = (
+                _latency_summary_ms(offsets_ns)
+            )
     checks = {
+        "topic_set_exact": (
+            set(observed_types) == set(expected_types)
+        ),
+        "topic_counts_exact": (
+            dict(sorted(counts.items()))
+            == {
+                topic: int(count)
+                for topic, count in sorted(expected_counts.items())
+            }
+        ),
         "detection_markers_one_per_input": (
             detection_marker_stamps == expected_stamps
         ),
@@ -1060,6 +2293,30 @@ def _audit_output(
         ),
         "all_confirmed_tracks_have_position_velocity_speed_markers": (
             confirmed_instances > 0 and not confirmed_visualization_errors
+        ),
+        "low_latency_clouds_one_per_input": (
+            list(low_tracks_by_stamp) == expected_stamps
+        ),
+        "low_latency_markers_one_per_input": (
+            list(low_markers_by_stamp) == expected_stamps
+        ),
+        "all_low_latency_tracks_are_fresh_and_visualized": (
+            low_latency_instances > 0
+            and low_latency_pending_instances > 0
+            and not low_latency_errors
+        ),
+        "low_latency_serialized_bytes_preserved": (
+            observed_low_latency_sequence_sha256
+            == dict(expected_low_latency_sequence_sha256)
+        ),
+        "low_latency_receive_offsets_preserved": all(
+            observed_low_latency_receive_delay.get(topic, {}).get(
+                "offset_sequence_sha256"
+            )
+            == expected_low_latency_receive_delay.get(topic, {}).get(
+                "offset_sequence_sha256"
+            )
+            for topic in LOW_LATENCY_COPY_TOPICS
         ),
         "layout_visible_topics_present": (
             _layout_required_topics(layout) <= set(observed_types)
@@ -1087,6 +2344,8 @@ def _audit_output(
         failures.extend(marker_failures[:20])
     if confirmed_visualization_errors:
         failures.extend(confirmed_visualization_errors[:20])
+    if low_latency_errors:
+        failures.extend(low_latency_errors[:20])
     return {
         "accepted": not failures,
         "checks": checks,
@@ -1105,6 +2364,32 @@ def _audit_output(
             ],
             "speed_units": ["m/s", "km/h"],
         },
+        "detection_visualization": {
+            "heading_labels": dict(sorted(detection_heading_labels.items())),
+            "legacy_ambiguous_REF": 0,
+        },
+        "reference_visualization": {
+            "resolved_frames": reference_resolved_frames,
+            "clear_only_frames": (
+                len(reference_marker_stamps) - reference_resolved_frames
+            ),
+        },
+        "low_latency_visualization": {
+            "instances": low_latency_instances,
+            "pending_speed_instances": low_latency_pending_instances,
+            "errors": low_latency_errors[:20],
+            "required_namespaces": [
+                "stage_c_low_latency_position_ring",
+                "stage_c_low_latency_velocity",
+                "stage_c_low_latency_state_label",
+            ],
+            "freshness": "associated-current-frame",
+            "coasting_instances": 0,
+            "serialized_sequence_sha256":
+                observed_low_latency_sequence_sha256,
+            "receive_delay_from_detection":
+                observed_low_latency_receive_delay,
+        },
         "required_layout_topics": sorted(_layout_required_topics(layout)),
     }
 
@@ -1113,6 +2398,8 @@ def build_demo_bag(
     *,
     stage_b_bag: Path,
     stage_c_bag: Path,
+    stage_c_ui_bag: Path,
+    stage_c_ui_capture_path: Path,
     raw_bag: Path,
     stage_b_acceptance_path: Path,
     stage_c_acceptance_path: Path,
@@ -1125,7 +2412,6 @@ def build_demo_bag(
         deserialize_message,
         serialize_message,
     )
-    from rosidl_runtime_py.utilities import get_message
     from sensor_msgs.msg import PointCloud2
 
     if output_bag.exists():
@@ -1150,7 +2436,28 @@ def build_demo_bag(
         stage_b_acceptance["wire_contract"]["vehicle_width_m"]
     )
     stage_b_join, stage_b_join_types = _read_stage_b_join(stage_b_bag)
-    path_triplets = _read_path_triplets(raw_bag)
+    path_triplets, path_source_audit = _read_path_triplets(raw_bag)
+    expected_stamps = [
+        int(frame_report["stamp_ns"]) for frame_report in frame_reports
+    ]
+    (
+        low_latency_join,
+        low_latency_types,
+        low_latency_capture_audit,
+    ) = _read_low_latency_join(
+        formal_bag=stage_c_bag,
+        ui_bag=stage_c_ui_bag,
+        expected_stamps=expected_stamps,
+    )
+    ui_capture_manifest_evidence = _validate_ui_capture_manifest(
+        manifest_path=stage_c_ui_capture_path,
+        ui_bag=stage_c_ui_bag,
+        stage_b_identity=stage_b_identity,
+        stage_c_identity=stage_c_identity,
+        stage_b_acceptance=stage_b_acceptance,
+        stage_c_acceptance=stage_c_acceptance,
+        low_latency_capture_audit=low_latency_capture_audit,
+    )
 
     reader = _open_reader(stage_c_bag, STAGE_C_COPY_TOPICS)
     stage_c_types = _topic_types(reader)
@@ -1158,7 +2465,7 @@ def build_demo_bag(
         "/clock": "rosgraph_msgs/msg/Clock",
         DETECTION_TOPIC: "sensor_msgs/msg/PointCloud2",
         TRACKED_CLOUD_TOPIC: "sensor_msgs/msg/PointCloud2",
-        "/lidar_detection/tracked_vehicles_all": "sensor_msgs/msg/PointCloud2",
+        ALL_TRACKS_TOPIC: "sensor_msgs/msg/PointCloud2",
         "/lidar_detection/tracked_vehicle_poses":
             "geometry_msgs/msg/PoseArray",
         TRACKED_MARKERS_TOPIC: "visualization_msgs/msg/MarkerArray",
@@ -1187,6 +2494,7 @@ def build_demo_bag(
     output_types = {
         **expected_stage_c_types,
         **stage_b_join_types,
+        **low_latency_types,
         **GENERATED_TOPIC_TYPES,
     }
     for topic, message_type in sorted(output_types.items()):
@@ -1196,7 +2504,9 @@ def build_demo_bag(
 
     detection_stamps: list[int] = []
     copied_counts: Counter[str] = Counter()
+    copied_low_latency_counts: Counter[str] = Counter()
     detection_ordinal = 0
+    selected_path_sources: list[dict[str, int]] = []
     while reader.has_next():
         topic, serialized, receive_ns = reader.read_next()
         writer.write(topic, serialized, receive_ns)
@@ -1204,7 +2514,7 @@ def build_demo_bag(
         if topic != DETECTION_TOPIC:
             continue
         if detection_ordinal >= EXPECTED_FRAMES:
-            raise ContractError("Stage-C formal bag has more than 960 frames")
+            raise ContractError("Stage-C formal bag has more than 600 frames")
         cloud = deserialize_message(serialized, PointCloud2)
         stamp = _stamp_ns(cloud.header)
         expected_stamp = int(frame_reports[detection_ordinal]["stamp_ns"])
@@ -1222,6 +2532,20 @@ def build_demo_bag(
                     f"missing Stage-B join message {join_topic}:{stamp}"
                 )
             writer.write(join_topic, joined, receive_ns)
+        for low_latency_topic in LOW_LATENCY_COPY_TOPICS:
+            joined = low_latency_join[low_latency_topic].get(stamp)
+            if joined is None:
+                raise ContractError(
+                    "missing Stage-C low-latency join message "
+                    f"{low_latency_topic}:{stamp}"
+                )
+            serialized_low, receive_offset_ns = joined
+            writer.write(
+                low_latency_topic,
+                serialized_low,
+                int(receive_ns) + int(receive_offset_ns),
+            )
+            copied_low_latency_counts[low_latency_topic] += 1
 
         detection_markers = make_detection_markers(cloud)
         writer.write(
@@ -1243,6 +2567,12 @@ def build_demo_bag(
 
         if detection_ordinal % FRAMES_PER_WINDOW == 0:
             path_stamp = choose_nearest_path_stamp(stamp, path_triplets)
+            selected_path_sources.append(
+                {
+                    "target_detection_stamp_ns": stamp,
+                    "source_path_stamp_ns": path_stamp,
+                }
+            )
             for path_topic in PATH_TOPICS:
                 path_message = _retime_path(
                     path_triplets[path_stamp][path_topic], stamp
@@ -1256,26 +2586,50 @@ def build_demo_bag(
 
     if detection_ordinal != EXPECTED_FRAMES:
         raise ContractError(
-            f"Stage-C formal detection frames {detection_ordinal} != 960"
+            f"Stage-C formal detection frames {detection_ordinal} != 600"
         )
     del writer
     metadata_normalization = normalize_single_file_metadata_count(output_bag)
 
+    expected_output_counts = {
+        **{topic: int(count) for topic, count in copied_counts.items()},
+        **{topic: EXPECTED_FRAMES for topic in STAGE_B_JOIN_TOPICS},
+        **{topic: EXPECTED_FRAMES for topic in LOW_LATENCY_COPY_TOPICS},
+        DETECTION_MARKERS_TOPIC: EXPECTED_FRAMES,
+        REFERENCE_MARKERS_TOPIC: EXPECTED_FRAMES,
+        **{topic: EXPECTED_WINDOWS for topic in PATH_TOPICS},
+    }
     audit = _audit_output(
         output_bag,
         expected_types=output_types,
+        expected_counts=expected_output_counts,
         expected_detection_stamps=detection_stamps,
+        expected_low_latency_sequence_sha256=(
+            low_latency_capture_audit[
+                "low_latency_topic_sequence_sha256"
+            ]
+        ),
+        expected_low_latency_receive_delay=(
+            low_latency_capture_audit[
+                "receive_delay_from_detection"
+            ]
+        ),
         layout=layout,
     )
     output_identity = _bag_identity(output_bag)
     report = {
         "schema_version": 1,
         "artifact_kind": "laguna_foxglove_abc_demo_bag",
+        "evidence_scope": "FOXGLOVE_VISUALIZATION_ONLY",
+        "formal_acceptance_eligible": False,
+        "stage_c_metrics_changed": False,
         "accepted": bool(audit["accepted"]),
         "failures": list(audit["failures"]),
         "input_evidence": {
             "stage_b_bag": stage_b_identity,
             "stage_c_bag": stage_c_identity,
+            "stage_c_ui_capture": ui_capture_manifest_evidence,
+            "stage_c_ui_content": low_latency_capture_audit,
             "stage_b_acceptance_sha256": _sha256_file(
                 stage_b_acceptance_path
             ),
@@ -1285,6 +2639,12 @@ def build_demo_bag(
             "stage_b_evaluation_sha256": stage_b_evaluation_sha256,
             "raw_path_bag": str(raw_bag.resolve()),
             "raw_path_topics_only": list(PATH_TOPICS),
+            "raw_path_evidence": {
+                **path_source_audit,
+                "selected_triplets": selected_path_sources,
+                "selected_triplets_sha256":
+                    _canonical_json_sha256(selected_path_sources),
+            },
         },
         "layout": {
             "path": str(layout_path.resolve()),
@@ -1307,6 +2667,9 @@ def build_demo_bag(
         "output_bag": output_identity,
         "metadata_normalization": metadata_normalization,
         "copied_stage_c_counts": dict(sorted(copied_counts.items())),
+        "copied_low_latency_counts": dict(
+            sorted(copied_low_latency_counts.items())
+        ),
         "audit": audit,
     }
     if not report["accepted"]:
@@ -1332,6 +2695,16 @@ def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage-b-bag", type=Path, required=True)
     parser.add_argument("--stage-c-bag", type=Path, required=True)
+    parser.add_argument("--stage-c-ui-bag", type=Path, required=True)
+    parser.add_argument(
+        "--stage-c-ui-capture",
+        type=Path,
+        required=True,
+        help=(
+            "completed truth-free UI capture manifest bound to "
+            "--stage-c-ui-bag"
+        ),
+    )
     parser.add_argument("--raw-bag", type=Path, required=True)
     parser.add_argument(
         "--stage-b-acceptance",
@@ -1364,9 +2737,15 @@ def argument_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = argument_parser().parse_args(argv)
     try:
+        if arguments.output_report.exists():
+            raise FileExistsError(
+                f"refusing to overwrite {arguments.output_report.resolve()}"
+            )
         report = build_demo_bag(
             stage_b_bag=arguments.stage_b_bag,
             stage_c_bag=arguments.stage_c_bag,
+            stage_c_ui_bag=arguments.stage_c_ui_bag,
+            stage_c_ui_capture_path=arguments.stage_c_ui_capture,
             raw_bag=arguments.raw_bag,
             stage_b_acceptance_path=arguments.stage_b_acceptance,
             stage_c_acceptance_path=arguments.stage_c_acceptance,
@@ -1374,6 +2753,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             layout_path=arguments.layout,
             output_bag=arguments.output_bag,
         )
+        _write_json_atomic_new(arguments.output_report, report)
     except (
         ContractError,
         FileExistsError,
@@ -1384,11 +2764,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     ) as error:
         print(f"Foxglove demo build failed: {error}", file=sys.stderr)
         return 1
-    arguments.output_report.parent.mkdir(parents=True, exist_ok=True)
-    arguments.output_report.write_text(
-        json.dumps(report, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
     print(
         json.dumps(
             {

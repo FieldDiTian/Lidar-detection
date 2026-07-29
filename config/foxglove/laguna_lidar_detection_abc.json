@@ -11,8 +11,8 @@
           0
         ],
         "targetOffset": [
-          230,
-          -780,
+          540,
+          -710,
           0
         ],
         "targetOrientation": [
@@ -67,8 +67,23 @@
           "visible": true,
           "showOutlines": true
         },
-        "/lidar_detection/tracked_vehicle_markers": {
+        "/lidar_detection/tracked_vehicle_low_latency_markers": {
           "visible": true,
+          "showOutlines": true,
+          "namespaces": {
+            "stage_c_low_latency_position_ring": {
+              "visible": true
+            },
+            "stage_c_low_latency_velocity": {
+              "visible": true
+            },
+            "stage_c_low_latency_state_label": {
+              "visible": true
+            }
+          }
+        },
+        "/lidar_detection/tracked_vehicle_markers": {
+          "visible": false,
           "showOutlines": true,
           "namespaces": {
             "stage_c_position_ring": {
@@ -97,6 +112,12 @@
           "pointSize": 5,
           "colorMode": "flat",
           "flatColor": "#a33de3ff"
+        },
+        "/lidar_detection/tracked_vehicles_low_latency": {
+          "visible": false,
+          "pointSize": 7,
+          "colorMode": "flat",
+          "flatColor": "#ffb51bff"
         },
         "/lidar_detection/tracked_vehicles_prediction": {
           "visible": false,
@@ -146,8 +167,8 @@
           "lineWidth": 1,
           "color": "#48566b80",
           "position": [
-            230,
-            -780,
+            540,
+            -710,
             0
           ],
           "rotation": [
@@ -168,7 +189,7 @@
       },
       "synchronize": true,
       "imageMode": {},
-      "foxglovePanelTitle": "Laguna A/B/C — LOCAL E#:ID# tracks; REF id10 offline only"
+      "foxglovePanelTitle": "Laguna LIVE — fresh associated tracks; pending speed is explicit"
     },
     "Plot!confirmed_position": {
       "title": "Plot",
@@ -197,7 +218,7 @@
       "xAxisVal": "timestamp",
       "sidebarDimension": 260,
       "followingViewWidth": 30,
-      "foxglovePanelTitle": "Confirmed LOCAL track positions — no semantic assignment"
+      "foxglovePanelTitle": "Paper-confirmed Mc=6 positions (delayed comparison)"
     },
     "Plot!pipeline_latency": {
       "title": "Plot",
@@ -272,7 +293,7 @@
       "activeTabIdx": 0,
       "tabs": [
         {
-          "title": "Detection & tracking",
+          "title": "Live detection & tracking",
           "layout": {
             "first": "3D!laguna_abc",
             "second": {
@@ -304,6 +325,9 @@
   },
   "globalVariables": {
     "fixed_frame": "map",
+    "low_latency_policy": "UI-only tracks are associated in the current frame; no coasting ghosts or online truth",
+    "pending_speed_policy": "TENTATIVE speed=pending has no velocity arrow until position-history initialization",
+    "confirmed_policy": "Paper-aligned confirmed Mc=6 topics remain available as a delayed comparison layer",
     "reference_policy": "id10 is a transponder-derived visualization reference only",
     "open_world_policy": "Unmatched tracks remain unresolved open-world objects",
     "track_id_policy": "E#:ID# is an epoch-local tracker ID, never a transponder car_id"

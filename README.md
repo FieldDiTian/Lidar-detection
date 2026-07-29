@@ -65,20 +65,23 @@ See [the methodology alignment](docs/methodology_alignment.md) for the frozen
 paper interpretation, measured Laguna input contract, known evidence gaps, and
 stage gates.
 
-Current status: **Stages A, B, and C have passed their separate engineering
-checkpoints.** Stage A's accepted corrective sequence ends at `f564c58`;
-Stage B's accepted optimized checkpoint is `bf61bd1`. Stage C's planar CVTR
-EKF, Mahalanobis/Hungarian association, M/N lifecycle, sensor-time reset
-contract, point-count update uncertainty, and canonical map-frame outputs pass
-the sealed Laguna replay and tested-source gates. See the
+Current status: **Stages A, B, and C and the real Foxglove replay panel have
+passed their separate engineering checkpoints.** Stage A's accepted corrective
+sequence ends at `f564c58`; Stage B's accepted optimized checkpoint is
+`bf61bd1`; Stage C's accepted accuracy/latency checkpoint is `b9694fc`.
+Stage C's planar CVTR EKF, Mahalanobis/Hungarian association, M/N lifecycle,
+sensor-time reset contract, point-count update uncertainty, and canonical
+map-frame outputs pass the sealed Laguna replay and tested-source gates. See the
 [Stage A](docs/stage_a_acceptance.md),
 [Stage B](docs/stage_b_acceptance.md), and
 [Stage C](docs/stage_c_acceptance.md) acceptance records.
 
 The Stage C checkpoint adds separate truth-free low-latency Foxglove topics
 that show a first-hit tentative position and suppress coasting ghosts without
-changing the paper-aligned confirmed stream. Requalification of the saved
-Foxglove layout and its real replay data flow is the next gated step.
+changing the paper-aligned confirmed stream. The saved layout, exact v9 demo
+bag, real bridge subscriptions, advancing ROS clock, exact bag-bound marker
+payloads, and Foxglove Desktop canvases were independently verified. See the
+[Foxglove acceptance record](docs/foxglove_acceptance.md).
 
 The final Section V comparison remains honestly `COMPARISON_SHORTFALL`.
 Position and speed gates pass, but raw confirmed tracking probability is
@@ -87,10 +90,41 @@ Position and speed gates pass, but raw confirmed tracking probability is
 
 ## Foxglove A/B/C replay
 
-The prior v4 panel is preserved in
-[the Foxglove acceptance record](docs/foxglove_acceptance.md), but it is not
-evidence for the new low-latency topics. The updated build/replay command and
-GUI proof will be published only after that separate requalification passes.
+The committed layout defaults to the fresh, currently associated
+`/lidar_detection/tracked_vehicle_low_latency_markers` stream. A first-hit
+track is shown at its measured position as `TENTATIVE speed=pending` and has no
+invented velocity arrow. Once two-position kinematics are available, the label
+contains speed/course and the velocity arrow is enabled. Coasting tracks are
+not published on this UI-only stream. The paper-aligned `Mc=6` confirmed stream
+remains available as a hidden delayed-comparison layer.
+
+The self-contained replay artifact is:
+
+```text
+foxglove_artifacts/laguna_lidar_detection_abc_demo_b9694fc_v9
+```
+
+It contains 21 exact topics and 24,163 messages over 7.487720992 seconds. The
+artifact is intentionally ignored by Git; rebuild it with the command in the
+[Foxglove acceptance record](docs/foxglove_acceptance.md). Start the local-only
+bridge and slow looped replay with:
+
+```bash
+cd /home/roar/Documents/Lidar-detection
+source /opt/ros/jazzy/setup.bash
+source /home/roar/Documents/perception-ws/install/setup.bash
+source /home/roar/Documents/race_common/install/setup.bash
+source install/setup.bash
+
+export ROS_DOMAIN_ID=181
+ros2 launch lidar_detection laguna_foxglove_demo.launch.py \
+  bag:=/home/roar/Documents/Lidar-detection/foxglove_artifacts/laguna_lidar_detection_abc_demo_b9694fc_v9
+```
+
+Connect Foxglove Desktop to `ws://127.0.0.1:8765`, then import
+[`config/foxglove/laguna_lidar_detection_abc.json`](config/foxglove/laguna_lidar_detection_abc.json).
+The GUI proof used an isolated Foxglove profile and did not modify the user's
+existing layouts.
 
 ## Reproducible Stage A commands
 

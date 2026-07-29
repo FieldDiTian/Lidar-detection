@@ -1,136 +1,216 @@
 # Foxglove A/B/C replay acceptance
 
-Status: **PASS for the requested replay panel and real GUI rendering.**
+Status: **PASS for the requested replay panel and real Foxglove Desktop
+rendering.**
 
-This checkpoint accepts the Foxglove deliverable on top of the already
+This checkpoint accepts the Foxglove deliverable on top of the separately
 committed A, B, and C engineering stages. It does not change the paper-results
-verdict: Section V remains `COMPARISON_SHORTFALL`, and final paper-results
-reproduction remains false. The compact machine-readable record is
+verdict: Section V remains `COMPARISON_SHORTFALL` because the raw confirmed
+tracking probability is still below the comparison target. The
+machine-readable summary is
 [`foxglove_acceptance.json`](foxglove_acceptance.json).
 
-## Final panel
+## Paper-aligned dimensional boundary
 
-The committed layout uses `map` as the fixed frame and has two tabs:
+The pipeline is not uniformly 2D or 3D:
 
-- **Detection & tracking:** Laguna path and boundaries, Stage B planar boxes
-  and heading arrows, Stage C confirmed position rings, velocity arrows, speed
-  labels in both m/s and km/h, an id10 offline reference overlay, track
-  position plots, and A/B/C latency plots.
-- **A/B/C diagnostics:** the exact Stage A, B, and C diagnostic identities and
-  their current values.
+- A segments 3D LiDAR points through reversible 2D range/elevation/label
+  images.
+- B consumes 3D clusters and estimates the planar rectangle
+  `{x, y, psi, W, L}`.
+- C tracks the planar CVTR state `[x, y, v, course, yaw_rate]` from map-frame
+  XY measurements.
 
-The real Foxglove Desktop rendering was captured while the v4 MCAP was
-actively replaying through `foxglove_bridge`; these are not JSON mock-ups:
+The input remains the already-decoded `perception-ws` three-LiDAR bag, the
+extrinsics remain those from `race_common`, and the only map is
+`/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd`. No
+decoder or map was reimplemented here.
 
-![Vehicle detection, local tracks, positions, and speeds](images/foxglove_vehicle_speed_runtime_v4.png)
+## Final panel behavior
 
-![Stage A, B, and C diagnostic panels](images/foxglove_diagnostics_runtime_v4.png)
+The committed layout uses `map` as its fixed frame. Its main tab shows Laguna
+paths and boundaries, Stage B planar detection boxes/headings, Stage C track
+positions and speeds, and A/B/C latency plots. Its diagnostics tab shows the
+exact Stage A, B, and C identities and current outcomes.
 
-The speed capture was triggered by a real map-frame marker:
-
-```text
-E0:ID4  14.2 m/s  51.3 km/h
-map position = (229.62568220727275, -780.2150693761795)
-paused_for_capture = false
-```
-
-`E#:ID#` is explicitly an epoch-local tracker identifier. It is not a
-transponder `car_id`. Stage B heading-source labels are `YAW=TRACK` and
-`YAW=VAR`; the older ambiguous `REF` heading label no longer exists.
-
-## Audited demo artifact
-
-The self-contained artifact is intentionally ignored by Git because it is
-89 MiB, but it is reproducible with the committed builder:
+The default visible tracking layer is the truth-free, current-frame-associated
+topic:
 
 ```text
-foxglove_artifacts/laguna_lidar_detection_abc_demo_v4
-
-aggregate SHA-256:
-907d1311ae4f8660126ca23f010d60aa91b2d415fbb989f3622d85f77a9cf234
-
-report SHA-256:
-afe0ba25691ed5593c99bfefd6b5589cbd164e70eac2b83710c902fb72e59b77
-
-layout SHA-256:
-ca2f48e85e980afcc039621f37f2048e59e841b2dcea2c6ce95c49217d00f300
+/lidar_detection/tracked_vehicle_low_latency_markers
 ```
 
-The bag contains 19 topics, 36,259 messages, and 11.834243561 seconds of
-receive-time data. Five independent count paths agree exactly:
+It has these explicit semantics:
 
-| Count source | Messages |
+- a first hit publishes its measured position immediately;
+- before position-history kinematics exist, its label is
+  `TENTATIVE speed=pending` and it has no velocity arrow;
+- after initialization, the label carries speed/course and the velocity arrow
+  is enabled;
+- a coasting track is absent, so the panel does not display stale ghosts;
+- the paper-aligned confirmed `Mc=6` stream remains available as a hidden,
+  delayed comparison layer.
+
+`E#:ID#` is an epoch-local tracker identifier, never a transponder `car_id`.
+Stage B heading labels remain `YAW=TRACK` or `YAW=VAR`.
+
+## Real Foxglove Desktop evidence
+
+This tracked image is a real Foxglove Desktop render captured while the exact
+v9 bag was replaying through `foxglove_bridge`; it is not a layout mock-up.
+The screenshot was triggered by the exact bag-bound marker
+`CONFIRMED E4:ID1 speed=13.9 m/s course=12.3 deg` at map position
+`(527.7459499153341, -731.1911545736245)`. The trigger was 24.4791 m from
+the committed camera target, and the screenshot completed 0.474006 s after
+that live marker arrived.
+
+Rendering continued during that sub-second interval. The captured frame
+visibly contains multiple Stage B vehicle boxes, Stage C velocity arrows and
+initialized speed/course labels, including
+`CONFIRMED E4:ID10 speed=12.3 m/s course=67.2 deg`, together with the Laguna
+paths and A/B/C latency plots:
+
+![Exact-v9 vehicle detection, position, initialized speed, velocity, and latency](images/foxglove_vehicle_speed_runtime_v9.png)
+
+The tracked PNG is 2428 by 1296 pixels, 326,449 bytes, with SHA-256
+`ea9680e8cff0f79dbe360951264852a9e1d3e9b4bb3406f4f009d2d77ca513af`.
+
+## Fail-closed GUI runtime audit
+
+The fail-closed collector first bound the committed layout, v9 report, and v9
+bag by SHA-256. It indexed all 600 messages and 600 unique stamps on each of
+the two visible marker topics. During the same five-second ROS sampling
+window it subscribed with `raw=True`, required each live `(stamp, CDR)` to
+match that index, selected an initialized in-view state label, and triggered
+the screenshot without stopping the replay.
+
+Jazzy/RMW may append only the unique zero padding needed to align a serialized
+message to four bytes. The collector therefore accepts either exact bag CDR
+or exactly that deterministic transport padding; it rejects field changes,
+non-zero padding, extra padding on an already aligned message, and same-stamp
+spoofs. The selected low-latency marker was `EXACT_BAG_CDR`. All Stage B
+detection markers matched the uniquely allowed `RMW_ZERO_PADDED_BAG_CDR`
+form.
+
+The accepted run used Foxglove Desktop 2.56.0, `foxglove_bridge` 3.2.6,
+`ROS_DOMAIN_ID=181`, and `ws://127.0.0.1:8765`:
+
+| Runtime check | Result |
 |---|---:|
-| `ros2 bag info` | 36,259 |
-| metadata top level | 36,259 |
-| metadata per-topic sum | 36,259 |
-| metadata per-file sum | 36,259 |
-| `SequentialReader` | 36,259 |
+| sample duration | 5.000312 s |
+| bridge client count | 1 |
+| `/clock` forward/backward steps | 7,074 / 1 |
+| low-latency marker rate and matches | 98.1952 Hz; 475 / 475 |
+| Stage B detection-marker rate and matches | 98.1748 Hz; 475 / 475 |
+| actual `/foxglove_bridge` subscription on both topics | yes |
+| selected marker frame/type/action | `map` / `TEXT_VIEW_FACING` / `ADD` |
+| marker-to-screenshot completion | 0.474006 s, limit 1.0 s |
+| visible/captured canvases | 3 / 3 |
 
-Jazzy's Python sequential writer emitted a doubled per-file metadata count
-during generation. The builder now recognizes only that exact known defect,
-normalizes it, rereads the serialized metadata, and rejects every other
-mismatch. A regression test covers both the repair and fail-closed path.
+The single backward clock step is the expected boundary of the looped
+7.487721 s demo, not a stalled clock.
 
-The final audit independently compared all 24,556 confirmed track-instances.
-Every one has a matching map-frame position ring, velocity arrow, m/s label,
-and km/h label. Geometry, epoch/ID, stamp, action, type, and rounded speed all
-match; visualization errors are zero.
+The ignored machine artifact is
+`foxglove_artifacts/gui_acceptance/final_v9_exact_bag_runtime.json`.
+Its file SHA-256 is
+`719159bfdb1e73382b84c7f5aa4aa81e49d65aa9c6fb00c1ede16d48cfc16620`;
+its self-checked document digest is
+`b6dbe0bbec14296eec79202226ad1fa3a79135082154ce5febda9e2d877a43a4`.
+The runtime validator was rerun against the tracked PNG and returned `PASS`.
 
-The builder also binds:
-
-- the accepted Stage B bag aggregate;
-- the accepted Stage C bag aggregate;
-- the exact accepted Stage B id10 pose-evaluation SHA-256;
-- three byte-identical Stage B join topics;
-- eleven byte- and receive-time-identical Stage C topics;
-- eight complete Laguna path triplets from the named raw bag.
+The GUI used an isolated clone of the Foxglove profile. The user's existing
+profile and layouts were not modified. The replay player, bridge, and isolated
+Desktop process were then stopped cleanly; ports 8765 and 9223 were released.
 
 ## Truth isolation and open-world meaning
 
-`/transponder/in` and `/perception/tracked_objects` are absent from the demo's
-online dataflow. The 808 resolved `/reference/id10_markers` frames are derived
-from the already-accepted offline evaluation and are visibly labelled:
+`/transponder/in` and `/perception/tracked_objects` are absent from the online
+tracker and demo dataflow. The 588 resolved `/reference/id10_markers` frames
+are derived from already-accepted offline evaluation; the remaining 12 frames
+publish cleanup only. They never enter the detector/tracker or select a
+primary track.
+
+An unmatched local track remains `OPEN_WORLD_UNRESOLVED`. A rear-LiDAR
+observation may be the uninstrumented Tesla Cybertruck rather than the
+transponder racer, so it is
+`POSSIBLE_NOT_SEMANTICALLY_CONFIRMED`, not a proven semantic false positive.
+
+## Truth-free UI source capture
+
+The v3 UI capture replayed the frozen Stage B result through the exact accepted
+Stage C binary/config/source:
+
+| Binding | SHA-256 |
+|---|---|
+| tracker binary | `91a76cd617ec654fb876133473d804d59342a832e4415e3750bbc0c3ab9a0f9b` |
+| tracker config | `1666cc483b8e0cefb6447e13d49c733c349f4abc9a0a68b981f291e66451b4c0` |
+| compiled-source manifest | `a268ebef7ce58068f1059836ef68d8009fa00bbe82fca563978cc7ebd3f3f0a5` |
+| complete source manifest | `a8b112fcdafcc4f2acc70c2b2e1f9e77d60c588335102ed8e69a5a05cb3842be` |
+| tested-source manifest | `93cbeca99d3719bbd4488bd724860c1b48e5725ec7bf2303af1b75846e87308a` |
+
+The capture contains 14 exact topics and 21,748 messages. All 600 detection
+frames have both low-latency outputs. Across 5,109 fresh track instances,
+1,102 correctly report pending speed, 4,007 have initialized kinematics, and
+zero are coasting. Runtime logs contain zero blocking errors.
+
+Receive delay from the matching Stage B detection message is:
+
+| UI output | median | p95 | maximum |
+|---|---:|---:|---:|
+| low-latency cloud | 0.252686 ms | 0.357402 ms | 0.474313 ms |
+| low-latency markers | 0.295736 ms | 0.429328 ms | 0.537569 ms |
+
+The ignored bag aggregate SHA-256 is
+`bc54af97e87b6a82c6ec5b3eeb40ac76496277338a324f34f008b8355fedcb65`.
+The manifest file SHA-256 is
+`07922e5cfd6ad831664c205cf0538b565d8ac6a026329eed1db4a9ef3467debd`,
+and its semantic digest is
+`265b95923710fb7ad77c7667c9fa17c25022eed3e808af48031c8eeaef582138`.
+The capture runner SHA-256 is
+`92d7408cb3db34b12b16e9604fa8f4371d2a3ae53d28f62bd418acb7c402c571`.
+The manifest truthfully records `git_dirty=true` and base HEAD
+`b9694fc33b70d4fa87cd21646473c96524fc974d`; it is not represented as a
+clean-checkout capture.
+This capture is visualization evidence only and cannot change Stage C metrics.
+
+## Audited v9 demo artifact
+
+The self-contained artifact is intentionally ignored by Git:
 
 ```text
-REF id10 | transponder-derived | offline only
+foxglove_artifacts/laguna_lidar_detection_abc_demo_b9694fc_v9
+
+aggregate SHA-256:
+6c22f2c2e43b6cf042d35ea7e463f38e2817538c156c07cfd9c7a47d55c3bd33
+
+report SHA-256:
+46034dc4a726a619755fbde9bee212bba85439adccd6aac174c569e208fbfc65
+
+layout SHA-256:
+4c8aefebe984864e7d2d173ef55bb53afbe6c269a97635f9c10bf504f5a573cd
 ```
 
-The remaining 152 frames publish cleanup only. Reference data never enters the
-detector or tracker and never selects a primary track. Primary selection stays
-disabled.
+It is 41,125,130 bytes and contains 21 exact topics, 24,163 messages, and
+7.487720992 seconds of receive-time data. Metadata top-level, per-topic,
+per-file, and sequential-reader counts all equal 24,163. The 5,390 confirmed
+instances and 5,109 fresh UI instances have zero marker-contract errors.
+Stage B headings contain 5,020 `YAW=TRACK`, 90 `YAW=VAR`, and zero legacy
+ambiguous `REF` labels. Five complete path/boundary triplets were selected from
+168 valid raw-bag triplets.
 
-An unmatched local track remains `OPEN_WORLD_UNRESOLVED`. In particular, a
-rear-LiDAR observation can be the uninstrumented Tesla Cybertruck rather than
-the transponder racer. Its status is
-`POSSIBLE_NOT_SEMANTICALLY_CONFIRMED`; it cannot be called a semantic false
-positive from this dataset.
+The MCAP SHA-256 is
+`88a6a0eb802e50d17d114c7cd49dc00b1ede64347d17c3a2aff262b060ff6709`;
+the metadata SHA-256 is
+`8b7b1ad1af028c95f23810bb1925d5616ade9875cac4572b3ee90912f509e051`.
 
-## Live runtime evidence
+Jazzy's Python sequential writer emitted the known doubled per-file metadata
+count during generation. The builder accepts only that exact 2x defect,
+normalizes it to 24,163, rereads the serialized metadata, and rejects every
+other mismatch.
 
-The accepted runtime used:
+## Reproduce the demo
 
-```text
-Foxglove Desktop 2.56.0
-foxglove_bridge 3.2.6
-ros2bag 0.26.10
-ROS_DOMAIN_ID=94
-ws://127.0.0.1:8765
-```
-
-The bridge reported one GUI client. Its live graph subscribed to every visible
-path, detection, track, position, reference, and latency topic. The confirmed
-marker topic had one rosbag publisher and one `/foxglove_bridge` subscriber;
-five observed rates were 19.986, 20.081, 20.006, 19.994, and 19.992 Hz.
-
-The GUI test used an isolated clone of the Foxglove profile. The user's
-existing profile and `Time Sync 3-lidar` layout were not modified. The cloned
-layout baseline exactly matched the committed layout hash and had no unsaved
-working copy.
-
-## Reproduce
-
-Build the demo once. The builder refuses to overwrite an existing output:
+The builder refuses to overwrite an existing output:
 
 ```bash
 cd /home/roar/Documents/Lidar-detection
@@ -140,42 +220,52 @@ source /home/roar/Documents/race_common/install/setup.bash
 source install/setup.bash
 
 python3 scripts/build_foxglove_demo_bag.py \
-  --stage-b-bag stage_b_artifacts/stage_b_f1dbd7f_sdk128_formal960_v2 \
-  --stage-c-bag stage_c_artifacts/stage_c_f0efe5b_final_bound49_formal960_v4 \
+  --stage-b-bag stage_b_artifacts/stage_b_prod_sealed5_v1 \
+  --stage-c-bag stage_c_artifacts/stage_c_prod_sealed5_qualification_v3 \
+  --stage-c-ui-bag foxglove_artifacts/laguna_foxglove_ui_capture_b9694fc_v3 \
+  --stage-c-ui-capture foxglove_artifacts/laguna_foxglove_ui_capture_b9694fc_v3_manifest.json \
   --raw-bag /media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap \
-  --stage-b-evaluation stage_b_artifacts/stage_b_f1dbd7f_sdk128_formal960_v2_evaluation.json \
-  --output-bag foxglove_artifacts/laguna_lidar_detection_abc_demo_v4 \
-  --output-report foxglove_artifacts/laguna_lidar_detection_abc_demo_v4_report.json
+  --stage-b-evaluation stage_b_artifacts/stage_b_prod_sealed5_v1_evaluation.json \
+  --output-bag foxglove_artifacts/laguna_lidar_detection_abc_demo_b9694fc_v9 \
+  --output-report foxglove_artifacts/laguna_lidar_detection_abc_demo_b9694fc_v9_report.json
 ```
 
 Start the local-only bridge and slow looped replay:
 
 ```bash
-export ROS_DOMAIN_ID=94
+export ROS_DOMAIN_ID=181
 ros2 launch lidar_detection laguna_foxglove_demo.launch.py \
-  bag:=/home/roar/Documents/Lidar-detection/foxglove_artifacts/laguna_lidar_detection_abc_demo_v4
+  bag:=/home/roar/Documents/Lidar-detection/foxglove_artifacts/laguna_lidar_detection_abc_demo_b9694fc_v9
 ```
 
 Connect Foxglove to `ws://127.0.0.1:8765`, then import
 [`laguna_lidar_detection_abc.json`](../config/foxglove/laguna_lidar_detection_abc.json).
 The launch defaults to `rate=0.1`, `loop=true`, and a 10,000-message read-ahead
-queue so the short high-density recording remains readable while the GUI
-connects. Slowing receive-time replay does not alter any accepted A/B/C
-algorithm output.
+queue. Replay slowdown does not change accepted A/B/C output.
 
 ## Test result and remaining Results gap
 
-The final installed-source build and complete package suite passed:
+The final installed-source build and complete registered package suite passed:
 
 ```text
-473 tests, 0 errors, 0 failures, 1 expected opt-in exact-map skip
+603 tests, 0 errors, 0 failures, 1 expected opt-in exact-map skip
 ```
 
-The exact 32.5M-point map test was already exercised at the Stage B checkpoint.
-The Foxglove-specific suite contributes ten passing tests.
+The Foxglove builder/UI/GUI evidence suite also passed 66/66 direct tests. Its
+21 builder tests are part of the registered package suite; 45 UI/GUI
+capture-only tests were run directly. The Stage C tested-source manifest
+independently reverified with no failures after the Foxglove changes.
 
-The UI demonstrates the requested persistence, positions, and speeds, but it
-does not erase Stage C's quantitative comparison gaps: position p95 is
-4.1098 m, speed-error p95 is 5.5051 m/s, and the measured A+B+C mean is
-46.1823 ms rather than the paper's 26 ms. Those facts remain documented in
-the [Stage C acceptance](stage_c_acceptance.md).
+Stage C engineering metrics remain:
+
+| Metric | median/mean | p95 | maximum |
+|---|---:|---:|---:|
+| position absolute error | 0.856725 m | 1.722481 m | 4.6384 m |
+| speed absolute error | 0.381933 m/s | 2.845009 m/s | 10.5539 m/s |
+| tracking core latency | 0.201429 ms mean | 0.323475 ms | 0.415404 ms |
+| A+B+C computational latency | 26.087437 ms mean | 33.826929 ms | 41.546776 ms |
+
+Those position/speed/engineering latency gates pass. Section V is still not
+fully reproduced: raw confirmed tracking probability is `0.6446` versus the
+comparison threshold `0.6667`, and the measured pipeline mean is `26.0874 ms`
+versus the paper's reported `26 ms`.
