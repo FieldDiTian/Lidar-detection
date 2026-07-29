@@ -1,0 +1,921 @@
+#!/usr/bin/env python3
+"""Audit Stage-C semantic-time, forward-gap, slow, and loop behavior.
+
+Three captures are required:
+
+* ``formal``: the canonical 960 Stage-B semantic frames, including seven
+  large forward gaps that must reset the tracker before the next update;
+* ``slow``: the same 960-frame input at a slow wall replay rate, which must
+  produce the same semantic stamps and confirmed track IDs; and
+* ``loop``: at least four temporal epochs with three internal backward jumps.
+
+The production path reads ROS 2 bags.  JSON captures are supported only for
+unit fixtures and are forcibly marked ``FIXTURE_ONLY``; they can never pass the
+audit.  Reset cleanup is part of the per-frame output contract: the first
+frame after a reset must publish an empty confirmed-track array and exactly one
+Marker ``DELETEALL`` action, without adding an unpaired output frame.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import struct
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from run_stage_c_windows import (
+    EXPECTED_FORWARD_GAP_RESETS,
+    EXPECTED_FRAMES,
+    EXPECTED_FRAMES_PER_WINDOW,
+    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    EXPECTED_WINDOWS,
+    WINDOW_GAP_NS,
+    ContractError,
+    semantic_stamp_sha256,
+)
+from evaluate_stage_c_tracking import decode_track_cloud
+
+
+SCHEMA_VERSION = 1
+ARTIFACT_KIND = "stage_c_replay_time_audit"
+CAPTURE_KIND = "stage_c_replay_capture"
+
+CLOCK_TOPIC = "/clock"
+TRACK_TOPIC = "/lidar_detection/tracked_vehicles"
+ALL_TRACKS_TOPIC = "/lidar_detection/tracked_vehicles_all"
+MARKER_TOPIC = "/lidar_detection/tracked_vehicle_markers"
+DIAGNOSTIC_TOPIC = "/lidar_detection/target_tracking_diagnostics"
+STATUS_NAME = "lidar_detection/target_tracking"
+
+REQUIRED_DIAGNOSTIC_FIELDS = (
+    "input_frames",
+    "valid_frames",
+    "output_frames",
+    "adapter_errors",
+    "processing_errors",
+    "large_gap_resets",
+    "backward_time_resets",
+    "track_epoch",
+    "confirmed_tracks",
+    "confirmed_output_tracks",
+    "tentative_tracks",
+)
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ContractError(f"cannot read JSON {path}: {error}") from error
+    if not isinstance(value, dict):
+        raise ContractError(f"JSON root must be an object: {path}")
+    return value
+
+
+def _mapping(value: Any, label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ContractError(f"{label} must be an object")
+    return value
+
+
+def _stamp_ns(stamp: Any) -> int:
+    return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+
+
+def _uint8(value: Any) -> int:
+    if isinstance(value, (bytes, bytearray)):
+        if len(value) != 1:
+            raise ContractError("ROS uint8 byte field has invalid width")
+        return value[0]
+    return int(value)
+
+
+def _track_payload_hashes(message: Any) -> tuple[str, str]:
+    """Hash exact track bytes and an epoch-normalized semantic payload."""
+
+    raw = bytes(message.data)
+    semantic = bytearray(raw)
+    for index in range(int(message.width)):
+        struct.pack_into("<I", semantic, index * int(message.point_step) + 12, 0)
+    return (
+        hashlib.sha256(raw).hexdigest(),
+        hashlib.sha256(bytes(semantic)).hexdigest(),
+    )
+
+
+def _frame_semantic_sequence_sha256(
+    frames: Sequence[Mapping[str, Any]],
+) -> str:
+    payload = "".join(
+        f"{frame['stamp_ns']}|"
+        f"{frame['confirmed_semantic_sha256']}|"
+        f"{frame['all_tracks_semantic_sha256']}\n"
+        for frame in frames
+    ).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _diagnostic_values(message: Any) -> tuple[int, dict[str, Any]]:
+    matching = [
+        status for status in message.status if status.name == STATUS_NAME
+    ]
+    if len(matching) != 1:
+        raise ContractError(
+            f"diagnostic must contain one {STATUS_NAME!r} status"
+        )
+    status = matching[0]
+    values = {item.key: item.value for item in status.values}
+    missing = sorted(set(REQUIRED_DIAGNOSTIC_FIELDS) - set(values))
+    if missing:
+        raise ContractError(f"tracking diagnostic fields missing: {missing}")
+    parsed: dict[str, Any] = {}
+    for key in REQUIRED_DIAGNOSTIC_FIELDS:
+        text = str(values[key])
+        if not text.isdigit():
+            raise ContractError(f"diagnostic {key} is not unsigned integer")
+        parsed[key] = int(text)
+    parsed["reset_reason"] = str(values.get("reset_reason", "missing"))
+    return _stamp_ns(message.header.stamp), parsed
+
+
+def read_replay_bag(path: Path) -> dict[str, Any]:
+    """Normalize one Stage-C replay bag into dependency-free records."""
+
+    try:
+        import rosbag2_py
+        from rclpy.serialization import deserialize_message
+        from rosidl_runtime_py.utilities import get_message
+    except ImportError as error:
+        raise ContractError(
+            "ROS 2 Python libraries unavailable; source Jazzy and race_common"
+        ) from error
+
+    reader = rosbag2_py.SequentialReader()
+    reader.open(
+        rosbag2_py.StorageOptions(uri=str(path.resolve()), storage_id="mcap"),
+        rosbag2_py.ConverterOptions(
+            input_serialization_format="cdr",
+            output_serialization_format="cdr",
+        ),
+    )
+    types = {
+        item.name: item.type for item in reader.get_all_topics_and_types()
+    }
+    expected_types = {
+        CLOCK_TOPIC: "rosgraph_msgs/msg/Clock",
+        TRACK_TOPIC: "sensor_msgs/msg/PointCloud2",
+        ALL_TRACKS_TOPIC: "sensor_msgs/msg/PointCloud2",
+        MARKER_TOPIC: "visualization_msgs/msg/MarkerArray",
+        DIAGNOSTIC_TOPIC: "diagnostic_msgs/msg/DiagnosticArray",
+    }
+    wrong = {
+        topic: types.get(topic)
+        for topic, expected in expected_types.items()
+        if types.get(topic) != expected
+    }
+    if wrong:
+        raise ContractError(f"replay bag topic contract differs: {wrong}")
+    selected = list(expected_types)
+    reader.set_filter(rosbag2_py.StorageFilter(topics=selected))
+    classes = {topic: get_message(types[topic]) for topic in selected}
+    clocks_ns: list[int] = []
+    tracks: list[tuple[int, list[str], str, str]] = []
+    all_tracks: list[tuple[int, list[str], str, str]] = []
+    markers: list[tuple[int, list[int]]] = []
+    diagnostics: list[tuple[int, dict[str, Any]]] = []
+    while reader.has_next():
+        topic, serialized, _ = reader.read_next()
+        message = deserialize_message(serialized, classes[topic])
+        if topic == CLOCK_TOPIC:
+            clocks_ns.append(_stamp_ns(message.clock))
+        elif topic in {TRACK_TOPIC, ALL_TRACKS_TOPIC}:
+            stamp, decoded = decode_track_cloud(
+                message,
+                expected_lifecycle=(
+                    "confirmed" if topic == TRACK_TOPIC else None
+                ),
+            )
+            ids = [str(track["track_uid"]) for track in decoded]
+            payload_sha256, semantic_sha256 = _track_payload_hashes(message)
+            value = (stamp, ids, payload_sha256, semantic_sha256)
+            if topic == TRACK_TOPIC:
+                tracks.append(value)
+            else:
+                all_tracks.append(value)
+        elif topic == MARKER_TOPIC:
+            marker_values = list(message.markers)
+            if not marker_values:
+                raise ContractError(
+                    "marker array must carry a stamped marker or DELETEALL"
+                )
+            stamps = {_stamp_ns(marker.header.stamp) for marker in marker_values}
+            if len(stamps) != 1:
+                raise ContractError("marker array has inconsistent stamps")
+            markers.append(
+                (
+                    next(iter(stamps)),
+                    [_uint8(marker.action) for marker in marker_values],
+                )
+            )
+        else:
+            diagnostics.append(_diagnostic_values(message))
+    if not (
+        len(tracks) == len(all_tracks) == len(markers) == len(diagnostics)
+    ):
+        raise ContractError(
+            "track/all-track/marker/diagnostic bundle counts differ: "
+            f"{len(tracks)}/{len(all_tracks)}/"
+            f"{len(markers)}/{len(diagnostics)}"
+        )
+    frames: list[dict[str, Any]] = []
+    for index, (track, all_track, marker, diagnostic) in enumerate(
+        zip(tracks, all_tracks, markers, diagnostics)
+    ):
+        stamps = {track[0], all_track[0], marker[0], diagnostic[0]}
+        if len(stamps) != 1:
+            raise ContractError(f"frame bundle {index} stamps differ")
+        if not set(track[1]).issubset(set(all_track[1])):
+            raise ContractError(
+                f"confirmed tracks missing from all-track frame {index}"
+            )
+        frames.append(
+            {
+                "stamp_ns": track[0],
+                "track_ids": track[1],
+                "all_track_ids": all_track[1],
+                "confirmed_payload_sha256": track[2],
+                "confirmed_semantic_sha256": track[3],
+                "all_tracks_payload_sha256": all_track[2],
+                "all_tracks_semantic_sha256": all_track[3],
+                "marker_actions": marker[1],
+                "diagnostic": diagnostic[1],
+            }
+        )
+    return {
+        "schema_version": 1,
+        "artifact_kind": CAPTURE_KIND,
+        "evidence_kind": "rosbag",
+        "source_bag": str(path.resolve()),
+        "clocks_ns": clocks_ns,
+        "frames": frames,
+    }
+
+
+def load_fixture_capture(path: Path) -> dict[str, Any]:
+    capture = _load_json(path)
+    if capture.get("schema_version") != 1:
+        raise ContractError("fixture replay schema_version must be 1")
+    if capture.get("artifact_kind") != CAPTURE_KIND:
+        raise ContractError("input is not a Stage-C replay capture")
+    capture = dict(capture)
+    capture["evidence_kind"] = "fixture"
+    capture["source_bag"] = None
+    return capture
+
+
+def normalize_capture(
+    capture: Mapping[str, Any], label: str
+) -> dict[str, Any]:
+    frames_value = capture.get("frames")
+    clocks_value = capture.get("clocks_ns")
+    if not isinstance(frames_value, list) or not isinstance(clocks_value, list):
+        raise ContractError(f"{label} frames/clocks must be arrays")
+    frames: list[dict[str, Any]] = []
+    previous_counters: dict[str, int] | None = None
+    for index, frame_value in enumerate(frames_value):
+        frame = _mapping(frame_value, f"{label}.frames[{index}]")
+        stamp = int(frame.get("stamp_ns", -1))
+        if stamp < 0:
+            raise ContractError(f"{label} frame stamp must be non-negative")
+        track_ids_value = frame.get("track_ids")
+        all_track_ids_value = frame.get("all_track_ids", track_ids_value)
+        actions_value = frame.get("marker_actions")
+        if (
+            not isinstance(track_ids_value, list)
+            or not isinstance(all_track_ids_value, list)
+            or not isinstance(actions_value, list)
+        ):
+            raise ContractError(f"{label} frame arrays are malformed")
+        track_ids = [str(value) for value in track_ids_value]
+        all_track_ids = [str(value) for value in all_track_ids_value]
+        if len(set(track_ids)) != len(track_ids):
+            raise ContractError(f"{label} duplicate track ID at frame {index}")
+        if len(set(all_track_ids)) != len(all_track_ids):
+            raise ContractError(
+                f"{label} duplicate all-track ID at frame {index}"
+            )
+        if not set(track_ids).issubset(set(all_track_ids)):
+            raise ContractError(
+                f"{label} confirmed track missing from all tracks"
+            )
+        payload_hashes: dict[str, str] = {}
+        for key in (
+            "confirmed_payload_sha256",
+            "confirmed_semantic_sha256",
+            "all_tracks_payload_sha256",
+            "all_tracks_semantic_sha256",
+        ):
+            value = frame.get(key)
+            if (
+                not isinstance(value, str)
+                or len(value) != 64
+                or any(character not in "0123456789abcdef" for character in value)
+            ):
+                raise ContractError(
+                    f"{label} frame {index} {key} must be lowercase SHA-256"
+                )
+            payload_hashes[key] = value
+        actions = [int(value) for value in actions_value]
+        diagnostic_value = _mapping(
+            frame.get("diagnostic"), f"{label}.diagnostic"
+        )
+        diagnostic: dict[str, Any] = {}
+        for key in REQUIRED_DIAGNOSTIC_FIELDS:
+            value = diagnostic_value.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ContractError(
+                    f"{label} diagnostic {key} must be unsigned integer"
+                )
+            diagnostic[key] = value
+        reset_reason = diagnostic_value.get("reset_reason")
+        if not isinstance(reset_reason, str):
+            raise ContractError(
+                f"{label} diagnostic reset_reason must be a string"
+            )
+        diagnostic["reset_reason"] = reset_reason
+        if previous_counters is not None:
+            for key in (
+                "input_frames",
+                "output_frames",
+                "valid_frames",
+                "large_gap_resets",
+                "backward_time_resets",
+                "adapter_errors",
+                "processing_errors",
+                "track_epoch",
+            ):
+                if diagnostic[key] < previous_counters[key]:
+                    raise ContractError(
+                        f"{label} diagnostic {key} is not monotonic"
+                    )
+        previous_counters = diagnostic
+        if diagnostic["confirmed_output_tracks"] != len(track_ids):
+            raise ContractError(
+                f"{label} confirmed output count differs at frame {index}"
+            )
+        if (
+            diagnostic["tentative_tracks"]
+            + diagnostic["confirmed_tracks"]
+            != len(all_track_ids)
+        ):
+            raise ContractError(
+                f"{label} lifecycle count differs at frame {index}"
+            )
+        expected_epoch_prefix = f"{diagnostic['track_epoch']}:"
+        if any(
+            not identity.startswith(expected_epoch_prefix)
+            for identity in all_track_ids
+        ):
+            raise ContractError(
+                f"{label} track epoch differs from diagnostic at frame {index}"
+            )
+        frames.append(
+            {
+                "stamp_ns": stamp,
+                "track_ids": track_ids,
+                "all_track_ids": all_track_ids,
+                **payload_hashes,
+                "marker_actions": actions,
+                "diagnostic": diagnostic,
+            }
+        )
+    clocks_ns = [int(value) for value in clocks_value]
+    return {
+        "evidence_kind": str(capture.get("evidence_kind")),
+        "source_bag": capture.get("source_bag"),
+        "clocks_ns": clocks_ns,
+        "frames": frames,
+    }
+
+
+def _backward_indices(values: Sequence[int]) -> list[int]:
+    return [
+        index
+        for index in range(1, len(values))
+        if int(values[index]) < int(values[index - 1])
+    ]
+
+
+def _forward_gap_indices(values: Sequence[int]) -> list[int]:
+    return [
+        index
+        for index in range(1, len(values))
+        if int(values[index]) - int(values[index - 1]) > WINDOW_GAP_NS
+    ]
+
+
+def _counter_final(capture: Mapping[str, Any], key: str) -> int | None:
+    frames = capture["frames"]
+    if not frames:
+        return None
+    return int(frames[-1]["diagnostic"][key])
+
+
+def _runtime_errors_final(capture: Mapping[str, Any]) -> int | None:
+    adapter = _counter_final(capture, "adapter_errors")
+    processing = _counter_final(capture, "processing_errors")
+    if adapter is None or processing is None:
+        return None
+    return adapter + processing
+
+
+def _active_tracks_final(capture: Mapping[str, Any]) -> int | None:
+    tentative = _counter_final(capture, "tentative_tracks")
+    confirmed = _counter_final(capture, "confirmed_tracks")
+    if tentative is None or confirmed is None:
+        return None
+    return tentative + confirmed
+
+
+def _cleanup_ok(frame: Mapping[str, Any]) -> bool:
+    return frame["track_ids"] == [] and Counter(
+        frame["marker_actions"]
+    )[3] == 1
+
+
+def audit_replay_time(
+    formal_capture: Mapping[str, Any],
+    slow_capture: Mapping[str, Any],
+    loop_capture: Mapping[str, Any],
+    *,
+    minimum_loop_epochs: int = 4,
+) -> dict[str, Any]:
+    formal = normalize_capture(formal_capture, "formal")
+    slow = normalize_capture(slow_capture, "slow")
+    loop = normalize_capture(loop_capture, "loop")
+    failures: list[str] = []
+    checks: dict[str, dict[str, Any]] = {}
+
+    def check(name: str, value: Any, expected: Any, passed: bool) -> None:
+        checks[name] = {
+            "value": value,
+            "expected": expected,
+            "passed": bool(passed),
+        }
+        if not passed:
+            failures.append(name)
+
+    formal_stamps = [frame["stamp_ns"] for frame in formal["frames"]]
+    slow_stamps = [frame["stamp_ns"] for frame in slow["frames"]]
+    check(
+        "formal_frame_count",
+        len(formal_stamps),
+        EXPECTED_FRAMES,
+        len(formal_stamps) == EXPECTED_FRAMES,
+    )
+    check(
+        "formal_semantic_stamp_sha256",
+        semantic_stamp_sha256(formal_stamps),
+        EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+        len(formal_stamps) == EXPECTED_FRAMES
+        and semantic_stamp_sha256(formal_stamps)
+        == EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    )
+    forward_indices = _forward_gap_indices(formal_stamps)
+    check(
+        "formal_forward_gap_count",
+        len(forward_indices),
+        EXPECTED_FORWARD_GAP_RESETS,
+        len(forward_indices) == EXPECTED_FORWARD_GAP_RESETS,
+    )
+    check(
+        "formal_forward_reset_counter",
+        _counter_final(formal, "large_gap_resets"),
+        EXPECTED_FORWARD_GAP_RESETS,
+        _counter_final(formal, "large_gap_resets")
+        == EXPECTED_FORWARD_GAP_RESETS,
+    )
+    check(
+        "formal_backward_reset_counter",
+        _counter_final(formal, "backward_time_resets"),
+        0,
+        _counter_final(formal, "backward_time_resets") == 0,
+    )
+    check(
+        "formal_input_valid_output_accounting",
+        {
+            key: _counter_final(formal, key)
+            for key in ("input_frames", "valid_frames", "output_frames")
+        },
+        {key: EXPECTED_FRAMES for key in (
+            "input_frames",
+            "valid_frames",
+            "output_frames",
+        )},
+        all(
+            _counter_final(formal, key) == EXPECTED_FRAMES
+            for key in ("input_frames", "valid_frames", "output_frames")
+        ),
+    )
+    formal_reset_reasons = [
+        formal["frames"][index]["diagnostic"]["reset_reason"]
+        for index in forward_indices
+    ]
+    check(
+        "formal_reset_reasons",
+        formal_reset_reasons,
+        ["measurement_gap"] * EXPECTED_FORWARD_GAP_RESETS,
+        formal_reset_reasons
+        == ["measurement_gap"] * EXPECTED_FORWARD_GAP_RESETS,
+    )
+    formal_reset_epochs = [
+        formal["frames"][index]["diagnostic"]["track_epoch"]
+        for index in forward_indices
+    ]
+    check(
+        "formal_reset_epochs",
+        formal_reset_epochs,
+        list(range(1, EXPECTED_FORWARD_GAP_RESETS + 1)),
+        formal_reset_epochs
+        == list(range(1, EXPECTED_FORWARD_GAP_RESETS + 1)),
+    )
+    check(
+        "formal_reset_cleanup",
+        sum(_cleanup_ok(formal["frames"][index]) for index in forward_indices),
+        EXPECTED_FORWARD_GAP_RESETS,
+        len(forward_indices) == EXPECTED_FORWARD_GAP_RESETS
+        and all(_cleanup_ok(formal["frames"][index]) for index in forward_indices),
+    )
+    check(
+        "formal_runtime_errors",
+        _runtime_errors_final(formal),
+        0,
+        _runtime_errors_final(formal) == 0,
+    )
+
+    formal_ids = [frame["track_ids"] for frame in formal["frames"]]
+    slow_ids = [frame["track_ids"] for frame in slow["frames"]]
+    formal_semantics = [
+        (
+            frame["confirmed_semantic_sha256"],
+            frame["all_tracks_semantic_sha256"],
+        )
+        for frame in formal["frames"]
+    ]
+    slow_semantics = [
+        (
+            frame["confirmed_semantic_sha256"],
+            frame["all_tracks_semantic_sha256"],
+        )
+        for frame in slow["frames"]
+    ]
+    formal_payloads = [
+        (
+            frame["confirmed_payload_sha256"],
+            frame["all_tracks_payload_sha256"],
+        )
+        for frame in formal["frames"]
+    ]
+    slow_payloads = [
+        (
+            frame["confirmed_payload_sha256"],
+            frame["all_tracks_payload_sha256"],
+        )
+        for frame in slow["frames"]
+    ]
+    check(
+        "slow_frame_count",
+        len(slow_stamps),
+        EXPECTED_FRAMES,
+        len(slow_stamps) == EXPECTED_FRAMES,
+    )
+    check(
+        "slow_semantic_stamps_equal_formal",
+        slow_stamps == formal_stamps,
+        True,
+        slow_stamps == formal_stamps,
+    )
+    check(
+        "slow_track_ids_equal_formal",
+        slow_ids == formal_ids,
+        True,
+        slow_ids == formal_ids,
+    )
+    check(
+        "slow_full_track_payloads_equal_formal",
+        slow_payloads == formal_payloads,
+        True,
+        slow_payloads == formal_payloads,
+    )
+    check(
+        "slow_epoch_normalized_semantics_equal_formal",
+        slow_semantics == formal_semantics,
+        True,
+        slow_semantics == formal_semantics,
+    )
+    check(
+        "slow_runtime_errors",
+        _runtime_errors_final(slow),
+        0,
+        _runtime_errors_final(slow) == 0,
+    )
+    check(
+        "slow_forward_reset_counter",
+        _counter_final(slow, "large_gap_resets"),
+        EXPECTED_FORWARD_GAP_RESETS,
+        _counter_final(slow, "large_gap_resets")
+        == EXPECTED_FORWARD_GAP_RESETS,
+    )
+    check(
+        "slow_backward_reset_counter",
+        _counter_final(slow, "backward_time_resets"),
+        0,
+        _counter_final(slow, "backward_time_resets") == 0,
+    )
+
+    loop_stamps = [frame["stamp_ns"] for frame in loop["frames"]]
+    frame_backward = _backward_indices(loop_stamps)
+    clock_backward = _backward_indices(loop["clocks_ns"])
+    epoch_starts = [0, *frame_backward]
+    epoch_ends = [*frame_backward, len(loop_stamps)]
+    epochs = [
+        loop["frames"][start:end]
+        for start, end in zip(epoch_starts, epoch_ends)
+    ]
+    expected_backward = minimum_loop_epochs - 1
+    expected_loop_frames = minimum_loop_epochs * EXPECTED_FRAMES
+    check(
+        "loop_frame_count",
+        len(loop_stamps),
+        expected_loop_frames,
+        len(loop_stamps) == expected_loop_frames,
+    )
+    check(
+        "loop_frame_backward_jumps",
+        len(frame_backward),
+        expected_backward,
+        len(frame_backward) == expected_backward,
+    )
+    check(
+        "loop_clock_backward_jumps",
+        len(clock_backward),
+        expected_backward,
+        len(clock_backward) == expected_backward,
+    )
+    check(
+        "loop_epoch_count",
+        len(epochs),
+        minimum_loop_epochs,
+        len(epochs) == minimum_loop_epochs,
+    )
+    epoch_lengths = [len(epoch) for epoch in epochs]
+    check(
+        "loop_epoch_lengths",
+        epoch_lengths,
+        [EXPECTED_FRAMES] * minimum_loop_epochs,
+        epoch_lengths == [EXPECTED_FRAMES] * minimum_loop_epochs,
+    )
+    epoch_stamp_hashes = [
+        semantic_stamp_sha256([frame["stamp_ns"] for frame in epoch])
+        for epoch in epochs
+    ]
+    check(
+        "loop_each_epoch_formal_stamps",
+        epoch_stamp_hashes,
+        [EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256] * minimum_loop_epochs,
+        epoch_stamp_hashes
+        == [EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256] * minimum_loop_epochs,
+    )
+    formal_semantic_pairs = [
+        (
+            frame["confirmed_semantic_sha256"],
+            frame["all_tracks_semantic_sha256"],
+        )
+        for frame in formal["frames"]
+    ]
+    loop_epoch_semantics = [
+        [
+            (
+                frame["confirmed_semantic_sha256"],
+                frame["all_tracks_semantic_sha256"],
+            )
+            for frame in epoch
+        ]
+        for epoch in epochs
+    ]
+    check(
+        "loop_each_epoch_track_semantics_equal_formal",
+        [
+            semantics == formal_semantic_pairs
+            for semantics in loop_epoch_semantics
+        ],
+        [True] * minimum_loop_epochs,
+        len(loop_epoch_semantics) == minimum_loop_epochs
+        and all(
+            semantics == formal_semantic_pairs
+            for semantics in loop_epoch_semantics
+        ),
+    )
+    reset_final = _counter_final(loop, "backward_time_resets")
+    check(
+        "loop_reset_counter_matches_frames",
+        reset_final,
+        len(frame_backward),
+        reset_final == len(frame_backward),
+    )
+    loop_reset_reasons = [
+        loop["frames"][index]["diagnostic"]["reset_reason"]
+        for index in frame_backward
+    ]
+    check(
+        "loop_backward_reset_reasons",
+        loop_reset_reasons,
+        ["backward_sensor_stamp"] * len(frame_backward),
+        loop_reset_reasons
+        == ["backward_sensor_stamp"] * len(frame_backward),
+    )
+    expected_loop_large_gaps = len(epochs) * EXPECTED_FORWARD_GAP_RESETS
+    check(
+        "loop_forward_reset_counter",
+        _counter_final(loop, "large_gap_resets"),
+        expected_loop_large_gaps,
+        _counter_final(loop, "large_gap_resets")
+        == expected_loop_large_gaps,
+    )
+    reset_starts = frame_backward
+    check(
+        "loop_reset_cleanup",
+        sum(_cleanup_ok(loop["frames"][index]) for index in reset_starts),
+        len(reset_starts),
+        all(_cleanup_ok(loop["frames"][index]) for index in reset_starts),
+    )
+    epoch_reconfirmed = [any(frame["track_ids"] for frame in epoch) for epoch in epochs]
+    check(
+        "loop_all_epochs_reconfirmed",
+        epoch_reconfirmed,
+        [True] * len(epochs),
+        bool(epochs) and all(epoch_reconfirmed),
+    )
+    check(
+        "loop_runtime_errors",
+        _runtime_errors_final(loop),
+        0,
+        _runtime_errors_final(loop) == 0,
+    )
+    check(
+        "loop_final_active_matches_output",
+        _active_tracks_final(loop),
+        (
+            len(loop["frames"][-1]["all_track_ids"])
+            if loop["frames"]
+            else None
+        ),
+        bool(loop["frames"])
+        and _active_tracks_final(loop)
+        == len(loop["frames"][-1]["all_track_ids"]),
+    )
+
+    evidence_kinds = {
+        formal["evidence_kind"],
+        slow["evidence_kind"],
+        loop["evidence_kind"],
+    }
+    real_rosbag_evidence = evidence_kinds == {"rosbag"}
+    check(
+        "real_rosbag_evidence",
+        sorted(evidence_kinds),
+        ["rosbag"],
+        real_rosbag_evidence,
+    )
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "artifact_kind": ARTIFACT_KIND,
+        "accepted": not failures,
+        "failures": failures,
+        "evidence_status": (
+            "ROSBAG_AUDITED" if real_rosbag_evidence else "FIXTURE_ONLY"
+        ),
+        "result_binding": {
+            "aggregate_sha256": (
+                "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c"
+            ),
+            "semantic_stamp_sha256": (
+                EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+            ),
+        },
+        "requirements": {
+            "formal_frames": EXPECTED_FRAMES,
+            "formal_windows": EXPECTED_WINDOWS,
+            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
+            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
+            "minimum_loop_epochs": minimum_loop_epochs,
+            "cleanup": (
+                "first post-reset frame has empty confirmed array and exactly "
+                "one Marker DELETEALL"
+            ),
+            "slow_equivalence": (
+                "semantic stamps plus exact confirmed/all PointCloud2 "
+                "state, covariance, lifecycle, and counter payloads"
+            ),
+            "loop_equivalence": (
+                "exactly four 960-frame formal stamp sequences and full "
+                "track semantics after normalizing only track_epoch"
+            ),
+        },
+        "checks": checks,
+        "formal": {
+            "frame_count": len(formal_stamps),
+            "track_semantic_sequence_sha256": (
+                _frame_semantic_sequence_sha256(formal["frames"])
+            ),
+            "forward_gap_indices": forward_indices,
+            "forward_gap_resets_final": _counter_final(
+                formal, "large_gap_resets"
+            ),
+        },
+        "slow": {
+            "frame_count": len(slow_stamps),
+            "semantically_equal": slow_stamps == formal_stamps,
+            "track_ids_equal": slow_ids == formal_ids,
+            "full_track_payloads_equal": slow_payloads == formal_payloads,
+            "track_semantics_equal": slow_semantics == formal_semantics,
+            "track_semantic_sequence_sha256": (
+                _frame_semantic_sequence_sha256(slow["frames"])
+            ),
+        },
+        "loop": {
+            "frame_count": len(loop_stamps),
+            "frame_backward_indices": frame_backward,
+            "clock_backward_indices": clock_backward,
+            "epoch_count": len(epochs),
+            "epoch_lengths": epoch_lengths,
+            "epoch_stamp_sha256": epoch_stamp_hashes,
+            "epoch_track_semantic_sequence_sha256": [
+                _frame_semantic_sequence_sha256(epoch) for epoch in epochs
+            ],
+            "epoch_reconfirmed": epoch_reconfirmed,
+            "reset_counter_final": reset_final,
+        },
+        "inputs": {
+            "formal": formal["source_bag"],
+            "slow": slow["source_bag"],
+            "loop": loop["source_bag"],
+        },
+    }
+
+
+def argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("formal", "slow", "loop"):
+        group = parser.add_mutually_exclusive_group(required=True)
+        group.add_argument(f"--{name}-bag", type=Path)
+        group.add_argument(f"--{name}-capture-json", type=Path)
+    parser.add_argument("--minimum-loop-epochs", type=int, default=4)
+    parser.add_argument("--output", type=Path, required=True)
+    return parser
+
+
+def _capture(arguments: argparse.Namespace, name: str) -> dict[str, Any]:
+    bag = getattr(arguments, f"{name}_bag")
+    if bag is not None:
+        return read_replay_bag(bag)
+    return load_fixture_capture(getattr(arguments, f"{name}_capture_json"))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = argument_parser().parse_args(argv)
+    try:
+        report = audit_replay_time(
+            _capture(arguments, "formal"),
+            _capture(arguments, "slow"),
+            _capture(arguments, "loop"),
+            minimum_loop_epochs=arguments.minimum_loop_epochs,
+        )
+    except (ContractError, KeyError, OSError, TypeError, ValueError) as error:
+        print(f"Stage-C replay-time audit failed: {error}", file=sys.stderr)
+        return 1
+    arguments.output.parent.mkdir(parents=True, exist_ok=True)
+    arguments.output.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        json.dumps(
+            {
+                "output": str(arguments.output.resolve()),
+                "accepted": report["accepted"],
+                "evidence_status": report["evidence_status"],
+                "failures": report["failures"],
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if report["accepted"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

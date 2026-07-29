@@ -1,10 +1,13 @@
 # Paper methodology and Laguna contract
 
-Status: **Stage A accepted after strict-paper correction.** Values marked
-“measured” below were read from the current local artifacts and must be
-re-audited if the bag, `perception-ws`, or `race_common` checkout changes.
-See `docs/stage_a_acceptance.md` for the corrected collision/hole-fill
-semantics, fresh Laguna evidence, and the exact claim boundary.
+Status: **Stages A, B, and C accepted at their separate engineering
+checkpoints.** Values marked “measured” below were read from the current local
+artifacts and must be re-audited if the bag, `perception-ws`, `race_common`,
+map, tested binary, or configuration changes. See
+`docs/stage_a_acceptance.md`, `docs/stage_b_acceptance.md`, and
+`docs/stage_c_acceptance.md` for the exact evidence and claim boundaries. The
+final Section V verdict remains `COMPARISON_SHORTFALL`; this is not renamed a
+pass.
 
 ## Source
 
@@ -330,10 +333,10 @@ the paper does not state a numeric p95 position-error acceptance threshold.
 Project-created numeric gates must therefore be identified as engineering
 checks or comparison aids and must not be attributed to the paper.
 
-Stage B will implement size and track-surface filtering, fixed-dimension
-rectangle fitting, and the paper’s centerline-reference/variance-minimization
-dual heading estimator. It must report detection range and pose errors against
-the eligible Laguna pose reference before its commit, without calling the
+Stage B implements size and track-surface filtering, fixed-dimension rectangle
+fitting, and the paper’s centerline-reference/variance-minimization dual
+heading estimator. Its accepted report measures detection range and pose
+errors against the eligible Laguna pose reference without calling the
 transponder-derived stream independent perception ground truth.
 
 Stage B has two explicitly separate verdicts. Its commit gate covers only
@@ -403,11 +406,76 @@ fixed rectangle; it cannot authorize a self mask. The Stage B report must
 include a sensitivity analysis showing how plausible dimension changes affect
 position, heading selection, and detection metrics.
 
-Stage C will implement the variable-step CVTR EKF state
-`[x, y, v, course, yaw_rate]`, map-frame position-only measurements,
-Mahalanobis gating, global assignment, and M/N lifecycle. It must report ID
-stability, missed-detection persistence, false-track rejection, state error,
-and latency before its commit.
+### Stage C: Target Tracking
+
+Stage C follows Equations (6) and (7) as a planar, variable-step CVTR EKF. Its
+state is `[x, y, v, course, yaw_rate]`; its only measurement is the Stage B
+map-frame centroid `[map_x, map_y]`. Stage B body heading, cluster label,
+transponder pose, and any offline association result are excluded from the
+online filter. In particular, `course` is not body yaw: the paper deliberately
+omits measured heading so that sideslip or a spinning vehicle does not force
+the course state to follow the body.
+
+The retained paper parameters are:
+
+```text
+Qdiag = [0.005, 0.005, 0.5, 0.005, 0.0005]
+Rdiag = [5.0, 5.0]
+N = 20, Mc = 6, Me = 5
+```
+
+The paper omits the discrete transition/Jacobian, variable-step Q rule,
+initial covariance and kinematics, Mahalanobis gate value, dummy assignment
+costs, tie handling, track-ID reset behavior, and prediction-publication
+horizon. The implementation discloses rather than hides those choices:
+
+- exact coordinated-turn propagation is used away from zero yaw rate, with
+  the straight-motion limit and its Jacobian near zero;
+- Table I Q is treated as the 50 ms increment used in the paper's 20 Hz
+  experiment and is scaled linearly with elapsed sensor time;
+- the position gate is chi-square(2) at 99%, squared Mahalanobis distance
+  `9.210340371976184`;
+- feasible normalized Mahalanobis costs plus explicit dummy rows/columns are
+  solved globally by Hungarian/Munkres assignment;
+- a new track obtains speed/course only after at least five contiguous
+  position observations spanning at least `0.3 s`. A two-dimensional
+  Theil-Sen fit is checked sample-by-sample with the same `Rdiag` and
+  Mahalanobis gate. The paper's `310 km/h` vehicle envelope is only a
+  truth-independent initialization sanity cap;
+- confirmation requires both initialized kinematics and the paper's `Mc/N`
+  hit condition. Death is evaluated only on a full `N`-frame history with
+  fewer than `Me` hits;
+- all timestamps are exact sensor-header nanoseconds. Backward time or a
+  forward measurement gap greater than `0.5 s` starts a new epoch before the
+  current measurement is processed. `(epoch, track_id)`, not bare `track_id`,
+  is the replay-stable identity.
+
+Canonical outputs are input-driven and retain the Stage B sensor stamp.
+Confirmed-only and all-lifecycle PointCloud2 streams expose the complete CVTR
+state, 5x5 covariance, M/N counters, association flag, initialization flag,
+source index, and innovation distance. A separate ROS-time timer publishes
+non-mutating prediction snapshots through at most `0.5 s`; after that horizon
+it publishes one empty cleanup cloud and stays silent until another
+measurement. Timer predictions never advance the filter, M/N history, or the
+one-output-per-input acceptance count.
+
+Laguna remains open world in Stage C. `/transponder/in` and its one-for-one
+`/perception/tracked_objects` conversion identify id=10 for offline Figure
+11/12 association and a reference-only Foxglove overlay. They are never
+tracker inputs. A confirmed track without an id=10 match may be a target
+fragment, another racer, the uninstrumented Tesla Cybertruck, clutter, or a
+false track; its semantic class is unresolved.
+
+The paper publishes Figure 12 distributions but no `3 m` position-p95 or
+`3 m/s` velocity-p95 limit. It also explicitly states that its EKF tuning
+sacrifices x/y precision for smooth velocity. Those project p95 targets and
+the “tracking p95 no worse than raw measurement” comparison therefore remain
+visible Section V comparison checks, not paper requirements and not Stage C
+engineering blockers. Engineering acceptance still requires real-bag
+accounting, initialized confirmed tracks, M/N persistence, ID continuity,
+median position/velocity checks, latency, exact slow-rate equivalence, four
+replay epochs, and source/binary/config/artifact binding. A comparison
+shortfall remains `COMPARISON_SHORTFALL`; it is never relabelled `PASS`.
 
 Paper Results targets are comparison targets, not automatic Laguna claims:
 

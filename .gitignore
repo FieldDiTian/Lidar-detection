@@ -7,3 +7,4 @@ __pycache__/
 *.mcap
 stage_a_artifacts/
 stage_b_artifacts/
+stage_c_artifacts/

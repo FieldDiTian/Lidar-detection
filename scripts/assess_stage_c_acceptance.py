@@ -1,0 +1,608 @@
+#!/usr/bin/env python3
+"""Combine Stage-C capture, metric, and replay-time evidence fail-closed."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from generate_stage_c_tested_source import (
+    ARTIFACT_KIND as TESTED_SOURCE_ARTIFACT_KIND,
+    REQUIRED_ARTIFACT_LABELS,
+    SCHEMA_VERSION as TESTED_SOURCE_SCHEMA_VERSION,
+    ManifestError,
+    canonical_json_sha256,
+    verify_manifest,
+)
+from run_stage_c_windows import (
+    DEFAULT_OUTPUT_TOPICS,
+    EXPECTED_FORWARD_GAP_RESETS,
+    EXPECTED_FRAMES,
+    EXPECTED_S_MEAS,
+    EXPECTED_S_REF,
+    EXPECTED_STAGE_B_AGGREGATE_SHA256,
+    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    ContractError,
+)
+
+
+SCHEMA_VERSION = 1
+REPORT_KIND = "stage_c_compact_acceptance_summary"
+EXPECTED_BINDING = {
+    "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
+    "semantic_stamp_sha256": EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+}
+REQUIRED_REPLAY_CHECKS = frozenset(
+    {
+        "formal_frame_count",
+        "formal_semantic_stamp_sha256",
+        "formal_forward_gap_count",
+        "formal_forward_reset_counter",
+        "formal_backward_reset_counter",
+        "formal_input_valid_output_accounting",
+        "formal_reset_reasons",
+        "formal_reset_cleanup",
+        "formal_runtime_errors",
+        "slow_frame_count",
+        "slow_semantic_stamps_equal_formal",
+        "slow_track_ids_equal_formal",
+        "slow_full_track_payloads_equal_formal",
+        "slow_epoch_normalized_semantics_equal_formal",
+        "slow_runtime_errors",
+        "loop_frame_count",
+        "loop_frame_backward_jumps",
+        "loop_clock_backward_jumps",
+        "loop_epoch_count",
+        "loop_epoch_lengths",
+        "loop_each_epoch_formal_stamps",
+        "loop_each_epoch_track_semantics_equal_formal",
+        "loop_reset_counter_matches_frames",
+        "loop_backward_reset_reasons",
+        "loop_reset_cleanup",
+        "loop_all_epochs_reconfirmed",
+        "loop_runtime_errors",
+        "real_rosbag_evidence",
+    }
+)
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ContractError(f"cannot read JSON {path}: {error}") from error
+    if not isinstance(value, dict):
+        raise ContractError(f"JSON root must be an object: {path}")
+    return value
+
+
+def _mapping(value: Any, label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ContractError(f"{label} must be an object")
+    return value
+
+
+def _binding(value: Any, label: str) -> dict[str, Any]:
+    mapping = _mapping(value, label)
+    return {
+        "aggregate_sha256": mapping.get("aggregate_sha256"),
+        "semantic_stamp_sha256": mapping.get("semantic_stamp_sha256"),
+    }
+
+
+def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
+    failures: list[str] = []
+    if stage_b.get("schema_version") != 2:
+        failures.append("stage_b_schema")
+    if stage_b.get("report_kind") != "stage_b_compact_acceptance_summary":
+        failures.append("stage_b_report_kind")
+    if stage_b.get("engineering_checkpoint_passed") is not True:
+        failures.append("stage_b_engineering_checkpoint")
+    if stage_b.get("commit_allowed") is not True:
+        failures.append("stage_b_commit")
+    formal = _mapping(stage_b.get("formal_replay") or {}, "formal_replay")
+    result_bag = _mapping(formal.get("result_bag") or {}, "result_bag")
+    if (
+        int(formal.get("frames", -1)) != EXPECTED_FRAMES
+        or int(formal.get("windows", -1)) != 8
+    ):
+        failures.append("stage_b_formal_frame_contract")
+    if {
+        "aggregate_sha256": result_bag.get("aggregate_sha256"),
+        "semantic_stamp_sha256": result_bag.get(
+            "semantic_stamp_sha256"
+        ),
+    } != EXPECTED_BINDING:
+        failures.append("stage_b_result_binding")
+    return failures
+
+
+def _check_capture(capture: Mapping[str, Any]) -> list[str]:
+    failures: list[str] = []
+    if capture.get("schema_version") != 1:
+        failures.append("capture_schema")
+    if capture.get("artifact_kind") != (
+        "stage_c_formal_replay_capture_manifest"
+    ):
+        failures.append("capture_artifact_kind")
+    if (
+        capture.get("execution_status") != "CAPTURE_COMPLETE"
+        or capture.get("capture_completed") is not True
+        or capture.get("accepted_for_evaluation") is not True
+    ):
+        failures.append("capture_not_complete")
+    # A capture is deliberately never itself a Stage-C acceptance.
+    if capture.get("stage_c_accepted") is not False:
+        failures.append("capture_claims_stage_c_acceptance")
+    if not str(capture.get("output_bag", "")):
+        failures.append("capture_output_bag_missing")
+    runtime = _mapping(
+        capture.get("runtime_binding") or {}, "capture.runtime_binding"
+    )
+    if not (
+        runtime.get("recorded_before_replay") is True
+        and isinstance(runtime.get("binary_sha256"), str)
+        and len(runtime["binary_sha256"]) == 64
+        and isinstance(runtime.get("config_sha256"), str)
+        and len(runtime["config_sha256"]) == 64
+    ):
+        failures.append("capture_runtime_binding")
+    input_value = _mapping(capture.get("input") or {}, "capture.input")
+    if _binding(input_value.get("result_binding"), "capture binding") != (
+        EXPECTED_BINDING
+    ):
+        failures.append("capture_result_binding")
+    expected = _mapping(capture.get("expected") or {}, "capture.expected")
+    if (
+        int(expected.get("frames", -1)) != EXPECTED_FRAMES
+        or int(expected.get("forward_gap_resets", -1))
+        != EXPECTED_FORWARD_GAP_RESETS
+        or expected.get("semantic_stamp_sha256")
+        != EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+        or tuple(expected.get("output_topics") or ())
+        != DEFAULT_OUTPUT_TOPICS
+    ):
+        failures.append("capture_expected_contract")
+    counts = _mapping(capture.get("topic_counts") or {}, "topic_counts")
+    required = (
+        "/lidar_detection/vehicle_detections",
+        "/lidar_detection/segmentation_latency_ms",
+        "/lidar_detection/vehicle_detection_latency_ms",
+        "/lidar_detection/vehicle_detection_total_latency_ms",
+        *DEFAULT_OUTPUT_TOPICS,
+    )
+    if any(int(counts.get(topic, -1)) != EXPECTED_FRAMES for topic in required):
+        failures.append("capture_topic_accounting")
+    if int(counts.get("/clock", 0)) <= 0:
+        failures.append("capture_clock_missing")
+    return failures
+
+
+def _check_evaluation(evaluation: Mapping[str, Any]) -> list[str]:
+    failures: list[str] = []
+    if (
+        evaluation.get("schema_version") != 1
+        or evaluation.get("artifact_kind") != "stage_c_tracking_evaluation"
+    ):
+        failures.append("evaluation_schema_or_kind")
+    if evaluation.get("evidence_status") != "ROSBAG_EVALUATED":
+        failures.append("evaluation_real_rosbag_missing")
+    if _binding(
+        evaluation.get("result_binding"), "evaluation binding"
+    ) != EXPECTED_BINDING:
+        failures.append("evaluation_result_binding")
+    scan_sets = _mapping(evaluation.get("scan_sets") or {}, "scan_sets")
+    observed_sets = {
+        name: int(_mapping(scan_sets.get(name) or {}, name).get("scans", -1))
+        for name in ("S_all", "S_ref", "S_meas")
+    }
+    if observed_sets != {
+        "S_all": EXPECTED_FRAMES,
+        "S_ref": EXPECTED_S_REF,
+        "S_meas": EXPECTED_S_MEAS,
+    }:
+        failures.append("evaluation_scan_sets")
+    semantic = _mapping(
+        _mapping(evaluation.get("open_world") or {}, "open_world").get(
+            "semantic_false_positive_probability"
+        )
+        or {},
+        "semantic false positive",
+    )
+    if not (
+        semantic.get("status") == "NOT_OBSERVABLE"
+        and semantic.get("value") is None
+        and semantic.get("acceptance_gated") is False
+    ):
+        failures.append("open_world_semantic_false_positive_contract")
+    figure_12 = _mapping(evaluation.get("figure_12") or {}, "figure_12")
+    if figure_12.get("paired_selection") != "S_pair only":
+        failures.append("figure_12_pairing")
+    association = _mapping(
+        evaluation.get("association") or {}, "association"
+    )
+    if association.get(
+        "association_is_geometric_proxy_not_semantic_proof"
+    ) is not True:
+        failures.append("geometric_proxy_disclaimer")
+    acceptance = _mapping(
+        evaluation.get("acceptance") or {}, "evaluation.acceptance"
+    )
+    if not isinstance(acceptance.get("engineering_failures"), list):
+        failures.append("evaluation_engineering_failures_missing")
+    if not isinstance(acceptance.get("comparison_shortfalls"), list):
+        failures.append("evaluation_comparison_shortfalls_missing")
+    if acceptance.get("comparison_shortfalls_block_engineering") is not False:
+        failures.append("evaluation_acceptance_partition")
+    return failures
+
+
+def _check_replay(replay: Mapping[str, Any] | None) -> list[str]:
+    if replay is None:
+        return ["replay_time_audit_missing"]
+    failures: list[str] = []
+    if (
+        replay.get("schema_version") != 1
+        or replay.get("artifact_kind") != "stage_c_replay_time_audit"
+    ):
+        failures.append("replay_time_schema_or_kind")
+    if replay.get("evidence_status") != "ROSBAG_AUDITED":
+        failures.append("replay_time_real_rosbag_missing")
+    if _binding(replay.get("result_binding"), "replay binding") != (
+        EXPECTED_BINDING
+    ):
+        failures.append("replay_time_result_binding")
+    formal = _mapping(replay.get("formal") or {}, "replay.formal")
+    formal_semantic_sha256 = formal.get(
+        "track_semantic_sequence_sha256"
+    )
+    if (
+        int(formal.get("frame_count", -1)) != EXPECTED_FRAMES
+        or int(formal.get("forward_gap_resets_final", -1))
+        != EXPECTED_FORWARD_GAP_RESETS
+        or not isinstance(formal_semantic_sha256, str)
+        or len(formal_semantic_sha256) != 64
+    ):
+        failures.append("replay_time_formal_reset_contract")
+    slow = _mapping(replay.get("slow") or {}, "replay.slow")
+    if not (
+        int(slow.get("frame_count", -1)) == EXPECTED_FRAMES
+        and slow.get("semantically_equal") is True
+        and slow.get("track_ids_equal") is True
+        and slow.get("full_track_payloads_equal") is True
+        and slow.get("track_semantics_equal") is True
+        and slow.get("track_semantic_sequence_sha256")
+        == formal_semantic_sha256
+    ):
+        failures.append("replay_time_slow_full_semantics")
+    loop = _mapping(replay.get("loop") or {}, "replay.loop")
+    if not (
+        int(loop.get("frame_count", -1)) == EXPECTED_FRAMES * 4
+        and int(loop.get("epoch_count", -1)) == 4
+        and loop.get("epoch_lengths") == [EXPECTED_FRAMES] * 4
+        and int(loop.get("reset_counter_final", -1)) == 3
+        and loop.get("epoch_reconfirmed") == [True] * 4
+        and loop.get("epoch_stamp_sha256")
+        == [EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256] * 4
+        and loop.get("epoch_track_semantic_sequence_sha256")
+        == [formal_semantic_sha256] * 4
+    ):
+        failures.append("replay_time_loop_exact_four_epochs")
+    if replay.get("accepted") is not True:
+        failures.append("replay_time_checks")
+    if replay.get("failures") != []:
+        failures.append("replay_time_failure_list")
+    checks = _mapping(replay.get("checks") or {}, "replay.checks")
+    if not REQUIRED_REPLAY_CHECKS.issubset(checks):
+        failures.append("replay_time_required_checks")
+    elif any(
+        _mapping(checks[name], f"replay.checks.{name}").get("passed")
+        is not True
+        for name in REQUIRED_REPLAY_CHECKS
+    ):
+        failures.append("replay_time_check_revalidation")
+    return failures
+
+
+def _check_tested_source(
+    tested_source: Mapping[str, Any] | None,
+    *,
+    stage_b: Mapping[str, Any],
+    capture: Mapping[str, Any],
+    evaluation: Mapping[str, Any],
+    replay: Mapping[str, Any] | None,
+    live_failures: Sequence[str],
+) -> list[str]:
+    if tested_source is None:
+        return ["tested_source_identity_missing"]
+    failures: list[str] = []
+    if (
+        tested_source.get("schema_version") != TESTED_SOURCE_SCHEMA_VERSION
+        or tested_source.get("artifact_kind")
+        != TESTED_SOURCE_ARTIFACT_KIND
+    ):
+        failures.append("tested_source_schema_or_kind")
+    source = _mapping(
+        tested_source.get("source") or {}, "tested_source.source"
+    )
+    coverage = _mapping(
+        source.get("coverage_contract") or {}, "source.coverage_contract"
+    )
+    if not coverage or not all(value is True for value in coverage.values()):
+        failures.append("tested_source_coverage_contract")
+    runtime = _mapping(
+        tested_source.get("runtime") or {}, "tested_source.runtime"
+    )
+    binary = _mapping(
+        runtime.get("installed_binary") or {}, "runtime.installed_binary"
+    )
+    config = _mapping(
+        runtime.get("installed_config") or {}, "runtime.installed_config"
+    )
+    capture_runtime = _mapping(
+        capture.get("runtime_binding") or {}, "capture.runtime_binding"
+    )
+    if capture_runtime.get("binary_sha256") != binary.get("sha256"):
+        failures.append("tested_source_capture_binary")
+    if capture_runtime.get("config_sha256") != config.get("sha256"):
+        failures.append("tested_source_capture_config")
+    if (
+        capture_runtime.get("source_manifest_sha256")
+        != source.get("manifest_sha256")
+        or capture_runtime.get("source_file_count")
+        != source.get("file_count")
+    ):
+        failures.append("tested_source_capture_source_manifest")
+    if (
+        capture_runtime.get("compiled_source_manifest_sha256")
+        != source.get("compiled_manifest_sha256")
+        or capture_runtime.get("compiled_source_file_count")
+        != source.get("compiled_file_count")
+    ):
+        failures.append("tested_source_capture_compiled_manifest")
+    if (
+        capture_runtime.get("binary_fresh_vs_compiled_source") is not True
+        or int(capture_runtime.get("binary_mtime_ns", -1))
+        < int(capture_runtime.get("latest_compiled_source_mtime_ns", 0))
+    ):
+        failures.append("tested_source_capture_binary_freshness")
+
+    artifacts = _mapping(
+        tested_source.get("artifacts") or {}, "tested_source.artifacts"
+    )
+    if set(artifacts) != REQUIRED_ARTIFACT_LABELS:
+        failures.append("tested_source_artifact_set")
+    expected_json = {
+        "stage_b_acceptance": stage_b,
+        "formal_capture": capture,
+        "evaluation": evaluation,
+    }
+    if replay is not None:
+        expected_json["replay_audit"] = replay
+    for label, value in expected_json.items():
+        record = _mapping(artifacts.get(label) or {}, f"artifact.{label}")
+        if record.get("canonical_json_sha256") != canonical_json_sha256(value):
+            failures.append(f"tested_source_artifact:{label}")
+
+    cross_bindings = _mapping(
+        tested_source.get("cross_bindings") or {},
+        "tested_source.cross_bindings",
+    )
+    if not cross_bindings or not all(
+        value is True for value in cross_bindings.values()
+    ):
+        failures.append("tested_source_cross_bindings")
+    failures.extend(
+        f"tested_source_live:{failure}" for failure in live_failures
+    )
+    return failures
+
+
+def _check_cross_evidence(
+    capture: Mapping[str, Any],
+    evaluation: Mapping[str, Any],
+    replay: Mapping[str, Any] | None,
+) -> list[str]:
+    failures: list[str] = []
+    formal_bag = Path(str(capture.get("output_bag", ""))).resolve()
+    input_evidence = _mapping(
+        evaluation.get("input_evidence") or {},
+        "evaluation.input_evidence",
+    )
+    if Path(str(input_evidence.get("source_bag", ""))).resolve() != formal_bag:
+        failures.append("evaluation_formal_bag_binding")
+    if replay is not None:
+        replay_inputs = _mapping(
+            replay.get("inputs") or {}, "replay.inputs"
+        )
+        if Path(str(replay_inputs.get("formal", ""))).resolve() != formal_bag:
+            failures.append("replay_formal_bag_binding")
+    return failures
+
+
+def assess(
+    stage_b: Mapping[str, Any],
+    capture: Mapping[str, Any],
+    evaluation: Mapping[str, Any],
+    replay: Mapping[str, Any] | None,
+    tested_source: Mapping[str, Any] | None = None,
+    tested_source_live_failures: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Return a compact, non-self-certifying Stage-C verdict."""
+
+    evidence_failures = [
+        *_check_stage_b(stage_b),
+        *_check_capture(capture),
+        *_check_evaluation(evaluation),
+        *_check_replay(replay),
+        *_check_cross_evidence(capture, evaluation, replay),
+        *_check_tested_source(
+            tested_source,
+            stage_b=stage_b,
+            capture=capture,
+            evaluation=evaluation,
+            replay=replay,
+            live_failures=tested_source_live_failures,
+        ),
+    ]
+    acceptance = _mapping(
+        evaluation.get("acceptance") or {}, "evaluation.acceptance"
+    )
+    engineering_failures = [
+        str(value)
+        for value in acceptance.get("engineering_failures", [])
+    ]
+    comparison_shortfalls = [
+        str(value)
+        for value in acceptance.get("comparison_shortfalls", [])
+    ]
+    evaluation_accepted = evaluation.get("accepted") is True
+    replay_accepted = replay is not None and replay.get("accepted") is True
+    engineering_checkpoint_passed = (
+        not evidence_failures
+        and not engineering_failures
+        and evaluation_accepted
+        and replay_accepted
+    )
+    section_v = _mapping(
+        evaluation.get("section_v") or {}, "evaluation.section_v"
+    )
+    section_v_verdict = str(section_v.get("verdict", "NOT_RUN"))
+    if section_v_verdict not in {
+        "PASS",
+        "COMPARISON_SHORTFALL",
+        "NOT_OBSERVABLE",
+        "NOT_RUN",
+    }:
+        raise ContractError(
+            f"invalid Stage-C Section V verdict {section_v_verdict!r}"
+        )
+    section_v_reproduced = (
+        engineering_checkpoint_passed and section_v_verdict == "PASS"
+    )
+    final_pipeline_acceptance_passed = (
+        engineering_checkpoint_passed and section_v_reproduced
+    )
+    blocking_failures = [
+        *evidence_failures,
+        *(f"engineering:{failure}" for failure in engineering_failures),
+    ]
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "report_kind": REPORT_KIND,
+        "stage": "C - Target Tracking",
+        "engineering_verdict": (
+            "PASS" if engineering_checkpoint_passed else "FAIL"
+        ),
+        "engineering_checkpoint_passed": engineering_checkpoint_passed,
+        "engineering_accepted": engineering_checkpoint_passed,
+        "commit_allowed": engineering_checkpoint_passed,
+        "blocking_failures": blocking_failures,
+        "section_v_verdict": section_v_verdict,
+        "section_v_reproduced": section_v_reproduced,
+        "final_pipeline_acceptance_passed": (
+            final_pipeline_acceptance_passed
+        ),
+        "comparison_shortfalls": comparison_shortfalls,
+        "result_binding": EXPECTED_BINDING,
+        "source_identity": tested_source,
+        "formal_capture": {
+            "bag": capture.get("output_bag"),
+            "frames": EXPECTED_FRAMES,
+            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
+        },
+        "scan_sets": evaluation.get("scan_sets"),
+        "tracking_metrics": {
+            "association": evaluation.get("association"),
+            "id_continuity": evaluation.get("id_continuity"),
+            "figure_11": evaluation.get("figure_11"),
+            "figure_12": evaluation.get("figure_12"),
+            "latency_ms": evaluation.get("latency_ms"),
+        },
+        "open_world": evaluation.get("open_world"),
+        "replay_time": replay,
+        "verdict_contract": {
+            "capture_is_not_acceptance": True,
+            "fixture_evidence_can_never_pass": True,
+            "stage_c_commit_requires": (
+                "real ROS bag metric gates and formal/slow/loop replay-time "
+                "audit all PASS"
+            ),
+            "comparison_shortfall_is_not_relabelled_as_pass": True,
+            "not_observable_is_not_pass": True,
+            "full_pipeline_requires_engineering_and_section_v_pass": True,
+        },
+    }
+
+
+def argument_parser() -> argparse.ArgumentParser:
+    repository = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repository", type=Path, default=repository)
+    parser.add_argument("--stage-b-acceptance", type=Path, required=True)
+    parser.add_argument("--capture-manifest", type=Path, required=True)
+    parser.add_argument("--evaluation", type=Path, required=True)
+    parser.add_argument("--replay-time-audit", type=Path)
+    parser.add_argument("--tested-source", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = argument_parser().parse_args(argv)
+    try:
+        stage_b = _load_json(arguments.stage_b_acceptance)
+        capture = _load_json(arguments.capture_manifest)
+        evaluation = _load_json(arguments.evaluation)
+        replay = (
+            _load_json(arguments.replay_time_audit)
+            if arguments.replay_time_audit is not None
+            else None
+        )
+        tested_source = _load_json(arguments.tested_source)
+        try:
+            live_failures = verify_manifest(
+                tested_source,
+                expected_repository=arguments.repository,
+            )
+        except (ManifestError, OSError, TypeError, ValueError) as error:
+            live_failures = [f"verification_error:{error}"]
+        report = assess(
+            stage_b,
+            capture,
+            evaluation,
+            replay,
+            tested_source,
+            tested_source_live_failures=live_failures,
+        )
+    except (ContractError, KeyError, OSError, TypeError, ValueError) as error:
+        print(f"Stage-C acceptance failed: {error}", file=sys.stderr)
+        return 1
+    arguments.output.parent.mkdir(parents=True, exist_ok=True)
+    arguments.output.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        json.dumps(
+            {
+                "output": str(arguments.output.resolve()),
+                "engineering_verdict": report["engineering_verdict"],
+                "commit_allowed": report["commit_allowed"],
+                "section_v_verdict": report["section_v_verdict"],
+                "final_pipeline_acceptance_passed": report[
+                    "final_pipeline_acceptance_passed"
+                ],
+                "blocking_failures": report["blocking_failures"],
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if report["commit_allowed"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

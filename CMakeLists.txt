@@ -10,6 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(ament_cmake REQUIRED)
 find_package(Boost REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
+find_package(Eigen3 3.3 REQUIRED NO_MODULE)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(OpenSSL REQUIRED)
@@ -147,12 +148,14 @@ message(STATUS
 )
 
 add_library(lidar_detection_core
+  src/cvtr_tracker.cpp
   src/map_surface_index.cpp
   src/multi_sensor_merger.cpp
   src/perception_ws_luminar_adapter.cpp
   src/pose_interpolator.cpp
   src/range_image_segmenter.cpp
   src/stage_a_cluster_adapter.cpp
+  src/vehicle_detection_measurement_adapter.cpp
   src/vehicle_pose_estimator.cpp
 )
 target_include_directories(lidar_detection_core
@@ -174,6 +177,7 @@ ament_target_dependencies(lidar_detection_core
   sensor_msgs
 )
 target_link_libraries(lidar_detection_core
+  Eigen3::Eigen
   perception_ws_luminar_headers
   ${PCL_LIBRARIES}
   small_gicp::small_gicp
@@ -221,10 +225,32 @@ ament_target_dependencies(vehicle_detection_node
   visualization_msgs
 )
 
+add_executable(target_tracking_node
+  src/target_tracking_node.cpp
+)
+target_link_libraries(target_tracking_node
+  lidar_detection_core
+)
+target_compile_options(target_tracking_node PRIVATE
+  -Wall
+  -Wextra
+  -Wpedantic
+)
+ament_target_dependencies(target_tracking_node
+  diagnostic_msgs
+  geometry_msgs
+  nav_msgs
+  rclcpp
+  sensor_msgs
+  std_msgs
+  visualization_msgs
+)
+
 install(
   TARGETS
     lidar_detection_core
     segmentation_node
+    target_tracking_node
     vehicle_detection_node
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
@@ -242,6 +268,7 @@ install(
   PROGRAMS
     scripts/assess_stage_a_acceptance.py
     scripts/assess_stage_b_acceptance.py
+    scripts/assess_stage_c_acceptance.py
     scripts/build_stage_b_result_manifest.py
     scripts/audit_laguna_assumptions.py
     scripts/audit_stage_a_ground_pair_guard.py
@@ -252,11 +279,15 @@ install(
     scripts/audit_stage_b_test_evidence.py
     scripts/audit_stage_b_track_reference.py
     scripts/audit_stage_b_wire.py
+    scripts/audit_stage_c_replay_time.py
     scripts/evaluate_stage_a_ground_quality.py
     scripts/evaluate_stage_a_normal_knn.py
     scripts/evaluate_stage_a_opponent_proxy.py
     scripts/evaluate_stage_b_dimension_sensitivity.py
     scripts/evaluate_stage_b_pose.py
+    scripts/evaluate_stage_c_tracking.py
+    scripts/generate_stage_c_tested_source.py
+    scripts/run_stage_c_windows.py
     scripts/run_stage_b_windows.py
     scripts/summarize_stage_a_replay.py
   DESTINATION lib/${PROJECT_NAME}
@@ -325,6 +356,43 @@ if(BUILD_TESTING)
   )
   if(TARGET test_vehicle_pose_estimator)
     target_link_libraries(test_vehicle_pose_estimator lidar_detection_core)
+  endif()
+
+  ament_add_gtest(test_cvtr_tracker
+    test/test_cvtr_tracker.cpp
+  )
+  if(TARGET test_cvtr_tracker)
+    target_link_libraries(test_cvtr_tracker lidar_detection_core)
+  endif()
+
+  ament_add_gtest(test_vehicle_detection_measurement_adapter
+    test/test_vehicle_detection_measurement_adapter.cpp
+  )
+  if(TARGET test_vehicle_detection_measurement_adapter)
+    target_link_libraries(test_vehicle_detection_measurement_adapter
+      lidar_detection_core
+    )
+    ament_target_dependencies(test_vehicle_detection_measurement_adapter
+      sensor_msgs
+    )
+  endif()
+
+  ament_add_gtest(test_sensor_time_epoch_guard
+    test/test_sensor_time_epoch_guard.cpp
+  )
+  if(TARGET test_sensor_time_epoch_guard)
+    target_link_libraries(test_sensor_time_epoch_guard
+      lidar_detection_core
+    )
+  endif()
+
+  ament_add_gtest(test_prediction_horizon_guard
+    test/test_prediction_horizon_guard.cpp
+  )
+  if(TARGET test_prediction_horizon_guard)
+    target_link_libraries(test_prediction_horizon_guard
+      lidar_detection_core
+    )
   endif()
 
   ament_add_pytest_test(test_laguna_config
@@ -405,6 +473,30 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_b_result_manifest
     test/test_stage_b_result_manifest.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_c_runner
+    test/test_stage_c_runner.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_c_config
+    test/test_stage_c_config.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_c_evaluator
+    test/test_stage_c_evaluator.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_c_replay_time
+    test/test_stage_c_replay_time.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_c_acceptance
+    test/test_stage_c_acceptance.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_c_tested_source
+    test/test_stage_c_tested_source.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
 endif()

@@ -1,0 +1,1010 @@
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <diagnostic_msgs/msg/diagnostic_status.hpp>
+#include <diagnostic_msgs/msg/key_value.hpp>
+#include <geometry_msgs/msg/point.hpp>
+#include <geometry_msgs/msg/pose_array.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/msg/point_field.hpp>
+#include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/float64.hpp>
+#include <visualization_msgs/msg/marker.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
+
+#include "lidar_detection/cvtr_tracker.hpp"
+#include "lidar_detection/prediction_horizon_guard.hpp"
+#include "lidar_detection/sensor_time_epoch_guard.hpp"
+#include "lidar_detection/vehicle_detection_measurement_adapter.hpp"
+
+namespace lidar_detection {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using diagnostic_msgs::msg::DiagnosticStatus;
+
+constexpr double kPi = 3.141592653589793238462643383279502884;
+
+sensor_msgs::msg::PointField point_field(const std::string &name,
+                                         std::uint32_t offset,
+                                         std::uint8_t datatype,
+                                         std::uint32_t count = 1U) {
+  sensor_msgs::msg::PointField field;
+  field.name = name;
+  field.offset = offset;
+  field.datatype = datatype;
+  field.count = count;
+  return field;
+}
+
+template <typename ValueT>
+void write_value(std::uint8_t *destination, std::uint32_t offset,
+                 ValueT value) {
+  std::memcpy(destination + offset, &value, sizeof(ValueT));
+}
+
+void add_value(DiagnosticStatus &status, const std::string &key,
+               const std::string &value) {
+  diagnostic_msgs::msg::KeyValue pair;
+  pair.key = key;
+  pair.value = value;
+  status.values.push_back(std::move(pair));
+}
+
+template <typename ValueT> std::string value_string(ValueT value) {
+  return std::to_string(value);
+}
+
+std::string bool_string(bool value) { return value ? "true" : "false"; }
+
+geometry_msgs::msg::Quaternion yaw_quaternion(double yaw) {
+  geometry_msgs::msg::Quaternion quaternion;
+  quaternion.z = std::sin(0.5 * yaw);
+  quaternion.w = std::cos(0.5 * yaw);
+  return quaternion;
+}
+
+std::uint32_t bounded_uint32(std::size_t value) {
+  return static_cast<std::uint32_t>(std::min(
+      value,
+      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())));
+}
+
+std::size_t positive_size(std::int64_t value, const std::string &name) {
+  if (value <= 0) {
+    throw std::invalid_argument(name + " must be positive");
+  }
+  return static_cast<std::size_t>(value);
+}
+
+template <std::size_t Size>
+std::array<double, Size>
+parameter_array(rclcpp::Node &node, const std::string &name,
+                const std::array<double, Size> &defaults) {
+  const std::vector<double> default_values(defaults.begin(), defaults.end());
+  const auto values =
+      node.declare_parameter<std::vector<double>>(name, default_values);
+  if (values.size() != Size ||
+      !std::all_of(values.begin(), values.end(),
+                   [](double value) { return std::isfinite(value); })) {
+    throw std::invalid_argument(name + " must contain exactly " +
+                                std::to_string(Size) + " finite values");
+  }
+  std::array<double, Size> output{};
+  std::copy(values.begin(), values.end(), output.begin());
+  return output;
+}
+
+struct TrackingCounters {
+  std::uint64_t input_frames{0U};
+  std::uint64_t valid_frames{0U};
+  std::uint64_t output_frames{0U};
+  std::uint64_t adapter_errors{0U};
+  std::uint64_t processing_errors{0U};
+  std::uint64_t backward_time_resets{0U};
+  std::uint64_t large_gap_resets{0U};
+  std::uint64_t input_measurements{0U};
+  std::uint64_t associations{0U};
+  std::uint64_t tracks_created{0U};
+  std::uint64_t tracks_deleted{0U};
+  std::uint64_t primary_output_frames{0U};
+  double maximum_latency_ms{0.0};
+};
+
+} // namespace
+
+class TargetTrackingNode : public rclcpp::Node {
+public:
+  TargetTrackingNode() : Node("laguna_target_tracking") {
+    const auto tracker_config = load_parameters();
+    tracker_ = std::make_unique<CvtrTracker>(tracker_config);
+    const auto maximum_gap_ns = static_cast<std::int64_t>(
+        std::llround(maximum_measurement_gap_s_ * 1.0e9));
+    if (maximum_gap_ns <= 0) {
+      throw std::invalid_argument(
+          "timing.maximum_measurement_gap_s rounds to zero nanoseconds");
+    }
+    sensor_time_guard_ = std::make_unique<SensorTimeEpochGuard>(maximum_gap_ns);
+    const auto maximum_prediction_extrapolation_ns =
+        static_cast<std::int64_t>(
+            std::llround(maximum_prediction_extrapolation_s_ * 1.0e9));
+    if (maximum_prediction_extrapolation_ns <= 0) {
+      throw std::invalid_argument(
+          "prediction.maximum_extrapolation_s rounds to zero nanoseconds");
+    }
+    prediction_horizon_guard_ = std::make_unique<PredictionHorizonGuard>(
+        maximum_prediction_extrapolation_ns);
+    create_publishers();
+    create_input_subscription();
+    create_prediction_timer();
+    RCLCPP_INFO(
+        get_logger(),
+        "Stage C ready: paper CVTR [x,y,v,course,yaw_rate], position-only "
+        "updates, M/N=%zu/%zu/%zu, sensor-gap reset %.3f s; publication is "
+        "measurement-driven with a separate non-mutating ROS-time prediction "
+        "topic (%s at %.1f Hz, max %.3f s); primary UI selection=%s",
+        tracker_config.management_window, tracker_config.confirmation_hits,
+        tracker_config.elimination_hits, maximum_measurement_gap_s_,
+        prediction_enabled_ ? "enabled" : "disabled", prediction_rate_hz_,
+        maximum_prediction_extrapolation_s_,
+        primary_selection_mode_.c_str());
+  }
+
+private:
+  CvtrTrackerConfig load_parameters() {
+    input_topic_ = declare_parameter<std::string>(
+        "input.detections_topic", "/lidar_detection/vehicle_detections");
+    map_frame_ = declare_parameter<std::string>("frames.map", "map");
+
+    tracked_vehicles_topic_ = declare_parameter<std::string>(
+        "outputs.tracked_vehicles_topic", "/lidar_detection/tracked_vehicles");
+    all_tracks_topic_ = declare_parameter<std::string>(
+        "outputs.all_tracks_topic", "/lidar_detection/tracked_vehicles_all");
+    poses_topic_ = declare_parameter<std::string>(
+        "outputs.poses_topic", "/lidar_detection/tracked_vehicle_poses");
+    markers_topic_ = declare_parameter<std::string>(
+        "outputs.markers_topic", "/lidar_detection/tracked_vehicle_markers");
+    primary_odometry_topic_ = declare_parameter<std::string>(
+        "outputs.primary_odometry_topic",
+        "/lidar_detection/primary_track_odometry");
+    primary_speed_topic_ = declare_parameter<std::string>(
+        "outputs.primary_speed_topic",
+        "/lidar_detection/primary_track_speed_mps");
+    primary_available_topic_ = declare_parameter<std::string>(
+        "outputs.primary_available_topic",
+        "/lidar_detection/primary_track_available");
+    diagnostics_topic_ = declare_parameter<std::string>(
+        "outputs.diagnostics_topic",
+        "/lidar_detection/target_tracking_diagnostics");
+    latency_topic_ = declare_parameter<std::string>(
+        "outputs.latency_topic", "/lidar_detection/target_tracking_latency_ms");
+    prediction_topic_ = declare_parameter<std::string>(
+        "outputs.prediction_topic",
+        "/lidar_detection/tracked_vehicles_prediction");
+
+    maximum_measurement_gap_s_ =
+        declare_parameter<double>("timing.maximum_measurement_gap_s", 0.5);
+    prediction_enabled_ = declare_parameter<bool>("prediction.enabled", true);
+    prediction_rate_hz_ = declare_parameter<double>("prediction.rate_hz", 20.0);
+    maximum_prediction_extrapolation_s_ =
+        declare_parameter<double>("prediction.maximum_extrapolation_s", 0.5);
+    primary_selection_mode_ = declare_parameter<std::string>(
+        "selection.primary_mode", "disabled");
+    primary_speed_hysteresis_mps_ = declare_parameter<double>(
+        "selection.primary_speed_hysteresis_mps", 0.5);
+    position_ring_radius_m_ =
+        declare_parameter<double>("visualization.position_ring_radius_m", 1.0);
+    velocity_horizon_s_ =
+        declare_parameter<double>("visualization.velocity_horizon_s", 0.5);
+    maximum_arrow_length_m_ =
+        declare_parameter<double>("visualization.maximum_arrow_length_m", 20.0);
+    marker_line_width_m_ =
+        declare_parameter<double>("visualization.line_width_m", 0.12);
+    marker_text_height_m_ =
+        declare_parameter<double>("visualization.text_height_m", 0.8);
+    marker_lifetime_s_ =
+        declare_parameter<double>("visualization.marker_lifetime_s", 0.25);
+
+    const std::array<double, 9U> finite_positive{
+        maximum_measurement_gap_s_, position_ring_radius_m_,
+        velocity_horizon_s_,        maximum_arrow_length_m_,
+        marker_line_width_m_,       marker_text_height_m_,
+        prediction_rate_hz_,        maximum_prediction_extrapolation_s_,
+        marker_lifetime_s_};
+    if (!std::all_of(
+            finite_positive.begin(), finite_positive.end(),
+            [](double value) { return std::isfinite(value) && value > 0.0; })) {
+      throw std::invalid_argument(
+          "Stage C timing and visualization dimensions must be finite and "
+          "positive");
+    }
+    if (!std::isfinite(primary_speed_hysteresis_mps_) ||
+        primary_speed_hysteresis_mps_ < 0.0) {
+      throw std::invalid_argument(
+          "selection.primary_speed_hysteresis_mps must be finite and "
+          "nonnegative");
+    }
+    if (primary_selection_mode_ != "disabled" &&
+        primary_selection_mode_ != "fastest_ui_only") {
+      throw std::invalid_argument(
+          "selection.primary_mode must be disabled or fastest_ui_only");
+    }
+    if (input_topic_.empty() || map_frame_.empty()) {
+      throw std::invalid_argument(
+          "Stage C input topic and map frame must not be empty");
+    }
+
+    CvtrTrackerConfig config;
+    config.process_noise_diagonal = parameter_array(
+        *this, "tracker.process_noise_diagonal", config.process_noise_diagonal);
+    config.process_noise_reference_period_s =
+        declare_parameter<double>("tracker.process_noise_reference_period_s",
+                                  config.process_noise_reference_period_s);
+    config.measurement_noise_diagonal =
+        parameter_array(*this, "tracker.measurement_noise_diagonal",
+                        config.measurement_noise_diagonal);
+    config.mahalanobis_gate_squared = declare_parameter<double>(
+        "tracker.mahalanobis_gate_squared", config.mahalanobis_gate_squared);
+    config.management_window =
+        positive_size(declare_parameter<std::int64_t>(
+                          "tracker.management_window",
+                          static_cast<std::int64_t>(config.management_window)),
+                      "tracker.management_window");
+    config.confirmation_hits =
+        positive_size(declare_parameter<std::int64_t>(
+                          "tracker.confirmation_hits",
+                          static_cast<std::int64_t>(config.confirmation_hits)),
+                      "tracker.confirmation_hits");
+    config.elimination_hits =
+        positive_size(declare_parameter<std::int64_t>(
+                          "tracker.elimination_hits",
+                          static_cast<std::int64_t>(config.elimination_hits)),
+                      "tracker.elimination_hits");
+    config.initial_covariance_diagonal =
+        parameter_array(*this, "tracker.initial_covariance_diagonal",
+                        config.initial_covariance_diagonal);
+    config.initial_speed_mps = declare_parameter<double>(
+        "tracker.initial_speed_mps", config.initial_speed_mps);
+    config.initial_course_rad = declare_parameter<double>(
+        "tracker.initial_course_rad", config.initial_course_rad);
+    config.initial_yaw_rate_radps = declare_parameter<double>(
+        "tracker.initial_yaw_rate_radps", config.initial_yaw_rate_radps);
+    config.turn_rate_epsilon_radps = declare_parameter<double>(
+        "tracker.turn_rate_epsilon_radps", config.turn_rate_epsilon_radps);
+    config.bootstrap_minimum_samples =
+        positive_size(declare_parameter<std::int64_t>(
+                          "tracker.bootstrap_minimum_samples",
+                          static_cast<std::int64_t>(
+                              config.bootstrap_minimum_samples)),
+                      "tracker.bootstrap_minimum_samples");
+    config.bootstrap_maximum_samples =
+        positive_size(declare_parameter<std::int64_t>(
+                          "tracker.bootstrap_maximum_samples",
+                          static_cast<std::int64_t>(
+                              config.bootstrap_maximum_samples)),
+                      "tracker.bootstrap_maximum_samples");
+    config.bootstrap_minimum_span_s = declare_parameter<double>(
+        "tracker.bootstrap_minimum_span_s",
+        config.bootstrap_minimum_span_s);
+    config.bootstrap_maximum_sample_age_s = declare_parameter<double>(
+        "tracker.bootstrap_maximum_sample_age_s",
+        config.bootstrap_maximum_sample_age_s);
+    config.bootstrap_maximum_sample_gap_s = declare_parameter<double>(
+        "tracker.bootstrap_maximum_sample_gap_s",
+        config.bootstrap_maximum_sample_gap_s);
+    config.bootstrap_minimum_dt_s = declare_parameter<double>(
+        "tracker.bootstrap_minimum_dt_s", config.bootstrap_minimum_dt_s);
+    config.bootstrap_maximum_speed_mps = declare_parameter<double>(
+        "tracker.bootstrap_maximum_speed_mps",
+        config.bootstrap_maximum_speed_mps);
+    return config;
+  }
+
+  void create_publishers() {
+    tracked_vehicles_publisher_ =
+        create_publisher<sensor_msgs::msg::PointCloud2>(
+            tracked_vehicles_topic_, rclcpp::QoS(10U).reliable());
+    all_tracks_publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+        all_tracks_topic_, rclcpp::QoS(10U).reliable());
+    poses_publisher_ = create_publisher<geometry_msgs::msg::PoseArray>(
+        poses_topic_, rclcpp::QoS(10U).reliable());
+    markers_publisher_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        markers_topic_, rclcpp::QoS(2U).reliable());
+    primary_odometry_publisher_ = create_publisher<nav_msgs::msg::Odometry>(
+        primary_odometry_topic_, rclcpp::QoS(10U).reliable());
+    primary_speed_publisher_ = create_publisher<std_msgs::msg::Float64>(
+        primary_speed_topic_, rclcpp::QoS(20U).reliable());
+    primary_available_publisher_ = create_publisher<std_msgs::msg::Bool>(
+        primary_available_topic_, rclcpp::QoS(20U).reliable());
+    diagnostics_publisher_ =
+        create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
+            diagnostics_topic_, rclcpp::QoS(20U).reliable());
+    latency_publisher_ = create_publisher<std_msgs::msg::Float64>(
+        latency_topic_, rclcpp::QoS(20U).reliable());
+    prediction_publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+        prediction_topic_, rclcpp::QoS(10U).reliable());
+  }
+
+  void create_input_subscription() {
+    detection_subscription_ =
+        create_subscription<sensor_msgs::msg::PointCloud2>(
+            input_topic_, rclcpp::QoS(10U).reliable(),
+            [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud) {
+              receive_detections(*cloud);
+            });
+  }
+
+  void create_prediction_timer() {
+    if (!prediction_enabled_) {
+      return;
+    }
+    const auto period_ns =
+        static_cast<std::int64_t>(std::llround(1.0e9 / prediction_rate_hz_));
+    if (period_ns <= 0) {
+      throw std::invalid_argument(
+          "prediction.rate_hz produces a nonpositive timer period");
+    }
+    // Node::create_timer uses this node's ROS clock. With use_sim_time=true,
+    // prediction pauses and seeks with the rosbag /clock instead of advancing
+    // on processing completion or wall time.
+    prediction_timer_ = create_timer(std::chrono::nanoseconds(period_ns),
+                                     [this]() { publish_prediction(); });
+  }
+
+  void publish_prediction() {
+    ++prediction_timer_ticks_;
+    const auto filter_stamp_s = tracker_->stamp_s();
+    const auto measurement_stamp_ns =
+        sensor_time_guard_->last_stamp_nanoseconds();
+    if (!filter_stamp_s.has_value() || !measurement_stamp_ns.has_value()) {
+      ++prediction_skipped_no_state_;
+      return;
+    }
+
+    const auto now_ns = now().nanoseconds();
+    const auto decision =
+        prediction_horizon_guard_->decide(now_ns, *measurement_stamp_ns);
+    if (decision.action ==
+        PredictionHorizonAction::kClockBeforeMeasurement) {
+      ++prediction_skipped_clock_before_state_;
+      return;
+    }
+    if (decision.action == PredictionHorizonAction::kSkipExpired) {
+      ++prediction_skipped_expired_;
+      return;
+    }
+    if (decision.action ==
+        PredictionHorizonAction::kPublishExpirationClear) {
+      std_msgs::msg::Header clear_header;
+      clear_header.stamp = rclcpp::Time(decision.publication_stamp_ns,
+                                        get_clock()->get_clock_type());
+      clear_header.frame_id = map_frame_;
+      prediction_publisher_->publish(
+          make_track_cloud(clear_header, std::vector<CvtrTrackEstimate>{}));
+      std_msgs::msg::Bool available;
+      available.data = false;
+      primary_available_publisher_->publish(available);
+      primary_track_id_.reset();
+      last_prediction_stamp_ns_ = decision.publication_stamp_ns;
+      last_prediction_track_count_ = 0U;
+      ++prediction_expiration_clear_frames_;
+      ++prediction_output_frames_;
+      return;
+    }
+    const auto prediction_stamp_ns = decision.publication_stamp_ns;
+    const double prediction_stamp_s =
+        static_cast<double>(prediction_stamp_ns) / 1.0e9;
+
+    // predicted_estimates() clones each track. It cannot update posterior
+    // state, association history, hit counters, or the M/N lifecycle.
+    const auto predictions =
+        tracker_->predicted_estimates(prediction_stamp_s, true);
+    std_msgs::msg::Header header;
+    header.stamp =
+        rclcpp::Time(prediction_stamp_ns, get_clock()->get_clock_type());
+    header.frame_id = map_frame_;
+    prediction_publisher_->publish(make_track_cloud(header, predictions));
+    ++prediction_output_frames_;
+    last_prediction_stamp_ns_ = prediction_stamp_ns;
+    last_prediction_track_count_ = predictions.size();
+  }
+
+  void receive_detections(const sensor_msgs::msg::PointCloud2 &cloud) {
+    const auto processing_start = Clock::now();
+    ++counters_.input_frames;
+
+    CvtrStepStats step_stats;
+    std::vector<CvtrTrackEstimate> all_tracks;
+    std::vector<CvtrTrackEstimate> confirmed_tracks;
+    std::uint8_t diagnostic_level = DiagnosticStatus::OK;
+    std::string outcome = "OK";
+    std::string reset_reason = "none";
+    std::optional<double> measurement_stamp_s;
+
+    try {
+      const auto measurements = adapter_.adapt(cloud);
+      const auto measurement_stamp_ns =
+          VehicleDetectionMeasurementAdapter::stamp_nanoseconds(cloud);
+      measurement_stamp_s =
+          VehicleDetectionMeasurementAdapter::stamp_seconds(cloud);
+      const auto epoch_update =
+          sensor_time_guard_->observe(measurement_stamp_ns);
+      if (epoch_update.reset_required) {
+        reset_filter_state();
+        diagnostic_level = DiagnosticStatus::WARN;
+        if (epoch_update.observation == SensorTimeObservation::kBackwardJump) {
+          ++counters_.backward_time_resets;
+          reset_reason = "backward_sensor_stamp";
+          outcome = "tracker reset after backward sensor timestamp";
+        } else {
+          ++counters_.large_gap_resets;
+          reset_reason = "measurement_gap";
+          outcome = "tracker reset after configured sensor-time gap";
+        }
+      }
+
+      // Empty Stage B frames are deliberately stepped: they are misses in the
+      // paper's M/N lifecycle, rather than invisible transport gaps.
+      step_stats = tracker_->step(*measurement_stamp_s, measurements);
+      all_tracks = tracker_->estimates(false);
+      confirmed_tracks = tracker_->estimates(true);
+      ++counters_.valid_frames;
+      counters_.input_measurements += measurements.size();
+      counters_.associations += step_stats.associations;
+      counters_.tracks_created += step_stats.created_tracks;
+      counters_.tracks_deleted += step_stats.deleted_tracks;
+    } catch (const std::invalid_argument &error) {
+      ++counters_.adapter_errors;
+      diagnostic_level = DiagnosticStatus::ERROR;
+      outcome = error.what();
+      RCLCPP_ERROR(get_logger(), "Stage C input rejected: %s", error.what());
+    } catch (const std::exception &error) {
+      ++counters_.processing_errors;
+      reset_filter_state();
+      (void)sensor_time_guard_->force_new_epoch();
+      diagnostic_level = DiagnosticStatus::ERROR;
+      outcome = error.what();
+      reset_reason = "processing_failure";
+      RCLCPP_ERROR(get_logger(), "Stage C frame failed: %s", error.what());
+    }
+
+    const auto primary_index = select_primary(confirmed_tracks);
+    publish_outputs(cloud.header, all_tracks, confirmed_tracks, primary_index);
+    ++counters_.output_frames;
+
+    const double latency_ms = std::chrono::duration<double, std::milli>(
+                                  Clock::now() - processing_start)
+                                  .count();
+    counters_.maximum_latency_ms =
+        std::max(counters_.maximum_latency_ms, latency_ms);
+    std_msgs::msg::Float64 latency;
+    latency.data = latency_ms;
+    latency_publisher_->publish(latency);
+    publish_diagnostics(cloud.header, diagnostic_level, outcome, reset_reason,
+                        measurement_stamp_s, step_stats,
+                        confirmed_tracks.size(), primary_index, latency_ms);
+  }
+
+  void reset_filter_state() {
+    tracker_->reset();
+    primary_track_id_.reset();
+    prediction_horizon_guard_->reset();
+  }
+
+  std::optional<std::size_t>
+  select_primary(const std::vector<CvtrTrackEstimate> &tracks) {
+    if (primary_selection_mode_ == "disabled" || tracks.empty()) {
+      primary_track_id_.reset();
+      return std::nullopt;
+    }
+
+    const auto better = [](const CvtrTrackEstimate &first,
+                           const CvtrTrackEstimate &second) {
+      if (first.speed_mps != second.speed_mps) {
+        return first.speed_mps < second.speed_mps;
+      }
+      return first.id > second.id;
+    };
+    const auto best_iterator =
+        std::max_element(tracks.begin(), tracks.end(), better);
+    std::size_t selected =
+        static_cast<std::size_t>(best_iterator - tracks.begin());
+
+    if (primary_track_id_.has_value()) {
+      const auto current = std::find_if(tracks.begin(), tracks.end(),
+                                        [this](const CvtrTrackEstimate &track) {
+                                          return track.id == *primary_track_id_;
+                                        });
+      if (current != tracks.end() &&
+          current->speed_mps + primary_speed_hysteresis_mps_ >=
+              best_iterator->speed_mps) {
+        selected = static_cast<std::size_t>(current - tracks.begin());
+      }
+    }
+    primary_track_id_ = tracks[selected].id;
+    return selected;
+  }
+
+  sensor_msgs::msg::PointCloud2
+  make_track_cloud(const std_msgs::msg::Header &input_header,
+                   const std::vector<CvtrTrackEstimate> &tracks) const {
+    using sensor_msgs::msg::PointField;
+    constexpr std::uint32_t kPointStep = 176U;
+    if (tracks.size() >
+        static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()) /
+            kPointStep) {
+      throw std::overflow_error("too many tracks for PointCloud2");
+    }
+
+    sensor_msgs::msg::PointCloud2 cloud;
+    cloud.header = input_header;
+    cloud.header.frame_id = map_frame_;
+    cloud.height = 1U;
+    cloud.width = static_cast<std::uint32_t>(tracks.size());
+    cloud.fields = {
+        point_field("x", 0U, PointField::FLOAT32),
+        point_field("y", 4U, PointField::FLOAT32),
+        point_field("z", 8U, PointField::FLOAT32),
+        // The pair (track_epoch, track_id) is the persistent composite ID.
+        // CvtrTracker's local IDs intentionally restart at every filter reset.
+        point_field("track_epoch", 12U, PointField::UINT32),
+        point_field("track_id", 16U, PointField::UINT32),
+        point_field("speed_mps", 20U, PointField::FLOAT32),
+        point_field("course_rad", 24U, PointField::FLOAT32),
+        point_field("yaw_rate_radps", 28U, PointField::FLOAT32),
+        point_field("lifecycle", 32U, PointField::UINT32),
+        point_field("age_iterations", 36U, PointField::UINT32),
+        point_field("total_hits", 40U, PointField::UINT32),
+        point_field("hits_in_window", 44U, PointField::UINT32),
+        point_field("history_size", 48U, PointField::UINT32),
+        point_field("consecutive_misses", 52U, PointField::UINT32),
+        point_field("associated", 56U, PointField::UINT32),
+        point_field("kinematics_initialized", 60U, PointField::UINT32),
+        point_field("source_index", 64U, PointField::INT32),
+        point_field("innovation_squared", 68U, PointField::FLOAT32),
+        // Row-major covariance of [x,y,v,course,yaw_rate]. A single field
+        // with count=25 keeps the exact matrix available for PSD audits.
+        point_field("covariance", 72U, PointField::FLOAT32, 25U),
+        point_field("position_covariance_trace", 172U, PointField::FLOAT32),
+    };
+    cloud.is_bigendian = false;
+    cloud.point_step = kPointStep;
+    cloud.row_step = cloud.point_step * cloud.width;
+    cloud.data.resize(cloud.row_step);
+    cloud.is_dense = true;
+
+    for (std::size_t index = 0U; index < tracks.size(); ++index) {
+      const auto &track = tracks[index];
+      auto *point = cloud.data.data() + index * kPointStep;
+      write_value(point, 0U, static_cast<float>(track.x));
+      write_value(point, 4U, static_cast<float>(track.y));
+      write_value(point, 8U, 0.0F);
+      write_value(point, 12U, sensor_time_guard_->epoch());
+      write_value(point, 16U, track.id);
+      write_value(point, 20U, static_cast<float>(track.speed_mps));
+      write_value(point, 24U, static_cast<float>(track.course_rad));
+      write_value(point, 28U, static_cast<float>(track.yaw_rate_radps));
+      write_value(point, 32U, static_cast<std::uint32_t>(track.lifecycle));
+      write_value(point, 36U, bounded_uint32(track.age_iterations));
+      write_value(point, 40U, bounded_uint32(track.total_hits));
+      write_value(point, 44U, bounded_uint32(track.hits_in_window));
+      write_value(point, 48U, bounded_uint32(track.history_size));
+      write_value(point, 52U, bounded_uint32(track.consecutive_misses));
+      write_value(point, 56U,
+                  static_cast<std::uint32_t>(track.associated_this_iteration));
+      write_value(point, 60U,
+                  static_cast<std::uint32_t>(track.kinematics_initialized));
+      write_value(point, 64U, track.source_index);
+      write_value(point, 68U, static_cast<float>(track.innovation_squared));
+      for (std::size_t covariance_index = 0U;
+           covariance_index < track.covariance.size(); ++covariance_index) {
+        write_value(
+            point,
+            72U + static_cast<std::uint32_t>(covariance_index * sizeof(float)),
+            static_cast<float>(track.covariance[covariance_index]));
+      }
+      write_value(
+          point, 172U,
+          static_cast<float>(track.covariance[0U] + track.covariance[6U]));
+    }
+    return cloud;
+  }
+
+  geometry_msgs::msg::PoseArray
+  make_poses(const std_msgs::msg::Header &input_header,
+             const std::vector<CvtrTrackEstimate> &tracks) const {
+    geometry_msgs::msg::PoseArray poses;
+    poses.header = input_header;
+    poses.header.frame_id = map_frame_;
+    poses.poses.reserve(tracks.size());
+    for (const auto &track : tracks) {
+      geometry_msgs::msg::Pose pose;
+      pose.position.x = track.x;
+      pose.position.y = track.y;
+      pose.position.z = 0.0;
+      // The paper state contains course, not measured vehicle body heading.
+      pose.orientation = yaw_quaternion(track.course_rad);
+      poses.poses.push_back(pose);
+    }
+    return poses;
+  }
+
+  visualization_msgs::msg::MarkerArray
+  make_markers(const std_msgs::msg::Header &input_header,
+               const std::vector<CvtrTrackEstimate> &tracks) const {
+    visualization_msgs::msg::MarkerArray array;
+    visualization_msgs::msg::Marker clear;
+    clear.header = input_header;
+    clear.header.frame_id = map_frame_;
+    clear.action = visualization_msgs::msg::Marker::DELETEALL;
+    array.markers.push_back(clear);
+    const auto marker_lifetime =
+        static_cast<builtin_interfaces::msg::Duration>(
+            rclcpp::Duration::from_seconds(marker_lifetime_s_));
+
+    for (const auto &track : tracks) {
+      const auto marker_id = static_cast<std::int32_t>(
+          track.id %
+          static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()));
+      const double cosine = std::cos(track.course_rad);
+      const double sine = std::sin(track.course_rad);
+
+      // A position ring avoids presenting course as the vehicle body yaw.
+      // Stage B already publishes its separately estimated planar body box.
+      visualization_msgs::msg::Marker ring;
+      ring.header = clear.header;
+      ring.ns = "stage_c_position_ring";
+      ring.id = marker_id;
+      ring.type = visualization_msgs::msg::Marker::LINE_STRIP;
+      ring.action = visualization_msgs::msg::Marker::ADD;
+      ring.lifetime = marker_lifetime;
+      ring.pose.orientation.w = 1.0;
+      ring.scale.x = marker_line_width_m_;
+      ring.color.r = 0.64F;
+      ring.color.g = 0.20F;
+      ring.color.b = 0.92F;
+      ring.color.a = 1.0F;
+      constexpr std::size_t kRingSegments = 32U;
+      for (std::size_t segment = 0U; segment <= kRingSegments; ++segment) {
+        const double angle = 2.0 * kPi * static_cast<double>(segment) /
+                             static_cast<double>(kRingSegments);
+        geometry_msgs::msg::Point point;
+        point.x = track.x + position_ring_radius_m_ * std::cos(angle);
+        point.y = track.y + position_ring_radius_m_ * std::sin(angle);
+        point.z = 0.0;
+        ring.points.push_back(point);
+      }
+      array.markers.push_back(std::move(ring));
+
+      visualization_msgs::msg::Marker velocity;
+      velocity.header = clear.header;
+      velocity.ns = "stage_c_velocity";
+      velocity.id = marker_id;
+      velocity.type = visualization_msgs::msg::Marker::ARROW;
+      velocity.action = visualization_msgs::msg::Marker::ADD;
+      velocity.lifetime = marker_lifetime;
+      velocity.pose.orientation.w = 1.0;
+      velocity.scale.x = 0.18;
+      velocity.scale.y = 0.38;
+      velocity.scale.z = 0.45;
+      velocity.color.r = 0.15F;
+      velocity.color.g = 0.85F;
+      velocity.color.b = 1.0F;
+      velocity.color.a = 1.0F;
+      const double arrow_length = std::min(
+          track.speed_mps * velocity_horizon_s_, maximum_arrow_length_m_);
+      geometry_msgs::msg::Point start;
+      start.x = track.x;
+      start.y = track.y;
+      start.z = 0.08;
+      geometry_msgs::msg::Point finish = start;
+      finish.x += arrow_length * cosine;
+      finish.y += arrow_length * sine;
+      velocity.points.push_back(start);
+      velocity.points.push_back(finish);
+      array.markers.push_back(std::move(velocity));
+
+      visualization_msgs::msg::Marker label;
+      label.header = clear.header;
+      label.ns = "stage_c_speed_label";
+      label.id = marker_id;
+      label.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+      label.action = visualization_msgs::msg::Marker::ADD;
+      label.lifetime = marker_lifetime;
+      label.pose.position.x = track.x;
+      label.pose.position.y = track.y;
+      label.pose.position.z = 0.6;
+      label.pose.orientation.w = 1.0;
+      label.scale.z = marker_text_height_m_;
+      label.color.r = 1.0F;
+      label.color.g = 1.0F;
+      label.color.b = 1.0F;
+      label.color.a = 1.0F;
+      std::ostringstream text;
+      text << "E" << sensor_time_guard_->epoch() << ":ID" << track.id << "  "
+           << std::fixed << std::setprecision(1) << track.speed_mps << " m/s  "
+           << track.speed_mps * 3.6 << " km/h";
+      label.text = text.str();
+      array.markers.push_back(std::move(label));
+    }
+    return array;
+  }
+
+  nav_msgs::msg::Odometry
+  make_primary_odometry(const std_msgs::msg::Header &input_header,
+                        const CvtrTrackEstimate &track) const {
+    nav_msgs::msg::Odometry odometry;
+    odometry.header = input_header;
+    odometry.header.frame_id = map_frame_;
+    odometry.child_frame_id = "lidar_detection_primary_track_e" +
+                              std::to_string(sensor_time_guard_->epoch()) +
+                              "_id" + std::to_string(track.id);
+    odometry.pose.pose.position.x = track.x;
+    odometry.pose.pose.position.y = track.y;
+    odometry.pose.pose.position.z = 0.0;
+    odometry.pose.pose.orientation = yaw_quaternion(track.course_rad);
+
+    constexpr double kUnobservedVariance = 1.0e6;
+    odometry.pose.covariance[0U] = track.covariance[0U];
+    odometry.pose.covariance[1U] = track.covariance[1U];
+    odometry.pose.covariance[5U] = track.covariance[3U];
+    odometry.pose.covariance[6U] = track.covariance[5U];
+    odometry.pose.covariance[7U] = track.covariance[6U];
+    odometry.pose.covariance[11U] = track.covariance[8U];
+    odometry.pose.covariance[14U] = kUnobservedVariance;
+    odometry.pose.covariance[21U] = kUnobservedVariance;
+    odometry.pose.covariance[28U] = kUnobservedVariance;
+    odometry.pose.covariance[30U] = track.covariance[15U];
+    odometry.pose.covariance[31U] = track.covariance[16U];
+    odometry.pose.covariance[35U] = track.covariance[18U];
+
+    // Twist is expressed in the course-aligned child frame: the paper's
+    // nonnegative scalar speed is therefore linear.x.
+    odometry.twist.twist.linear.x = track.speed_mps;
+    odometry.twist.twist.angular.z = track.yaw_rate_radps;
+    odometry.twist.covariance[0U] = track.covariance[12U];
+    odometry.twist.covariance[5U] = track.covariance[14U];
+    odometry.twist.covariance[7U] = kUnobservedVariance;
+    odometry.twist.covariance[14U] = kUnobservedVariance;
+    odometry.twist.covariance[21U] = kUnobservedVariance;
+    odometry.twist.covariance[28U] = kUnobservedVariance;
+    odometry.twist.covariance[30U] = track.covariance[22U];
+    odometry.twist.covariance[35U] = track.covariance[24U];
+    return odometry;
+  }
+
+  void publish_outputs(const std_msgs::msg::Header &header,
+                       const std::vector<CvtrTrackEstimate> &all_tracks,
+                       const std::vector<CvtrTrackEstimate> &confirmed_tracks,
+                       std::optional<std::size_t> primary_index) {
+    all_tracks_publisher_->publish(make_track_cloud(header, all_tracks));
+    tracked_vehicles_publisher_->publish(
+        make_track_cloud(header, confirmed_tracks));
+    poses_publisher_->publish(make_poses(header, confirmed_tracks));
+    markers_publisher_->publish(make_markers(header, confirmed_tracks));
+
+    std_msgs::msg::Float64 speed;
+    speed.data = std::numeric_limits<double>::quiet_NaN();
+    std_msgs::msg::Bool available;
+    available.data = primary_index.has_value();
+    if (primary_index.has_value()) {
+      const auto &primary = confirmed_tracks[*primary_index];
+      primary_odometry_publisher_->publish(
+          make_primary_odometry(header, primary));
+      speed.data = primary.speed_mps;
+      ++counters_.primary_output_frames;
+    }
+    // NaN deliberately represents "no confirmed primary" without inventing
+    // a zero-speed vehicle at the map origin.
+    primary_speed_publisher_->publish(speed);
+    primary_available_publisher_->publish(available);
+  }
+
+  void publish_diagnostics(const std_msgs::msg::Header &header,
+                           std::uint8_t level, const std::string &outcome,
+                           const std::string &reset_reason,
+                           std::optional<double> measurement_stamp_s,
+                           const CvtrStepStats &step_stats,
+                           std::size_t confirmed_output_tracks,
+                           std::optional<std::size_t> primary_index,
+                           double latency_ms) {
+    diagnostic_msgs::msg::DiagnosticArray message;
+    message.header = header;
+    message.header.frame_id = map_frame_;
+    DiagnosticStatus status;
+    status.name = "lidar_detection/target_tracking";
+    status.hardware_id = "laguna_av24_three_lidar_planar_cvtr";
+    status.level = level;
+    status.message = outcome;
+    add_value(status, "input_frames", value_string(counters_.input_frames));
+    add_value(status, "valid_frames", value_string(counters_.valid_frames));
+    add_value(status, "output_frames", value_string(counters_.output_frames));
+    add_value(status, "adapter_errors", value_string(counters_.adapter_errors));
+    add_value(status, "processing_errors",
+              value_string(counters_.processing_errors));
+    add_value(status, "backward_time_resets",
+              value_string(counters_.backward_time_resets));
+    add_value(status, "large_gap_resets",
+              value_string(counters_.large_gap_resets));
+    add_value(status, "reset_reason", reset_reason);
+    add_value(status, "track_epoch", value_string(sensor_time_guard_->epoch()));
+    add_value(status, "measurement_stamp_s",
+              measurement_stamp_s.has_value()
+                  ? value_string(*measurement_stamp_s)
+                  : "unavailable");
+    add_value(status, "input_measurements_frame",
+              value_string(step_stats.input_measurements));
+    add_value(status, "input_measurements_total",
+              value_string(counters_.input_measurements));
+    add_value(status, "tracks_before", value_string(step_stats.tracks_before));
+    add_value(status, "feasible_association_pairs",
+              value_string(step_stats.feasible_association_pairs));
+    add_value(status, "associations_frame",
+              value_string(step_stats.associations));
+    add_value(status, "associations_total",
+              value_string(counters_.associations));
+    add_value(status, "tracks_created_frame",
+              value_string(step_stats.created_tracks));
+    add_value(status, "tracks_created_total",
+              value_string(counters_.tracks_created));
+    add_value(status, "tracks_deleted_frame",
+              value_string(step_stats.deleted_tracks));
+    add_value(status, "tracks_deleted_total",
+              value_string(counters_.tracks_deleted));
+    add_value(status, "tentative_tracks",
+              value_string(step_stats.tentative_tracks));
+    add_value(status, "confirmed_tracks",
+              value_string(step_stats.confirmed_tracks));
+    add_value(status, "confirmed_output_tracks",
+              value_string(confirmed_output_tracks));
+    add_value(status, "primary_available",
+              bool_string(primary_index.has_value()));
+    add_value(status, "primary_track_id",
+              primary_track_id_.has_value()
+                  ? value_string(sensor_time_guard_->epoch()) + ":" +
+                        value_string(*primary_track_id_)
+                  : "none");
+    add_value(status, "primary_output_frames",
+              value_string(counters_.primary_output_frames));
+    add_value(status, "latency_ms", value_string(latency_ms));
+    add_value(status, "maximum_latency_ms",
+              value_string(counters_.maximum_latency_ms));
+    add_value(status, "state_model", "CVTR_XY_V_COURSE_YAW_RATE");
+    add_value(status, "measurement_model", "MAP_XY_ONLY");
+    add_value(status, "body_heading_measurement_used", "false");
+    add_value(status, "cluster_label_used_as_track_id", "false");
+    add_value(status, "output_is_planar", "true");
+    add_value(status, "canonical_output_lifecycle", "CONFIRMED_ONLY");
+    add_value(status, "publication_clock", "SENSOR_HEADER_TIME");
+    add_value(status, "timer_prediction_enabled",
+              bool_string(prediction_enabled_));
+    add_value(status, "prediction_rate_hz", value_string(prediction_rate_hz_));
+    add_value(status, "prediction_maximum_extrapolation_s",
+              value_string(maximum_prediction_extrapolation_s_));
+    add_value(status, "prediction_topic", prediction_topic_);
+    add_value(status, "prediction_timer_clock", "ROS_TIME");
+    add_value(status, "prediction_is_non_mutating", "true");
+    add_value(status, "prediction_timer_ticks",
+              value_string(prediction_timer_ticks_));
+    add_value(status, "prediction_output_frames",
+              value_string(prediction_output_frames_));
+    add_value(status, "prediction_skipped_no_state",
+              value_string(prediction_skipped_no_state_));
+    add_value(status, "prediction_skipped_clock_before_state",
+              value_string(prediction_skipped_clock_before_state_));
+    add_value(status, "prediction_skipped_expired",
+              value_string(prediction_skipped_expired_));
+    add_value(status, "prediction_expiration_clear_frames",
+              value_string(prediction_expiration_clear_frames_));
+    add_value(status, "last_prediction_stamp_ns",
+              last_prediction_stamp_ns_.has_value()
+                  ? value_string(*last_prediction_stamp_ns_)
+                  : "none");
+    add_value(status, "last_prediction_track_count",
+              value_string(last_prediction_track_count_));
+    add_value(status, "canonical_output_is_input_driven", "true");
+    add_value(status, "prediction_output_is_formal_counted", "false");
+    add_value(status, "prediction_expiry_contract",
+              "ONE_EMPTY_CLOUD_THEN_STOP");
+    add_value(status, "marker_lifetime_s", value_string(marker_lifetime_s_));
+    add_value(status, "primary_selection", primary_selection_mode_);
+    add_value(status, "primary_truth_assisted", "false");
+    message.status.push_back(std::move(status));
+    diagnostics_publisher_->publish(message);
+  }
+
+  std::string input_topic_;
+  std::string map_frame_;
+  std::string tracked_vehicles_topic_;
+  std::string all_tracks_topic_;
+  std::string poses_topic_;
+  std::string markers_topic_;
+  std::string primary_odometry_topic_;
+  std::string primary_speed_topic_;
+  std::string primary_available_topic_;
+  std::string diagnostics_topic_;
+  std::string latency_topic_;
+  std::string prediction_topic_;
+
+  double maximum_measurement_gap_s_{0.5};
+  bool prediction_enabled_{true};
+  double prediction_rate_hz_{20.0};
+  double maximum_prediction_extrapolation_s_{0.5};
+  std::string primary_selection_mode_{"disabled"};
+  double primary_speed_hysteresis_mps_{0.5};
+  double position_ring_radius_m_{1.0};
+  double velocity_horizon_s_{0.5};
+  double maximum_arrow_length_m_{20.0};
+  double marker_line_width_m_{0.12};
+  double marker_text_height_m_{0.8};
+  double marker_lifetime_s_{0.25};
+
+  VehicleDetectionMeasurementAdapter adapter_;
+  std::unique_ptr<CvtrTracker> tracker_;
+  std::unique_ptr<SensorTimeEpochGuard> sensor_time_guard_;
+  std::unique_ptr<PredictionHorizonGuard> prediction_horizon_guard_;
+  std::optional<std::uint32_t> primary_track_id_;
+  TrackingCounters counters_;
+  std::uint64_t prediction_timer_ticks_{0U};
+  std::uint64_t prediction_output_frames_{0U};
+  std::uint64_t prediction_skipped_no_state_{0U};
+  std::uint64_t prediction_skipped_clock_before_state_{0U};
+  std::uint64_t prediction_skipped_expired_{0U};
+  std::uint64_t prediction_expiration_clear_frames_{0U};
+  std::optional<std::int64_t> last_prediction_stamp_ns_;
+  std::size_t last_prediction_track_count_{0U};
+
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr
+      detection_subscription_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
+      tracked_vehicles_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
+      all_tracks_publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr poses_publisher_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
+      markers_publisher_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr
+      primary_odometry_publisher_;
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr primary_speed_publisher_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr
+      primary_available_publisher_;
+  rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
+      diagnostics_publisher_;
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr latency_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
+      prediction_publisher_;
+  rclcpp::TimerBase::SharedPtr prediction_timer_;
+};
+
+} // namespace lidar_detection
+
+int main(int argc, char **argv) {
+  rclcpp::init(argc, argv);
+  try {
+    rclcpp::spin(std::make_shared<lidar_detection::TargetTrackingNode>());
+  } catch (const std::exception &error) {
+    std::cerr << "target_tracking_node failed: " << error.what() << '\n';
+    rclcpp::shutdown();
+    return 1;
+  }
+  rclcpp::shutdown();
+  return 0;
+}

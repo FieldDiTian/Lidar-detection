@@ -1,0 +1,117 @@
+laguna_target_tracking:
+  ros__parameters:
+    use_sim_time: true
+
+    input:
+      # Exact accepted Stage B PointCloud2. The adapter consumes only map_x/y;
+      # map_yaw is body heading and cluster_label is a per-frame label, so
+      # neither is allowed into the paper's position-only EKF measurement.
+      detections_topic: /lidar_detection/vehicle_detections
+
+    frames:
+      map: map
+
+    tracker:
+      # Paper Table I, state [x, y, v, course, yaw_rate]. The paper evaluated
+      # these values at 20 Hz but did not publish a variable-dt rule. The core
+      # treats this as a 50 ms reference increment and scales Q linearly by dt.
+      process_noise_diagonal: [0.005, 0.005, 0.5, 0.005, 0.0005]
+      process_noise_reference_period_s: 0.05
+
+      # Paper Table I, measurement [map_x, map_y].
+      measurement_noise_diagonal: [5.0, 5.0]
+
+      # The paper says Mahalanobis gating but does not give the threshold.
+      # Project choice: chi-square with 2 DOF at 99 percent.
+      mahalanobis_gate_squared: 9.210340371976184
+
+      # Paper Table I M/N lifecycle: confirm at Mc=6 hits and eliminate below
+      # Me=5 hits in the rolling N=20 measurement-frame history.
+      management_window: 20
+      confirmation_hits: 6
+      elimination_hits: 5
+
+      # The paper omits initialization covariance and birth kinematics. These
+      # are disclosed, truth-independent project choices. Speed/course use a
+      # robust Theil-Sen fit over recent Stage B map_x/y samples; Stage B body
+      # heading and transponder/reference data are never injected.
+      initial_covariance_diagonal: [5.0, 5.0, 100.0, 9.869604401089358, 1.0]
+      initial_speed_mps: 0.0
+      initial_course_rad: 0.0
+      initial_yaw_rate_radps: 0.0
+      turn_rate_epsilon_radps: 0.0001
+
+      # Require at least five distinct-time observations spanning 0.3 s.
+      # Only a recent contiguous window is eligible, so a replay gap or long
+      # missed interval cannot be mistaken for low velocity.
+      bootstrap_minimum_samples: 5
+      bootstrap_maximum_samples: 64
+      bootstrap_minimum_span_s: 0.3
+      bootstrap_maximum_sample_age_s: 0.5
+      bootstrap_maximum_sample_gap_s: 0.2
+      bootstrap_minimum_dt_s: 0.001
+
+      # Every fit residual is gated with the same paper R=diag(5,5) and the
+      # association chi-square threshold above. AV-21's published 310 km/h
+      # maximum is used only as a truth-independent physical sanity envelope.
+      bootstrap_maximum_speed_mps: 86.11111111111111
+
+    timing:
+      # Formal Stage B has disjoint replay windows. Reset across each window
+      # instead of predicting through tens or hundreds of seconds with no
+      # measurements. A backward seek is also an explicit new tracker epoch.
+      maximum_measurement_gap_s: 0.5
+
+    prediction:
+      # Paper Section III-C performs a final variable-step prediction before
+      # online publication. This ROS-time timer publishes a separate,
+      # non-mutating snapshot; it never advances canonical input-driven output
+      # or the M/N lifecycle. After 0.5 s it emits one empty cloud and then
+      # stays silent until a new measurement. Formal 1:1 counts exclude it.
+      enabled: true
+      rate_hz: 20.0
+      maximum_extrapolation_s: 0.5
+
+    selection:
+      # A fastest-track selector was misleading on open-world Laguna data:
+      # persistent non-id10 tracks can be valid vehicles or clutter. Keep the
+      # optional UI selector disabled; every confirmed track is still rendered
+      # with its position/course/speed. Transponder is reference-overlay only.
+      primary_mode: disabled
+      # Used only if a caller explicitly opts into fastest_ui_only.
+      primary_speed_hysteresis_mps: 0.5
+
+    visualization:
+      # Stage C draws a position ring plus a course/velocity arrow. It does not
+      # rotate a vehicle rectangle by course, because the paper explicitly
+      # distinguishes course from Stage B's measured body heading under slip.
+      # Stage B already publishes the planar vehicle-body outline.
+      position_ring_radius_m: 1.0
+      velocity_horizon_s: 0.5
+      maximum_arrow_length_m: 20.0
+      line_width_m: 0.12
+      text_height_m: 0.8
+      # Prevent stale Foxglove vehicles across a paused/stopped input stream.
+      marker_lifetime_s: 0.25
+
+    outputs:
+      # Canonical PointCloud2 and PoseArray contain confirmed tracks only and
+      # use the original Stage B sensor stamp in the map frame.
+      tracked_vehicles_topic: /lidar_detection/tracked_vehicles
+      # All tentative + confirmed tracks, for M/N lifecycle acceptance only.
+      # Use (track_epoch, track_id) as the composite identity across resets.
+      all_tracks_topic: /lidar_detection/tracked_vehicles_all
+      poses_topic: /lidar_detection/tracked_vehicle_poses
+      markers_topic: /lidar_detection/tracked_vehicle_markers
+
+      # Optional Foxglove convenience topics. With the default disabled mode,
+      # speed is NaN, availability is false, and no Odometry is invented.
+      primary_odometry_topic: /lidar_detection/primary_track_odometry
+      primary_speed_topic: /lidar_detection/primary_track_speed_mps
+      primary_available_topic: /lidar_detection/primary_track_available
+
+      diagnostics_topic: /lidar_detection/target_tracking_diagnostics
+      latency_topic: /lidar_detection/target_tracking_latency_ms
+      # Asynchronous ROS-time prediction snapshot; intentionally outside
+      # canonical one-output-per-Stage-B-frame acceptance counts.
+      prediction_topic: /lidar_detection/tracked_vehicles_prediction

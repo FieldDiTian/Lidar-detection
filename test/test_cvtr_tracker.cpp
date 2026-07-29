@@ -1,0 +1,675 @@
+#include "lidar_detection/cvtr_tracker.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+namespace lidar_detection {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+CvtrMeasurement measurement(double x, double y,
+                            std::int32_t source_index = 0) {
+  CvtrMeasurement value;
+  value.x = x;
+  value.y = y;
+  value.source_index = source_index;
+  return value;
+}
+
+double angle_error(double first, double second) {
+  return std::abs(std::remainder(first - second, 2.0 * kPi));
+}
+
+TEST(CvtrTrackerTest, DefaultsMatchPaperTableAndDisclosedGate) {
+  const CvtrTracker tracker;
+  const auto &config = tracker.config();
+  EXPECT_EQ(config.process_noise_diagonal,
+            (std::array<double, 5U>{0.005, 0.005, 0.5, 0.005,
+                                    0.0005}));
+  EXPECT_EQ(config.measurement_noise_diagonal,
+            (std::array<double, 2U>{5.0, 5.0}));
+  EXPECT_EQ(config.management_window, 20U);
+  EXPECT_EQ(config.confirmation_hits, 6U);
+  EXPECT_EQ(config.elimination_hits, 5U);
+  EXPECT_DOUBLE_EQ(config.process_noise_reference_period_s, 0.05);
+  EXPECT_NEAR(config.mahalanobis_gate_squared, 9.210340371976184,
+              1.0e-15);
+  EXPECT_EQ(config.bootstrap_minimum_samples, 5U);
+  EXPECT_EQ(config.bootstrap_maximum_samples, 64U);
+  EXPECT_DOUBLE_EQ(config.bootstrap_minimum_span_s, 0.30);
+  EXPECT_DOUBLE_EQ(config.bootstrap_maximum_sample_age_s, 0.50);
+  EXPECT_DOUBLE_EQ(config.bootstrap_maximum_sample_gap_s, 0.20);
+  EXPECT_NEAR(config.bootstrap_maximum_speed_mps,
+              310.0 / 3.6, 1.0e-12);
+}
+
+TEST(CvtrTrackerTest, RejectsInvalidConfigurationAndMeasurements) {
+  auto config = CvtrTrackerConfig{};
+  config.management_window = 0U;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.confirmation_hits = 5U;
+  config.elimination_hits = 5U;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.measurement_noise_diagonal[0] = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.initial_speed_mps = -1.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.bootstrap_minimum_samples = 4U;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.bootstrap_maximum_samples = 4U;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.bootstrap_maximum_sample_age_s = 0.2;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.bootstrap_maximum_sample_gap_s = 0.6;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.bootstrap_maximum_speed_mps = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+
+  CvtrTracker tracker;
+  auto invalid = measurement(0.0, 0.0);
+  invalid.x = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(tracker.step(1.0, {invalid}), std::invalid_argument);
+  invalid = measurement(0.0, 0.0);
+  invalid.y = std::numeric_limits<double>::infinity();
+  EXPECT_THROW(tracker.step(1.0, {invalid}), std::invalid_argument);
+}
+
+TEST(CvtrTrackerTest,
+     RobustBootstrapUsesFivePositionsInAnArbitraryDirection) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  CvtrTracker tracker(config);
+  tracker.step(1.0, {measurement(10.0, 5.0, 7)});
+  auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_FALSE(tracks[0].kinematics_initialized);
+  EXPECT_NEAR(tracks[0].course_rad, config.initial_course_rad, 1.0e-12);
+  EXPECT_EQ(tracks[0].source_index, 7);
+
+  tracker.step(1.1, {measurement(9.4, 5.8, 8)});
+  tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_FALSE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+
+  tracker.step(1.2, {measurement(8.8, 6.6, 9)});
+  tracker.step(1.3, {measurement(8.2, 7.4, 10)});
+  tracker.step(1.4, {measurement(7.6, 8.2, 11)});
+  tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_TRUE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kConfirmed);
+  EXPECT_NEAR(tracks[0].course_rad, std::atan2(8.0, -6.0),
+              1.0e-12);
+  EXPECT_NEAR(tracks[0].speed_mps, 10.0, 1.0e-10);
+  EXPECT_EQ(tracks[0].source_index, 11);
+}
+
+TEST(CvtrTrackerTest, BadSecondPointCannotHardInitializeVelocity) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 5U;
+  config.elimination_hits = 2U;
+  CvtrTracker tracker(config);
+
+  tracker.step(0.0, {measurement(0.0, 0.0)});
+  tracker.step(0.05, {measurement(8.0, 0.0)});
+  auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_FALSE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+  EXPECT_LT(tracks[0].speed_mps,
+            config.bootstrap_maximum_speed_mps);
+
+  for (std::size_t index = 1U; index <= 8U; ++index) {
+    const double stamp = 0.1 * static_cast<double>(index);
+    tracker.step(stamp, {measurement(10.0 * stamp, 0.0)});
+  }
+  tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_TRUE(tracks[0].kinematics_initialized);
+  EXPECT_NEAR(tracks[0].speed_mps, 10.0, 1.0);
+  EXPECT_LT(angle_error(tracks[0].course_rad, 0.0), 0.1);
+}
+
+TEST(CvtrTrackerTest, StationaryPositionNoiseInitializesWithoutFakeFastMotion) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 5U;
+  config.elimination_hits = 2U;
+  CvtrTracker tracker(config);
+  const std::array<double, 6U> x_offsets{
+      0.05, -0.05, 0.04, -0.04, 0.02, -0.02};
+  const std::array<double, 6U> y_offsets{
+      -0.03, 0.03, -0.02, 0.02, -0.01, 0.01};
+  for (std::size_t index = 0U; index < x_offsets.size(); ++index) {
+    tracker.step(
+        0.1 * static_cast<double>(index),
+        {measurement(10.0 + x_offsets[index],
+                     -3.0 + y_offsets[index])});
+  }
+
+  const auto tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_TRUE(tracks[0].kinematics_initialized);
+  EXPECT_LT(tracks[0].speed_mps, 0.5);
+  EXPECT_NEAR(tracks[0].x, 10.0, 0.15);
+  EXPECT_NEAR(tracks[0].y, -3.0, 0.15);
+}
+
+TEST(CvtrTrackerTest, SubMillisecondSamplesCannotSatisfyBootstrapSpan) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  CvtrTracker tracker(config);
+  for (std::size_t index = 0U; index < 12U; ++index) {
+    const double stamp = 1.0e-4 * static_cast<double>(index);
+    tracker.step(stamp, {measurement(0.02 * index, 0.0)});
+  }
+
+  const auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_FALSE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+  EXPECT_TRUE(tracker.estimates(true).empty());
+}
+
+TEST(CvtrTrackerTest, LongMissedGapRestartsTheRecentBootstrapWindow) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 5U;
+  config.elimination_hits = 2U;
+  CvtrTracker tracker(config);
+  for (std::size_t index = 0U; index < 4U; ++index) {
+    tracker.step(0.1 * static_cast<double>(index),
+                 {measurement(2.0, -1.0)});
+  }
+  tracker.step(0.4, {});
+  tracker.step(0.5, {});
+  tracker.step(0.6, {});
+
+  for (std::size_t index = 0U; index < 4U; ++index) {
+    tracker.step(0.7 + 0.1 * static_cast<double>(index),
+                 {measurement(2.0, -1.0)});
+  }
+  auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_FALSE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+
+  tracker.step(1.1, {measurement(2.0, -1.0)});
+  tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_TRUE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kConfirmed);
+}
+
+TEST(CvtrTrackerTest, ResidualOutlierMustAgeOutBeforeInitialization) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 5U;
+  config.elimination_hits = 2U;
+  CvtrTracker tracker(config);
+  for (std::size_t index = 0U; index <= 7U; ++index) {
+    const double stamp = 0.1 * static_cast<double>(index);
+    const double y = index == 2U ? 8.0 : 0.0;
+    tracker.step(stamp, {measurement(5.0 * stamp, y)});
+  }
+
+  auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_FALSE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+
+  tracker.step(0.8, {measurement(4.0, 0.0)});
+  tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_TRUE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kConfirmed);
+  EXPECT_NEAR(tracks[0].speed_mps, 5.0, 0.5);
+}
+
+TEST(CvtrTrackerTest, PublishedAv21SpeedEnvelopeRejectsImpossibleBirth) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 5U;
+  config.elimination_hits = 2U;
+  config.mahalanobis_gate_squared = 100.0;
+  CvtrTracker tracker(config);
+  for (std::size_t index = 0U; index <= 40U; ++index) {
+    const double stamp = 0.01 * static_cast<double>(index);
+    tracker.step(stamp, {measurement(100.0 * stamp, 0.0)});
+  }
+
+  const auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_FALSE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+  EXPECT_TRUE(tracker.estimates(true).empty());
+}
+
+TEST(CvtrTrackerTest,
+     KinematicInitializationDoesNotBypassPaperMOverNConfirmation) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 6U;
+  config.elimination_hits = 5U;
+  CvtrTracker tracker(config);
+  for (std::size_t index = 0U; index < 5U; ++index) {
+    const double stamp = 0.1 * static_cast<double>(index);
+    tracker.step(stamp, {measurement(4.0 * stamp, 0.0)});
+  }
+  auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_TRUE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+  EXPECT_TRUE(tracker.estimates(true).empty());
+
+  tracker.step(0.5, {measurement(2.0, 0.0)});
+  tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_EQ(tracks[0].total_hits, 6U);
+  EXPECT_EQ(tracks[0].hits_in_window, 6U);
+}
+
+TEST(CvtrTrackerTest, VariableRateStraightMotionConvergesSpeed) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 3U;
+  config.elimination_hits = 2U;
+  CvtrTracker tracker(config);
+
+  const std::array<double, 8U> steps{
+      0.08, 0.12, 0.09, 0.11, 0.10, 0.07, 0.13, 0.10};
+  double stamp = 0.0;
+  for (std::size_t index = 0U; index < 120U; ++index) {
+    if (index > 0U) {
+      stamp += steps[index % steps.size()];
+    }
+    tracker.step(stamp,
+                 {measurement(12.0 * stamp, 2.0,
+                              static_cast<std::int32_t>(index))});
+  }
+
+  const auto tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_NEAR(tracks[0].x, 12.0 * stamp, 0.75);
+  EXPECT_NEAR(tracks[0].y, 2.0, 0.25);
+  EXPECT_NEAR(tracks[0].speed_mps, 12.0, 1.0);
+  EXPECT_LT(angle_error(tracks[0].course_rad, 0.0), 0.1);
+  EXPECT_EQ(tracks[0].total_hits, 120U);
+  EXPECT_EQ(tracks[0].hits_in_window, 20U);
+}
+
+TEST(CvtrTrackerTest, CoordinatedTurnConvergesToFinitePlanarState) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 3U;
+  config.elimination_hits = 2U;
+  CvtrTracker tracker(config);
+
+  constexpr double speed = 10.0;
+  constexpr double yaw_rate = 0.18;
+  constexpr double dt = 0.1;
+  for (std::size_t index = 0U; index < 180U; ++index) {
+    const double time = static_cast<double>(index) * dt;
+    const double course = yaw_rate * time;
+    const double x = speed / yaw_rate * std::sin(course);
+    const double y =
+        speed / yaw_rate * (1.0 - std::cos(course));
+    tracker.step(time, {measurement(x, y)});
+  }
+
+  const auto tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_NEAR(tracks[0].speed_mps, speed, 1.5);
+  EXPECT_NEAR(tracks[0].yaw_rate_radps, yaw_rate, 0.12);
+  EXPECT_LT(angle_error(tracks[0].course_rad,
+                        yaw_rate * 17.9),
+            0.25);
+  for (std::size_t row = 0U; row < 5U; ++row) {
+    EXPECT_GE(tracks[0].covariance[row * 5U + row], 0.0);
+    for (std::size_t column = 0U; column < 5U; ++column) {
+      EXPECT_TRUE(
+          std::isfinite(tracks[0].covariance[row * 5U + column]));
+      EXPECT_NEAR(tracks[0].covariance[row * 5U + column],
+                  tracks[0].covariance[column * 5U + row],
+                  1.0e-10);
+    }
+  }
+}
+
+TEST(CvtrTrackerTest, MunkresChoosesGlobalAssignmentNotRowGreedy) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  config.mahalanobis_gate_squared = 100.0;
+  CvtrTracker tracker(config);
+
+  tracker.step(1.0, {measurement(0.0, 0.0, 0),
+                     measurement(2.0, 0.0, 1)});
+  const auto stats = tracker.step(
+      1.0, {measurement(1.0, 0.0, 10), measurement(0.0, 2.0, 20)});
+  EXPECT_EQ(stats.associations, 2U);
+  const auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 2U);
+
+  // Greedy row order would give track 1 the common measurement at (1,0)
+  // and force track 2 to (0,2). Global cost is lower with the reverse.
+  EXPECT_EQ(tracks[0].source_index, 20);
+  EXPECT_EQ(tracks[1].source_index, 10);
+  EXPECT_GT(tracks[0].y, 0.0);
+  EXPECT_LT(tracks[1].x, 2.0);
+}
+
+TEST(CvtrTrackerTest, MahalanobisGateLeavesTrackAndMeasurementUnassigned) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  config.mahalanobis_gate_squared = 1.0;
+  config.initial_covariance_diagonal = {0.01, 0.01, 1.0, 1.0, 1.0};
+  config.measurement_noise_diagonal = {0.01, 0.01};
+  CvtrTracker tracker(config);
+
+  tracker.step(0.0, {measurement(0.0, 0.0, 1)});
+  const auto stats =
+      tracker.step(0.1, {measurement(100.0, 100.0, 2)});
+  EXPECT_EQ(stats.associations, 0U);
+  EXPECT_EQ(stats.created_tracks, 1U);
+  EXPECT_EQ(tracker.track_count(), 2U);
+  const auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 2U);
+  EXPECT_FALSE(tracks[0].associated_this_iteration);
+  EXPECT_EQ(tracks[0].source_index, -1);
+  EXPECT_TRUE(tracks[1].associated_this_iteration);
+  EXPECT_EQ(tracks[1].source_index, 2);
+}
+
+TEST(CvtrTrackerTest, ThreeStateMOverNConfirmationAndEliminationAreExact) {
+  auto config = CvtrTrackerConfig{};
+  config.management_window = 6U;
+  config.confirmation_hits = 5U;
+  config.elimination_hits = 2U;
+  CvtrTracker tracker(config);
+
+  for (std::size_t iteration = 0U; iteration < 4U; ++iteration) {
+    tracker.step(0.1 * static_cast<double>(iteration),
+                 {measurement(0.0, 0.0)});
+  }
+  ASSERT_EQ(tracker.estimates().size(), 1U);
+  EXPECT_FALSE(tracker.estimates()[0].kinematics_initialized);
+  EXPECT_EQ(tracker.estimates()[0].lifecycle,
+            TrackLifecycle::kTentative);
+
+  tracker.step(0.4, {measurement(0.0, 0.0)});
+  ASSERT_EQ(tracker.estimates(true).size(), 1U);
+
+  tracker.step(0.5, {});
+  tracker.step(0.6, {});
+  tracker.step(0.7, {});
+  tracker.step(0.8, {});
+  ASSERT_EQ(tracker.track_count(), 1U);
+  EXPECT_EQ(tracker.estimates()[0].hits_in_window, 2U);
+
+  const auto deletion = tracker.step(0.9, {});
+  EXPECT_EQ(deletion.deleted_tracks, 1U);
+  ASSERT_EQ(deletion.deleted_track_ids.size(), 1U);
+  EXPECT_EQ(deletion.deleted_track_ids[0], 1U);
+  EXPECT_EQ(tracker.track_count(), 0U);
+}
+
+TEST(CvtrTrackerTest, EmptyFramesCountAsManagementIterations) {
+  auto config = CvtrTrackerConfig{};
+  config.management_window = 4U;
+  config.confirmation_hits = 3U;
+  config.elimination_hits = 1U;
+  CvtrTracker tracker(config);
+
+  tracker.step(0.0, {measurement(0.0, 0.0)});
+  tracker.step(0.1, {});
+  tracker.step(0.2, {});
+  const auto threshold = tracker.step(0.3, {});
+  EXPECT_EQ(threshold.deleted_tracks, 0U);
+  EXPECT_EQ(tracker.track_count(), 1U);
+
+  // Exactly one hit in the last four iterations is retained.  One further
+  // miss makes the window contain zero hits, which is strictly below Me=1.
+  const auto final = tracker.step(0.4, {});
+  EXPECT_EQ(final.deleted_tracks, 1U);
+  EXPECT_EQ(tracker.track_count(), 0U);
+}
+
+TEST(CvtrTrackerTest, ExactEliminationThresholdIsRetained) {
+  auto config = CvtrTrackerConfig{};
+  config.management_window = 20U;
+  config.confirmation_hits = 6U;
+  config.elimination_hits = 5U;
+  CvtrTracker tracker(config);
+
+  for (std::size_t iteration = 0U; iteration < 20U; ++iteration) {
+    const bool hit = iteration < 6U;
+    tracker.step(
+        0.1 * static_cast<double>(iteration),
+        hit ? std::vector<CvtrMeasurement>{measurement(0.0, 0.0)}
+            : std::vector<CvtrMeasurement>{});
+  }
+  ASSERT_EQ(tracker.track_count(), 1U);
+  EXPECT_EQ(tracker.estimates()[0].hits_in_window, 6U);
+
+  const auto five_hits = tracker.step(2.0, {});
+  EXPECT_EQ(five_hits.deleted_tracks, 0U);
+  ASSERT_EQ(tracker.track_count(), 1U);
+  EXPECT_EQ(tracker.estimates()[0].hits_in_window, 5U);
+
+  const auto four_hits = tracker.step(2.1, {});
+  EXPECT_EQ(four_hits.deleted_tracks, 1U);
+  EXPECT_EQ(tracker.track_count(), 0U);
+}
+
+TEST(CvtrTrackerTest, NearZeroTurnRateIsContinuous) {
+  auto straight_config = CvtrTrackerConfig{};
+  straight_config.confirmation_hits = 2U;
+  straight_config.elimination_hits = 1U;
+  straight_config.initial_speed_mps = 15.0;
+  straight_config.initial_course_rad = 0.7;
+  straight_config.initial_yaw_rate_radps = 0.0;
+  CvtrTracker straight(straight_config);
+  straight.step(1.0, {measurement(4.0, -2.0)});
+
+  auto turning_config = straight_config;
+  turning_config.initial_yaw_rate_radps =
+      1.01 * turning_config.turn_rate_epsilon_radps;
+  CvtrTracker turning(turning_config);
+  turning.step(1.0, {measurement(4.0, -2.0)});
+
+  const auto straight_prediction = straight.predicted_estimates(1.05);
+  const auto turning_prediction = turning.predicted_estimates(1.05);
+  ASSERT_EQ(straight_prediction.size(), 1U);
+  ASSERT_EQ(turning_prediction.size(), 1U);
+  EXPECT_NEAR(straight_prediction[0].x, turning_prediction[0].x,
+              2.0e-6);
+  EXPECT_NEAR(straight_prediction[0].y, turning_prediction[0].y,
+              2.0e-6);
+  EXPECT_NEAR(straight_prediction[0].course_rad,
+              turning_prediction[0].course_rad, 6.0e-6);
+}
+
+TEST(CvtrTrackerTest, NonzeroTurnPredictionMatchesExactCvtrArcAndWrapsCourse) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  config.initial_speed_mps = 11.0;
+  config.initial_course_rad = kPi - 0.02;
+  config.initial_yaw_rate_radps = 0.4;
+  CvtrTracker tracker(config);
+  tracker.step(4.0, {measurement(7.0, -3.0)});
+
+  constexpr double dt = 0.2;
+  const double unwrapped_course =
+      config.initial_course_rad + config.initial_yaw_rate_radps * dt;
+  const double expected_x =
+      7.0 + config.initial_speed_mps / config.initial_yaw_rate_radps *
+                (std::sin(unwrapped_course) -
+                 std::sin(config.initial_course_rad));
+  const double expected_y =
+      -3.0 + config.initial_speed_mps / config.initial_yaw_rate_radps *
+                 (std::cos(config.initial_course_rad) -
+                  std::cos(unwrapped_course));
+  const auto prediction = tracker.predicted_estimates(4.0 + dt);
+  ASSERT_EQ(prediction.size(), 1U);
+  EXPECT_NEAR(prediction[0].x, expected_x, 1.0e-12);
+  EXPECT_NEAR(prediction[0].y, expected_y, 1.0e-12);
+  EXPECT_NEAR(
+      angle_error(prediction[0].course_rad, unwrapped_course), 0.0,
+      1.0e-12);
+  EXPECT_GT(prediction[0].course_rad, -kPi);
+  EXPECT_LE(prediction[0].course_rad, kPi);
+}
+
+TEST(CvtrTrackerTest, PaperProcessNoiseIsExactAtFiftyMilliseconds) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  config.initial_covariance_diagonal = {
+      1.0e-12, 1.0e-12, 1.0e-12, 1.0e-12, 1.0e-12};
+  config.initial_speed_mps = 0.0;
+  config.initial_yaw_rate_radps = 0.0;
+  CvtrTracker tracker(config);
+  tracker.step(3.0, {measurement(0.0, 0.0)});
+
+  const auto prediction = tracker.predicted_estimates(3.05);
+  ASSERT_EQ(prediction.size(), 1U);
+  for (std::size_t index = 0U; index < 5U; ++index) {
+    EXPECT_NEAR(
+        prediction[0].covariance[index * 5U + index],
+        config.process_noise_diagonal[index], 2.0e-12);
+  }
+}
+
+TEST(CvtrTrackerTest, MahalanobisSquaredGateIncludesItsBoundary) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  config.mahalanobis_gate_squared = 9.0;
+  config.initial_covariance_diagonal = {1.0, 1.0, 1.0, 1.0, 1.0};
+  config.measurement_noise_diagonal = {1.0, 1.0};
+
+  CvtrTracker boundary(config);
+  boundary.step(0.0, {measurement(0.0, 0.0)});
+  const auto accepted =
+      boundary.step(0.0, {measurement(std::sqrt(18.0), 0.0)});
+  EXPECT_EQ(accepted.feasible_association_pairs, 1U);
+  EXPECT_EQ(accepted.associations, 1U);
+  EXPECT_EQ(accepted.created_tracks, 0U);
+
+  CvtrTracker outside(config);
+  outside.step(0.0, {measurement(0.0, 0.0)});
+  const auto rejected = outside.step(
+      0.0, {measurement(std::nextafter(std::sqrt(18.0),
+                                      std::numeric_limits<double>::infinity()),
+                        0.0)});
+  EXPECT_EQ(rejected.feasible_association_pairs, 0U);
+  EXPECT_EQ(rejected.associations, 0U);
+  EXPECT_EQ(rejected.created_tracks, 1U);
+}
+
+TEST(CvtrTrackerTest, InfeasibleEdgeCannotAssociateForAnExtremePublicGate) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  config.mahalanobis_gate_squared = 1.0e13;
+  config.initial_covariance_diagonal = {0.01, 0.01, 1.0, 1.0, 1.0};
+  config.measurement_noise_diagonal = {0.01, 0.01};
+  CvtrTracker tracker(config);
+
+  tracker.step(0.0, {measurement(0.0, 0.0)});
+  // At equal time Sxx=0.02. This produces d^2=1.1e13, outside the gate,
+  // while reproducing the old bug where a fixed 1e12 sentinel looked valid.
+  const double outside_x = std::sqrt(0.02 * 1.1e13);
+  const auto result =
+      tracker.step(0.0, {measurement(outside_x, 0.0)});
+  EXPECT_EQ(result.feasible_association_pairs, 0U);
+  EXPECT_EQ(result.associations, 0U);
+  EXPECT_EQ(result.created_tracks, 1U);
+  EXPECT_EQ(tracker.track_count(), 2U);
+}
+
+TEST(CvtrTrackerTest, BootstrapAndUpdatesKeepSpeedNonnegative) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  CvtrTracker tracker(config);
+
+  for (std::size_t index = 0U; index < 100U; ++index) {
+    const double time = 0.1 * static_cast<double>(index);
+    tracker.step(time, {measurement(8.0 * time, 0.0)});
+  }
+  const auto tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_GE(tracks[0].speed_mps, 0.0);
+  EXPECT_NEAR(tracks[0].speed_mps, 8.0, 1.0);
+  EXPECT_LT(angle_error(tracks[0].course_rad, 0.0), 0.15);
+}
+
+TEST(CvtrTrackerTest, PredictionSnapshotDoesNotMutateFilterOrHistory) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  CvtrTracker tracker(config);
+  tracker.step(2.0, {measurement(1.0, 2.0)});
+  const auto before = tracker.estimates();
+  const auto predicted = tracker.predicted_estimates(2.5);
+  const auto after = tracker.estimates();
+  ASSERT_EQ(before.size(), 1U);
+  ASSERT_EQ(predicted.size(), 1U);
+  ASSERT_EQ(after.size(), 1U);
+  EXPECT_EQ(before[0].history_size, after[0].history_size);
+  EXPECT_EQ(before[0].total_hits, after[0].total_hits);
+  EXPECT_DOUBLE_EQ(before[0].stamp_s, after[0].stamp_s);
+  EXPECT_DOUBLE_EQ(before[0].x, after[0].x);
+  EXPECT_DOUBLE_EQ(predicted[0].stamp_s, 2.5);
+}
+
+TEST(CvtrTrackerTest, RejectsBackwardTimeAndResetRestoresIdentifiers) {
+  CvtrTracker tracker;
+  tracker.step(5.0, {measurement(0.0, 0.0)});
+  EXPECT_THROW(tracker.step(4.9, {}), std::invalid_argument);
+  EXPECT_THROW(tracker.predicted_estimates(4.9), std::invalid_argument);
+
+  tracker.reset();
+  EXPECT_EQ(tracker.track_count(), 0U);
+  EXPECT_FALSE(tracker.stamp_s().has_value());
+  const auto stats =
+      tracker.step(1.0, {measurement(1.0, 1.0)});
+  ASSERT_EQ(stats.created_track_ids.size(), 1U);
+  EXPECT_EQ(stats.created_track_ids[0], 1U);
+}
+
+TEST(CvtrTrackerTest, EmptyTrackerStillRejectsBackwardPublicationTime) {
+  auto config = CvtrTrackerConfig{};
+  config.management_window = 2U;
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  CvtrTracker tracker(config);
+  tracker.step(1.0, {measurement(0.0, 0.0)});
+  tracker.step(1.1, {});
+  const auto deletion = tracker.step(1.2, {});
+  ASSERT_EQ(deletion.deleted_tracks, 1U);
+  ASSERT_EQ(tracker.track_count(), 0U);
+
+  EXPECT_THROW((void)tracker.predicted_estimates(1.1),
+               std::invalid_argument);
+  EXPECT_TRUE(tracker.predicted_estimates(1.2).empty());
+}
+
+}  // namespace
+}  // namespace lidar_detection

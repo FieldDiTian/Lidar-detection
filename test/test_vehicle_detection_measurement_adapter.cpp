@@ -1,0 +1,251 @@
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include <gtest/gtest.h>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/msg/point_field.hpp>
+
+#include "lidar_detection/vehicle_detection_measurement_adapter.hpp"
+
+namespace lidar_detection {
+namespace {
+
+using PointCloud2 = sensor_msgs::msg::PointCloud2;
+using PointField = sensor_msgs::msg::PointField;
+
+sensor_msgs::msg::PointField
+field(const std::string &name, std::uint32_t offset, std::uint8_t datatype) {
+  sensor_msgs::msg::PointField output;
+  output.name = name;
+  output.offset = offset;
+  output.datatype = datatype;
+  output.count = 1U;
+  return output;
+}
+
+template <typename Value>
+void write_value(PointCloud2 &cloud, std::size_t index, std::uint32_t offset,
+                 Value value) {
+  std::memcpy(cloud.data.data() + index * cloud.point_step + offset, &value,
+              sizeof(Value));
+}
+
+PointCloud2 exact_stage_b_cloud(std::uint32_t width = 2U) {
+  PointCloud2 cloud;
+  cloud.header.stamp.sec = 123;
+  cloud.header.stamp.nanosec = 456789123U;
+  cloud.header.frame_id = "base_link";
+  cloud.height = 1U;
+  cloud.width = width;
+  cloud.fields = {
+      field("x", 0U, PointField::FLOAT32),
+      field("y", 4U, PointField::FLOAT32),
+      field("z", 8U, PointField::FLOAT32),
+      field("yaw", 12U, PointField::FLOAT32),
+      field("length", 16U, PointField::FLOAT32),
+      field("width", 20U, PointField::FLOAT32),
+      field("map_x", 24U, PointField::FLOAT32),
+      field("map_y", 28U, PointField::FLOAT32),
+      field("map_yaw", 32U, PointField::FLOAT32),
+      field("heading_source", 36U, PointField::UINT32),
+      field("cluster_label", 40U, PointField::INT32),
+      field("point_count", 44U, PointField::UINT32),
+      field("reference_inliers", 48U, PointField::UINT32),
+      field("variance_inliers", 52U, PointField::UINT32),
+      field("variance_score", 56U, PointField::FLOAT32),
+      field("observed_length", 60U, PointField::FLOAT32),
+      field("observed_width", 64U, PointField::FLOAT32),
+      field("map_support_distance", 68U, PointField::FLOAT32),
+      field("track_lateral", 72U, PointField::FLOAT32),
+      field("track_half_width", 76U, PointField::FLOAT32),
+  };
+  cloud.is_bigendian = false;
+  cloud.point_step = 80U;
+  cloud.row_step = cloud.point_step * cloud.width;
+  cloud.data.resize(cloud.row_step);
+  cloud.is_dense = true;
+
+  for (std::size_t index = 0U; index < width; ++index) {
+    write_value(cloud, index, 24U,
+                static_cast<float>(10.25 + static_cast<double>(index)));
+    write_value(cloud, index, 28U,
+                static_cast<float>(-2.5 - static_cast<double>(index)));
+    write_value(cloud, index, 32U,
+                static_cast<float>(0.1 + static_cast<double>(index)));
+    write_value(cloud, index, 40U, static_cast<std::int32_t>(100 + index));
+  }
+  return cloud;
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     ParsesExactStageBMapPositionsAndSourceIndices) {
+  const auto measurements =
+      VehicleDetectionMeasurementAdapter{}.adapt(exact_stage_b_cloud());
+  ASSERT_EQ(measurements.size(), 2U);
+  EXPECT_DOUBLE_EQ(measurements[0].x, 10.25);
+  EXPECT_DOUBLE_EQ(measurements[0].y, -2.5);
+  EXPECT_EQ(measurements[0].source_index, 0);
+  EXPECT_DOUBLE_EQ(measurements[1].x, 11.25);
+  EXPECT_DOUBLE_EQ(measurements[1].y, -3.5);
+  EXPECT_EQ(measurements[1].source_index, 1);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     PreservesOriginalHeaderStampAndRejectsNonCanonicalStamp) {
+  auto cloud = exact_stage_b_cloud();
+  EXPECT_EQ(VehicleDetectionMeasurementAdapter::stamp_nanoseconds(cloud),
+            123456789123LL);
+  EXPECT_DOUBLE_EQ(VehicleDetectionMeasurementAdapter::stamp_seconds(cloud),
+                   123.456789123);
+
+  cloud.header.stamp.nanosec = 1000000000U;
+  EXPECT_THROW(
+      (void)VehicleDetectionMeasurementAdapter::stamp_nanoseconds(cloud),
+      std::invalid_argument);
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     AcceptsExactEmptyPublisherSchemaWithoutInventingMeasurements) {
+  const auto cloud = exact_stage_b_cloud(0U);
+  const auto measurements = VehicleDetectionMeasurementAdapter{}.adapt(cloud);
+  EXPECT_TRUE(measurements.empty());
+  EXPECT_EQ(cloud.height, 1U);
+  EXPECT_EQ(cloud.point_step, 80U);
+  EXPECT_EQ(cloud.row_step, 0U);
+  EXPECT_TRUE(cloud.data.empty());
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     IgnoresBodyHeadingMapYawAndPerFrameClusterLabel) {
+  auto first = exact_stage_b_cloud(1U);
+  auto second = first;
+  write_value(first, 0U, 12U, -2.4F);
+  write_value(first, 0U, 32U, -1.2F);
+  write_value(first, 0U, 40U, static_cast<std::int32_t>(7));
+  write_value(second, 0U, 12U, std::numeric_limits<float>::quiet_NaN());
+  write_value(second, 0U, 32U, std::numeric_limits<float>::quiet_NaN());
+  write_value(second, 0U, 40U, static_cast<std::int32_t>(987654));
+
+  const auto a = VehicleDetectionMeasurementAdapter{}.adapt(first);
+  const auto b = VehicleDetectionMeasurementAdapter{}.adapt(second);
+  ASSERT_EQ(a.size(), 1U);
+  ASSERT_EQ(b.size(), 1U);
+  EXPECT_DOUBLE_EQ(a[0].x, b[0].x);
+  EXPECT_DOUBLE_EQ(a[0].y, b[0].y);
+  EXPECT_EQ(a[0].source_index, b[0].source_index);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     RejectsMissingReorderedOrRenamedFieldsAndWrongCount) {
+  auto cloud = exact_stage_b_cloud();
+  cloud.fields.pop_back();
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  std::swap(cloud.fields[6], cloud.fields[7]);
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.fields[6].name = "map_position_x";
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.fields[6].count = 2U;
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     RejectsWrongDatatypeOrOffsetIncludingMapFields) {
+  auto cloud = exact_stage_b_cloud();
+  cloud.fields[6].datatype = PointField::FLOAT64;
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.fields[7].offset = 29U;
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.fields[10].datatype = PointField::UINT32;
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     RejectsPointAndRowPaddingAndIncorrectDataSize) {
+  auto cloud = exact_stage_b_cloud();
+  cloud.point_step = 84U;
+  cloud.row_step = cloud.point_step * cloud.width;
+  cloud.data.resize(cloud.row_step);
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.row_step += 8U;
+  cloud.data.resize(cloud.row_step);
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.data.pop_back();
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.data.push_back(0U);
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     RejectsOrganizedOrNonDenseCloudAndWrongFrame) {
+  auto cloud = exact_stage_b_cloud();
+  cloud.height = 2U;
+  cloud.data.resize(static_cast<std::size_t>(cloud.row_step) * cloud.height);
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.is_dense = false;
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  cloud.header.frame_id = "map";
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+}
+
+TEST(VehicleDetectionMeasurementAdapter, RejectsBigEndianStorage) {
+  auto cloud = exact_stage_b_cloud();
+  cloud.is_bigendian = true;
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+}
+
+TEST(VehicleDetectionMeasurementAdapter, RejectsNonFiniteMapPositionOnly) {
+  auto cloud = exact_stage_b_cloud();
+  write_value(cloud, 0U, 24U, std::numeric_limits<float>::quiet_NaN());
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  write_value(cloud, 1U, 28U, std::numeric_limits<float>::infinity());
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+}
+
+} // namespace
+} // namespace lidar_detection

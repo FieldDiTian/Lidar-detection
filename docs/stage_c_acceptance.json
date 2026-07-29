@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "report_kind": "stage_c_compact_acceptance_summary",
+  "stage": "C - Target Tracking",
+  "engineering_verdict": "PASS",
+  "engineering_checkpoint_passed": true,
+  "engineering_accepted": true,
+  "commit_allowed": true,
+  "blocking_failures": [],
+  "section_v_verdict": "COMPARISON_SHORTFALL",
+  "section_v_reproduced": false,
+  "final_pipeline_acceptance_passed": false,
+  "comparison_shortfalls": [
+    "p95_absolute_speed_error_mps",
+    "p95_position_error_m",
+    "paired_tracking_p95_not_worse_than_raw"
+  ],
+  "verdict_contract": {
+    "stage_c_commit_requires": "observable Stage C engineering and evidence checks PASS",
+    "comparison_shortfalls_block_engineering": false,
+    "comparison_thresholds_are_project_not_paper_values": true,
+    "comparison_shortfall_is_not_relabelled_as_pass": true,
+    "not_observable_is_not_pass": true
+  },
+  "paper_alignment": {
+    "stage_a": "3D points represented by reversible 2D range/elevation/label images",
+    "stage_b": "3D cluster input to planar {x,y,psi,W,L}",
+    "stage_c_state": [
+      "x",
+      "y",
+      "v",
+      "course",
+      "yaw_rate"
+    ],
+    "stage_c_measurement": [
+      "map_x",
+      "map_y"
+    ],
+    "body_heading_is_not_course": true,
+    "online_truth_used": false,
+    "association": "Mahalanobis GNN with Hungarian/Munkres",
+    "lifecycle": "M/N = 20/6/5"
+  },
+  "inputs": {
+    "stage_b_bag": "stage_b_artifacts/stage_b_f1dbd7f_sdk128_formal960_v2",
+    "stage_b_aggregate_sha256": "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c",
+    "semantic_stamp_sha256": "fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d",
+    "fixed_map": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
+    "decoder_reimplemented_here": false,
+    "perception_ws_reused": true,
+    "race_common_extrinsics_reused": true
+  },
+  "formal_replay": {
+    "path": "stage_c_artifacts/stage_c_f0efe5b_final_bound49_formal960_v4",
+    "frames": 960,
+    "windows": 8,
+    "canonical_output_topics": 7,
+    "all_canonical_topics_have_960_frames": true,
+    "forward_gap_resets": 7,
+    "runtime_errors": 0,
+    "aggregate_sha256": "d706a09dbb5d26232ef16e70e74a9285e9040a41559b20d0d4e6f1c0e8958826",
+    "total_size_bytes": 20230541
+  },
+  "scan_sets": {
+    "S_all": 960,
+    "S_ref": 808,
+    "S_meas": 379,
+    "S_track": 388,
+    "S_pair": 344,
+    "S_speed": 375
+  },
+  "figure_11": {
+    "stage_b_detection_probability": 0.46905940594059403,
+    "stage_c_tracking_probability": 0.4801980198019802,
+    "persistent_true_frames": 44,
+    "unexpected_switch_while_previous_feasible": 0
+  },
+  "figure_12": {
+    "median_position_error_m": 1.4572871911614835,
+    "p95_position_error_m": 4.109843061068578,
+    "median_absolute_speed_error_mps": 0.932379337065413,
+    "p95_absolute_speed_error_mps": 5.505131958609124,
+    "signed_speed_bias_mps": -0.49498540049736117,
+    "raw_stage_b_p95_position_error_m": 3.305487002003799,
+    "paper_publishes_numeric_3m_position_p95_limit": false,
+    "paper_publishes_numeric_3mps_speed_p95_limit": false
+  },
+  "latency_ms": {
+    "tracking_core_mean": 0.6536148062499999,
+    "tracking_core_p95": 1.9860107999999999,
+    "tracking_core_maximum": 4.120276,
+    "pipeline_mean": 46.182332521875,
+    "pipeline_p95": 72.2542275,
+    "pipeline_maximum": 96.293177,
+    "paper_mean_26ms_reproduced": false
+  },
+  "open_world": {
+    "reference_topic": "/transponder/in",
+    "reference_car_id": 10,
+    "reference_used_online": false,
+    "possible_uninstrumented_observation_vehicle": "Tesla Cybertruck",
+    "observation_status": "POSSIBLE_NOT_SEMANTICALLY_CONFIRMED",
+    "semantic_false_positive_probability": "NOT_OBSERVABLE",
+    "unresolved_confirmed_track_instances": 24168,
+    "primary_selection": "disabled",
+    "primary_speed_all_nan": true,
+    "primary_truth_assisted": false
+  },
+  "replay_time": {
+    "accepted": true,
+    "formal_rate": 20.0,
+    "formal_frames": 960,
+    "slow_rate": 2.0,
+    "slow_frames": 960,
+    "slow_full_track_payloads_equal_formal": true,
+    "loop_rate": 20.0,
+    "loop_epochs": 4,
+    "loop_frames": 3840,
+    "loop_backward_resets": 3,
+    "all_epochs_reconfirmed": true,
+    "reset_cleanup_exact": true
+  },
+  "prediction_topic_qualification": {
+    "canonical_acceptance_topic": false,
+    "non_mutating_horizon_s": 0.5,
+    "derived_bag_clock_header_lag_approximately_s": 0.5,
+    "nonempty_prediction_demonstrated_on_accepted_bag": false,
+    "fail_safe_empty_cleanup_demonstrated": true,
+    "foxglove_primary_visualization": "canonical confirmed-track markers"
+  },
+  "high_speed_qualification": {
+    "laguna_is_high_speed_proof": false,
+    "synthetic_20hz_birth_pass_through_mps": 83.2,
+    "synthetic_20hz_birth_failure_near_mps": 83.4,
+    "full_310kmh_birth_envelope_proven": false
+  },
+  "tests": {
+    "colcon_test_result": {
+      "tests": 462,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 1
+    },
+    "asan_ubsan_core": {
+      "tests": 26,
+      "passed": 26
+    },
+    "release_core_adapter_time_guards": {
+      "tests": 47,
+      "passed": 47
+    }
+  },
+  "source_identity": {
+    "base_commit": "f0efe5b1d3b12ad912c8d7f2a22443d68bf81f75",
+    "source_file_count": 49,
+    "source_manifest_sha256": "dbd52dd0e335cb8399521444c38fbf5dd67a89cca4feaaded003d1a1bddd3ede",
+    "compiled_source_file_count": 27,
+    "compiled_source_manifest_sha256": "45adf31ef137a09fb61e26f7d6b58f87b685da95a6c41b030499337b295fc725",
+    "binary_sha256": "d20cf1ab6785d277e42f998ab3460d7ea5e7a14dfbefb4a3db8a6a5c1d7d0635",
+    "config_sha256": "2f1ede21e9af7eeaef1b6758ca8d6b65aa69c34b08bc71f4f811d8404ce98fcd",
+    "tested_source_manifest_sha256": "b6f6beb9e91a471e6755639d35b556bd9b324f2a3f9aa023282cd545a0675ee6"
+  },
+  "evidence": {
+    "formal_capture_sha256": "fb9aaaa8bb27942abbf2a61f52aa8494df634e260bb421aea68356ef65da41e1",
+    "slow_capture_sha256": "0823f65333818c1cccc372086dec679e85c71b01402f9aca7fbec1c37f2414bb",
+    "loop_capture_sha256": "7d3f985711e93c16fe4dd927263ba38a66068e7278d4523945584500aefcdbf3",
+    "evaluation_sha256": "160e183d435b0c57767b2a09bdae008754a0458ea15c35c0282bc5d10e68c9dc",
+    "replay_time_audit_sha256": "db7cbd9fccf963f4a16f3e675ae77fc8cfc888ee5f9abf603466ea66668b11c1",
+    "tested_source_artifact_sha256": "d539594a5037d309445b6ade841d357066b12ba3bd457d9d721496af3e3fa118",
+    "combined_acceptance_path": "stage_c_artifacts/stage_c_f0efe5b_final_bound49_v4_combined_acceptance.json",
+    "combined_acceptance_sha256": "cc9201076b1b60ad825f21d5b9a6206c6b0efdaa34c0a3251233d48cc95560a9"
+  }
+}

@@ -65,16 +65,20 @@ See [the methodology alignment](docs/methodology_alignment.md) for the frozen
 paper interpretation, measured Laguna input contract, known evidence gaps, and
 stage gates.
 
-Current status: **Stage A is accepted after the Laguna decoded-input
-correction.** The already-decoded Iris cloud preserves the SDK's per-return
-existence probability; Laguna uses the inclusive raw boundary `128/255`
-(approximately `50%`) before the paper range image. This is a
-sensor-authenticity input adapter, not a Stage B classifier, and all emitted
-rays still contribute elevation metadata for row ordering. Fresh 100-frame
-performance, 500-frame broad-scene, 40-frame compatibility/A-B, five
-normal/KNN sensitivity, opponent-proxy, build, and test gates pass. See
-[the Stage A acceptance record](docs/stage_a_acceptance.md). Stage B may
-resume only from the corrective Stage A commit containing that record.
+Current status: **Stages A, B, and C have passed their separate engineering
+checkpoints.** Stage A's corrective decoded-input commit is `f1dbd7f`; Stage
+B's planar vehicle-detection commit is `f0efe5b`. Stage C's planar CVTR EKF,
+Mahalanobis/Hungarian association, M/N lifecycle, sensor-time reset contract,
+and canonical map-frame outputs pass the frozen Laguna replay and tested-source
+gates. See the [Stage A](docs/stage_a_acceptance.md),
+[Stage B](docs/stage_b_acceptance.md), and
+[Stage C](docs/stage_c_acceptance.md) acceptance records.
+
+The final Section V comparison is still honestly
+`COMPARISON_SHORTFALL`: tracking persistence and median position/speed effects
+are present, but the project-created p95 position/speed targets and the
+paper's 26 ms mean are not reproduced. The remaining implementation stage is
+the requested Foxglove panel and its real replay/GUI verification.
 
 ## Reproducible Stage A commands
 

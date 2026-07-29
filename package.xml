@@ -13,6 +13,7 @@
 
   <depend>boost</depend>
   <depend>diagnostic_msgs</depend>
+  <depend>eigen</depend>
   <depend>geometry_msgs</depend>
   <depend>libssl-dev</depend>
   <depend>nav_msgs</depend>

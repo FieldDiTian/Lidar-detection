@@ -1,0 +1,1325 @@
+#!/usr/bin/env python3
+"""Plan or execute the canonical Stage-C replay over the Stage-B v2 bag.
+
+This runner deliberately consumes the already-produced Stage-B result bag.  It
+does not replay or decode raw LiDAR.  Before starting any process it binds the
+input to the immutable Stage-B bag digest, semantic-stamp digest, eight
+120-frame windows, and the frozen Stage-B evaluation sets.
+
+``--plan-only`` is useful while the Stage-C ROS node is still under
+development.  A plan is never an acceptance artifact: it records
+``execution_status=NOT_RUN`` and ``accepted_for_evaluation=false``.  Execution
+requires an explicit tracker command and records the input plus caller-named
+Stage-C output topics.  Even a complete capture is only *eligible for
+evaluation*; it is not a Stage-C PASS.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, IO, Mapping, Sequence
+
+import yaml
+
+from generate_stage_c_tested_source import (
+    bag_identity,
+    build_source_identity,
+)
+
+
+SCHEMA_VERSION = 1
+ARTIFACT_KIND = "stage_c_formal_replay_capture_manifest"
+
+EXPECTED_STAGE_B_AGGREGATE_SHA256 = (
+    "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c"
+)
+EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256 = (
+    "fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d"
+)
+EXPECTED_FRAMES = 960
+EXPECTED_WINDOWS = 8
+EXPECTED_FRAMES_PER_WINDOW = 120
+EXPECTED_FORWARD_GAP_RESETS = 7
+EXPECTED_S_REF = 808
+EXPECTED_S_MEAS = 379
+EXPECTED_S_REF_BY_WINDOW = (113, 106, 113, 99, 103, 79, 120, 75)
+EXPECTED_S_MEAS_BY_WINDOW = (0, 49, 1, 0, 89, 67, 119, 54)
+WINDOW_GAP_NS = 1_000_000_000
+
+INPUT_TOPIC = "/lidar_detection/vehicle_detections"
+PASS_THROUGH_TOPICS = (
+    "/lidar_detection/segmentation_latency_ms",
+    "/lidar_detection/vehicle_detection_latency_ms",
+    "/lidar_detection/vehicle_detection_total_latency_ms",
+)
+DEFAULT_OUTPUT_TOPICS = (
+    "/lidar_detection/tracked_vehicles",
+    "/lidar_detection/tracked_vehicles_all",
+    "/lidar_detection/tracked_vehicle_poses",
+    "/lidar_detection/tracked_vehicle_markers",
+    "/lidar_detection/primary_track_speed_mps",
+    "/lidar_detection/target_tracking_diagnostics",
+    "/lidar_detection/target_tracking_latency_ms",
+)
+CAPTURE_ROLES = (
+    "formal_evaluation",
+    "slow_rate_audit",
+    "replay_time_loop_audit",
+)
+CAPTURE_ROLE_REPETITIONS = {
+    "formal_evaluation": 1,
+    "slow_rate_audit": 1,
+    "replay_time_loop_audit": 4,
+}
+CAPTURE_ROLE_PLAYBACK_RATES = {
+    "formal_evaluation": 20.0,
+    "slow_rate_audit": 2.0,
+    "replay_time_loop_audit": 20.0,
+}
+CANONICAL_TOPIC_TYPES = {
+    "/clock": "rosgraph_msgs/msg/Clock",
+    INPUT_TOPIC: "sensor_msgs/msg/PointCloud2",
+    PASS_THROUGH_TOPICS[0]: "std_msgs/msg/Float64",
+    PASS_THROUGH_TOPICS[1]: "std_msgs/msg/Float64",
+    PASS_THROUGH_TOPICS[2]: "std_msgs/msg/Float64",
+    DEFAULT_OUTPUT_TOPICS[0]: "sensor_msgs/msg/PointCloud2",
+    DEFAULT_OUTPUT_TOPICS[1]: "sensor_msgs/msg/PointCloud2",
+    DEFAULT_OUTPUT_TOPICS[2]: "geometry_msgs/msg/PoseArray",
+    DEFAULT_OUTPUT_TOPICS[3]: "visualization_msgs/msg/MarkerArray",
+    DEFAULT_OUTPUT_TOPICS[4]: "std_msgs/msg/Float64",
+    DEFAULT_OUTPUT_TOPICS[5]: "diagnostic_msgs/msg/DiagnosticArray",
+    DEFAULT_OUTPUT_TOPICS[6]: "std_msgs/msg/Float64",
+}
+STAMPED_FRAME_TOPICS = (
+    INPUT_TOPIC,
+    DEFAULT_OUTPUT_TOPICS[0],
+    DEFAULT_OUTPUT_TOPICS[1],
+    DEFAULT_OUTPUT_TOPICS[2],
+    DEFAULT_OUTPUT_TOPICS[3],
+    DEFAULT_OUTPUT_TOPICS[5],
+)
+DETECTION_POINT_FIELDS = (
+    ("x", 0, 7, 1),
+    ("y", 4, 7, 1),
+    ("z", 8, 7, 1),
+    ("yaw", 12, 7, 1),
+    ("length", 16, 7, 1),
+    ("width", 20, 7, 1),
+    ("map_x", 24, 7, 1),
+    ("map_y", 28, 7, 1),
+    ("map_yaw", 32, 7, 1),
+    ("heading_source", 36, 6, 1),
+    ("cluster_label", 40, 5, 1),
+    ("point_count", 44, 6, 1),
+    ("reference_inliers", 48, 6, 1),
+    ("variance_inliers", 52, 6, 1),
+    ("variance_score", 56, 7, 1),
+    ("observed_length", 60, 7, 1),
+    ("observed_width", 64, 7, 1),
+    ("map_support_distance", 68, 7, 1),
+    ("track_lateral", 72, 7, 1),
+    ("track_half_width", 76, 7, 1),
+)
+TRACK_POINT_FIELDS = (
+    ("x", 0, 7, 1),
+    ("y", 4, 7, 1),
+    ("z", 8, 7, 1),
+    ("track_epoch", 12, 6, 1),
+    ("track_id", 16, 6, 1),
+    ("speed_mps", 20, 7, 1),
+    ("course_rad", 24, 7, 1),
+    ("yaw_rate_radps", 28, 7, 1),
+    ("lifecycle", 32, 6, 1),
+    ("age_iterations", 36, 6, 1),
+    ("total_hits", 40, 6, 1),
+    ("hits_in_window", 44, 6, 1),
+    ("history_size", 48, 6, 1),
+    ("consecutive_misses", 52, 6, 1),
+    ("associated", 56, 6, 1),
+    ("kinematics_initialized", 60, 6, 1),
+    ("source_index", 64, 5, 1),
+    ("innovation_squared", 68, 7, 1),
+    ("covariance", 72, 7, 25),
+    ("position_covariance_trace", 172, 7, 1),
+)
+
+
+class ContractError(RuntimeError):
+    """Raised when an input cannot satisfy the frozen Stage-C replay contract."""
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ContractError(f"cannot read JSON {path}: {error}") from error
+    if not isinstance(value, dict):
+        raise ContractError(f"JSON root must be an object: {path}")
+    return value
+
+
+def semantic_stamp_sha256(stamps: Sequence[int]) -> str:
+    payload = "".join(f"{int(stamp)}\n" for stamp in stamps).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def file_sha256(path: Path) -> str:
+    """Hash one runtime file for replay provenance."""
+
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def bag_file_identity(path: Path) -> dict[str, Any]:
+    if not path.is_dir():
+        raise ContractError(f"rosbag path is not a directory: {path}")
+    files = sorted(
+        candidate
+        for candidate in path.rglob("*")
+        if candidate.is_file()
+    )
+    if not files:
+        raise ContractError(f"rosbag contains no files: {path}")
+    entries = [
+        {
+            "relative_path": str(candidate.relative_to(path)),
+            "size_bytes": candidate.stat().st_size,
+            "sha256": _sha256_file(candidate),
+        }
+        for candidate in files
+    ]
+    canonical = json.dumps(
+        entries, sort_keys=True, separators=(",", ":")
+    ).encode()
+    return {
+        "path": str(path.resolve()),
+        "file_count": len(entries),
+        "total_size_bytes": sum(item["size_bytes"] for item in entries),
+        "files": entries,
+        "canonical_manifest_sha256": hashlib.sha256(canonical).hexdigest(),
+        "hash_kind": "full-file SHA-256",
+    }
+
+
+def verify_bag_identity(
+    path: Path, expected_value: Mapping[str, Any]
+) -> dict[str, Any]:
+    observed = bag_file_identity(path)
+    expected_files_value = expected_value.get("files")
+    if not isinstance(expected_files_value, list):
+        raise ContractError("Stage-B result_bag.files must be an array")
+    expected_files = {
+        str(_mapping(item, "result_bag.files item").get("relative_path")): {
+            "size_bytes": int(
+                _mapping(item, "result_bag.files item").get(
+                    "size_bytes", -1
+                )
+            ),
+            "sha256": str(
+                _mapping(item, "result_bag.files item").get("sha256", "")
+            ),
+        }
+        for item in expected_files_value
+    }
+    observed_files = {
+        item["relative_path"]: {
+            "size_bytes": item["size_bytes"],
+            "sha256": item["sha256"],
+        }
+        for item in observed["files"]
+    }
+    if observed_files != expected_files:
+        raise ContractError(
+            "live Stage-B bag files differ from the accepted manifest"
+        )
+    observed["matches_accepted_manifest"] = True
+    observed["accepted_aggregate_sha256"] = expected_value.get(
+        "aggregate_sha256"
+    )
+    return observed
+
+
+def _mapping(value: Any, label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ContractError(f"{label} must be an object")
+    return value
+
+
+def _windows_from_stamps(stamps: Sequence[int]) -> list[list[int]]:
+    if not stamps:
+        return []
+    windows: list[list[int]] = [[int(stamps[0])]]
+    for previous, current in zip(stamps, stamps[1:]):
+        previous = int(previous)
+        current = int(current)
+        if current <= previous:
+            raise ContractError("Stage-B semantic stamps must strictly increase")
+        if current - previous > WINDOW_GAP_NS:
+            windows.append([])
+        windows[-1].append(current)
+    return windows
+
+
+def validate_stage_b_contract(
+    manifest: Mapping[str, Any],
+    evaluation: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Validate every immutable Stage-B input needed by Stage C."""
+
+    if manifest.get("schema_version") != 1:
+        raise ContractError("Stage-B manifest schema_version must be 1")
+    if manifest.get("artifact_kind") != "stage_b_canonical_result_manifest":
+        raise ContractError("input is not a canonical Stage-B manifest")
+    if manifest.get("accepted") is not True or manifest.get("failures") != []:
+        raise ContractError("Stage-B canonical manifest is not accepted")
+
+    binding = _mapping(manifest.get("result_binding"), "result_binding")
+    observed_binding = {
+        "aggregate_sha256": binding.get("aggregate_sha256"),
+        "semantic_stamp_sha256": binding.get("semantic_stamp_sha256"),
+    }
+    expected_binding = {
+        "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
+        "semantic_stamp_sha256": EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    }
+    if observed_binding != expected_binding:
+        raise ContractError(
+            f"Stage-B result binding differs: {observed_binding}"
+        )
+    evaluation_binding = _mapping(
+        evaluation.get("result_binding"), "evaluation.result_binding"
+    )
+    if {
+        "aggregate_sha256": evaluation_binding.get("aggregate_sha256"),
+        "semantic_stamp_sha256": evaluation_binding.get(
+            "semantic_stamp_sha256"
+        ),
+    } != expected_binding:
+        raise ContractError("Stage-B evaluation binding differs from manifest")
+
+    contract = _mapping(
+        manifest.get("semantic_contract"), "semantic_contract"
+    )
+    if contract.get("accepted") is not True or contract.get("failures") != []:
+        raise ContractError("Stage-B semantic contract is not accepted")
+    if int(contract.get("frame_count", -1)) != EXPECTED_FRAMES:
+        raise ContractError("Stage-B frame_count must be exactly 960")
+    manifest_windows = contract.get("windows")
+    if not isinstance(manifest_windows, list):
+        raise ContractError("Stage-B manifest windows must be an array")
+    if len(manifest_windows) != EXPECTED_WINDOWS:
+        raise ContractError("Stage-B must contain exactly eight windows")
+    if any(
+        int(_mapping(window, "window").get("frame_count", -1))
+        != EXPECTED_FRAMES_PER_WINDOW
+        for window in manifest_windows
+    ):
+        raise ContractError("every Stage-B window must contain 120 frames")
+
+    frames = evaluation.get("frames")
+    if not isinstance(frames, list) or len(frames) != EXPECTED_FRAMES:
+        raise ContractError("Stage-B evaluation must retain all 960 frames")
+    stamps = [int(_mapping(frame, "frame")["stamp_ns"]) for frame in frames]
+    if semantic_stamp_sha256(stamps) != EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256:
+        raise ContractError("Stage-B evaluation semantic stamps are stale")
+    stamp_windows = _windows_from_stamps(stamps)
+    if [len(window) for window in stamp_windows] != [
+        EXPECTED_FRAMES_PER_WINDOW
+    ] * EXPECTED_WINDOWS:
+        raise ContractError("Stage-B stamps do not form eight 120-frame windows")
+
+    scan_sets = _mapping(evaluation.get("scan_sets"), "scan_sets")
+    s_all = int(_mapping(scan_sets.get("S_all"), "S_all").get("scans", -1))
+    s_ref = int(_mapping(scan_sets.get("S_ref"), "S_ref").get("scans", -1))
+    association = _mapping(evaluation.get("association"), "association")
+    s_meas = int(association.get("matched", -1))
+    if (s_all, s_ref, s_meas) != (
+        EXPECTED_FRAMES,
+        EXPECTED_S_REF,
+        EXPECTED_S_MEAS,
+    ):
+        raise ContractError(
+            "frozen Stage-B sets differ: "
+            f"S_all={s_all}, S_ref={s_ref}, S_meas={s_meas}"
+        )
+
+    ref_by_window: list[int] = []
+    meas_by_window: list[int] = []
+    for index in range(EXPECTED_WINDOWS):
+        subset = frames[
+            index * EXPECTED_FRAMES_PER_WINDOW :
+            (index + 1) * EXPECTED_FRAMES_PER_WINDOW
+        ]
+        ref_by_window.append(
+            sum(bool(_mapping(frame, "frame").get("reference_resolved")) for frame in subset)
+        )
+        meas_by_window.append(
+            sum(
+                bool(
+                    _mapping(
+                        _mapping(frame, "frame").get("association") or {},
+                        "association",
+                    ).get("matched")
+                )
+                for frame in subset
+            )
+        )
+    if tuple(ref_by_window) != EXPECTED_S_REF_BY_WINDOW:
+        raise ContractError(
+            f"S_ref window partition differs: {ref_by_window}"
+        )
+    if tuple(meas_by_window) != EXPECTED_S_MEAS_BY_WINDOW:
+        raise ContractError(
+            f"S_meas window partition differs: {meas_by_window}"
+        )
+
+    forward_gaps_ns = [
+        stamp_windows[index][0] - stamp_windows[index - 1][-1]
+        for index in range(1, len(stamp_windows))
+    ]
+    if len(forward_gaps_ns) != EXPECTED_FORWARD_GAP_RESETS:
+        raise ContractError("formal replay must require seven forward resets")
+
+    return {
+        "result_binding": expected_binding,
+        "semantic_stamps_ns": stamps,
+        "windows": [
+            {
+                "index": index,
+                "start_stamp_ns": window[0],
+                "end_stamp_ns": window[-1],
+                "frame_count": len(window),
+                "S_ref": ref_by_window[index],
+                "S_meas": meas_by_window[index],
+            }
+            for index, window in enumerate(stamp_windows)
+        ],
+        "forward_gap_ns": forward_gaps_ns,
+        "sets": {
+            "S_all": s_all,
+            "S_ref": s_ref,
+            "S_meas": s_meas,
+        },
+    }
+
+
+def build_replay_plan(
+    *,
+    stage_b_bag: Path,
+    manifest: Mapping[str, Any],
+    evaluation: Mapping[str, Any],
+    output_bag: Path | None,
+    output_topics: Sequence[str],
+) -> dict[str, Any]:
+    contract = validate_stage_b_contract(manifest, evaluation)
+    identity = _mapping(manifest.get("result_bag"), "result_bag")
+    manifest_bag = Path(str(identity.get("path", ""))).resolve()
+    if stage_b_bag.resolve() != manifest_bag:
+        raise ContractError(
+            f"Stage-B bag path differs from manifest: {stage_b_bag.resolve()}"
+        )
+    if not stage_b_bag.exists():
+        raise ContractError(f"Stage-B bag does not exist: {stage_b_bag}")
+    verified_bag_identity = verify_bag_identity(stage_b_bag, identity)
+    topics = tuple(dict.fromkeys(str(topic) for topic in output_topics))
+    if not topics or any(not topic.startswith("/") for topic in topics):
+        raise ContractError("Stage-C output topics must be absolute ROS names")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "artifact_kind": ARTIFACT_KIND,
+        "execution_status": "NOT_RUN",
+        "capture_completed": False,
+        "accepted_for_evaluation": False,
+        "stage_c_accepted": False,
+        "honesty_contract": (
+            "a plan or capture is not Stage-C acceptance; evaluation and "
+            "replay-time evidence are required"
+        ),
+        "input": {
+            "stage_b_bag": str(stage_b_bag.resolve()),
+            "result_binding": contract["result_binding"],
+            "verified_bag_identity": verified_bag_identity,
+            "frame_topic": INPUT_TOPIC,
+            "pass_through_topics": list(PASS_THROUGH_TOPICS),
+        },
+        "expected": {
+            "frames": EXPECTED_FRAMES,
+            "windows": EXPECTED_WINDOWS,
+            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
+            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
+            "semantic_stamp_sha256": (
+                EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+            ),
+            "output_topics": list(topics),
+        },
+        "frozen_sets": contract["sets"],
+        "windows": contract["windows"],
+        "forward_gap_ns": contract["forward_gap_ns"],
+        "output_bag": (
+            str(output_bag.resolve()) if output_bag is not None else None
+        ),
+    }
+
+
+@dataclass
+class ManagedProcess:
+    command: tuple[str, ...]
+    log_path: Path
+    process: subprocess.Popen[str]
+    log: IO[str]
+
+    @classmethod
+    def start(
+        cls,
+        command: Sequence[str],
+        log_path: Path,
+        environment: Mapping[str, str],
+    ) -> "ManagedProcess":
+        log = log_path.open("w", encoding="utf-8")
+        process = subprocess.Popen(
+            tuple(command),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=dict(environment),
+            start_new_session=True,
+        )
+        return cls(tuple(command), log_path, process, log)
+
+    def wait(self, timeout_s: float) -> int:
+        return self.process.wait(timeout=timeout_s)
+
+    def interrupt(self) -> None:
+        if self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGINT)
+            try:
+                self.process.wait(timeout=20.0)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.process.pid, signal.SIGTERM)
+                self.process.wait(timeout=10.0)
+        if not self.log.closed:
+            self.log.close()
+
+
+def _wait_for_text(path: Path, text: str, timeout_s: float) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if path.exists() and text in path.read_text(
+            encoding="utf-8", errors="replace"
+        ):
+            return
+        time.sleep(0.1)
+    raise TimeoutError(f"timed out waiting for {text!r} in {path}")
+
+
+def metadata_topic_counts(path: Path) -> dict[str, int]:
+    metadata_path = path / "metadata.yaml"
+    if not metadata_path.is_file():
+        raise ContractError(f"finalized metadata missing: {metadata_path}")
+    document = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+    try:
+        topics = document["rosbag2_bagfile_information"][
+            "topics_with_message_count"
+        ]
+    except (KeyError, TypeError) as error:
+        raise ContractError("invalid rosbag metadata schema") from error
+    return {
+        str(item["topic_metadata"]["name"]): int(item["message_count"])
+        for item in topics
+    }
+
+
+def verify_capture_counts(
+    counts: Mapping[str, int],
+    output_topics: Sequence[str],
+    expected_frames: int = EXPECTED_FRAMES,
+) -> None:
+    frame_topics = (INPUT_TOPIC, *PASS_THROUGH_TOPICS, *output_topics)
+    wrong = {
+        topic: counts.get(topic)
+        for topic in frame_topics
+        if counts.get(topic) != expected_frames
+    }
+    if wrong:
+        raise ContractError(f"capture frame-topic accounting failed: {wrong}")
+    if int(counts.get("/clock", 0)) <= 0:
+        raise ContractError("capture contains no /clock messages")
+
+
+def validate_tracker_invocation(
+    command: Sequence[str],
+    tracker_binary: Path,
+    tracker_config: Path,
+) -> tuple[str, ...]:
+    """Bind the launched process and parameter file to the hashed runtime.
+
+    Canonical captures deliberately prohibit wrappers, ``ros2 run``, extra
+    parameter overrides, and ambiguous PATH lookup.  The returned command uses
+    resolved absolute paths and is the exact command passed to ``Popen``.
+    """
+
+    if not tracker_binary.is_file() or not tracker_config.is_file():
+        raise ContractError(
+            "tracker binary/config binding paths must be regular files"
+        )
+    binary = tracker_binary.resolve()
+    config = tracker_config.resolve()
+    if not os.access(binary, os.X_OK):
+        raise ContractError("tracker binary binding is not executable")
+    values = tuple(str(value) for value in command)
+    if len(values) != 6:
+        raise ContractError(
+            "canonical tracker command must contain exactly the binary, "
+            "--ros-args, --params-file CONFIG, and "
+            "-p use_sim_time:=true"
+        )
+    command_binary = Path(values[0])
+    command_config = Path(values[3])
+    if not command_binary.is_absolute() or not command_config.is_absolute():
+        raise ContractError(
+            "tracker command binary and parameter file must be absolute"
+        )
+    try:
+        command_binary_resolved = command_binary.resolve(strict=True)
+        command_config_resolved = command_config.resolve(strict=True)
+    except OSError as error:
+        raise ContractError(f"tracker command path cannot be resolved: {error}") from error
+    if command_binary_resolved != binary:
+        raise ContractError(
+            "tracker command executable differs from --tracker-binary"
+        )
+    if command_config_resolved != config:
+        raise ContractError(
+            "tracker command parameter file differs from --tracker-config"
+        )
+    expected_tail = (
+        "--ros-args",
+        "--params-file",
+        values[3],
+        "-p",
+        "use_sim_time:=true",
+    )
+    if values[1:] != expected_tail:
+        raise ContractError(
+            "canonical tracker command must use only --params-file CONFIG "
+            "and -p use_sim_time:=true"
+        )
+    return (
+        str(binary),
+        "--ros-args",
+        "--params-file",
+        str(config),
+        "-p",
+        "use_sim_time:=true",
+    )
+
+
+def validate_capture_role(
+    capture_role: str,
+    repetitions: int,
+    playback_rate: float,
+) -> None:
+    """Reject a replay shape that is mislabeled as canonical evidence."""
+
+    expected_repetitions = CAPTURE_ROLE_REPETITIONS.get(capture_role)
+    if expected_repetitions is None:
+        raise ContractError(
+            f"invalid Stage-C capture role {capture_role!r}"
+        )
+    if repetitions != expected_repetitions:
+        raise ContractError(
+            f"{capture_role} requires exactly {expected_repetitions} "
+            f"repetition(s), got {repetitions}"
+        )
+    expected_rate = CAPTURE_ROLE_PLAYBACK_RATES[capture_role]
+    if not math.isclose(
+        playback_rate,
+        expected_rate,
+        rel_tol=0.0,
+        abs_tol=1.0e-12,
+    ):
+        raise ContractError(
+            f"{capture_role} requires playback rate {expected_rate:g}, "
+            f"got {playback_rate:g}"
+        )
+
+
+def _stamp_ns(stamp: Any) -> int:
+    return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+
+
+def _pointcloud_schema(message: Any, topic: str) -> dict[str, Any]:
+    observed_fields = tuple(
+        (
+            str(field.name),
+            int(field.offset),
+            int(field.datatype),
+            int(field.count),
+        )
+        for field in message.fields
+    )
+    if topic == INPUT_TOPIC:
+        expected_fields = DETECTION_POINT_FIELDS
+        expected_point_step = 80
+        expected_frame = "base_link"
+    else:
+        expected_fields = TRACK_POINT_FIELDS
+        expected_point_step = 176
+        expected_frame = "map"
+    if observed_fields != expected_fields:
+        raise ContractError(f"{topic} PointCloud2 field schema differs")
+    if (
+        str(message.header.frame_id) != expected_frame
+        or bool(message.is_bigendian)
+        or int(message.height) != 1
+        or int(message.point_step) != expected_point_step
+        or int(message.row_step)
+        != int(message.width) * expected_point_step
+        or len(message.data) != int(message.row_step)
+        or not bool(message.is_dense)
+    ):
+        raise ContractError(f"{topic} PointCloud2 storage contract differs")
+    return {
+        "frame_id": expected_frame,
+        "point_step": expected_point_step,
+        "fields": [list(field) for field in expected_fields],
+    }
+
+
+def inspect_capture_content(
+    path: Path,
+    *,
+    repetitions: int,
+) -> dict[str, Any]:
+    """Read the finalized bag and validate the canonical 1:1 wire contract."""
+
+    try:
+        import rosbag2_py
+        from rclpy.serialization import deserialize_message
+        from rosidl_runtime_py.utilities import get_message
+    except ImportError as error:
+        raise ContractError(
+            "ROS 2 Python libraries are unavailable; source Jazzy and the "
+            "Lidar-detection overlay before capture"
+        ) from error
+
+    reader = rosbag2_py.SequentialReader()
+    reader.open(
+        rosbag2_py.StorageOptions(
+            uri=str(path.resolve()), storage_id="mcap"
+        ),
+        rosbag2_py.ConverterOptions(
+            input_serialization_format="cdr",
+            output_serialization_format="cdr",
+        ),
+    )
+    observed_types = {
+        item.name: item.type for item in reader.get_all_topics_and_types()
+    }
+    if observed_types != CANONICAL_TOPIC_TYPES:
+        wrong = {
+            topic: observed_types.get(topic)
+            for topic, expected in CANONICAL_TOPIC_TYPES.items()
+            if observed_types.get(topic) != expected
+        }
+        unexpected = sorted(set(observed_types) - set(CANONICAL_TOPIC_TYPES))
+        missing = sorted(set(CANONICAL_TOPIC_TYPES) - set(observed_types))
+        raise ContractError(
+            "Stage-C capture topic/type contract differs: "
+            f"wrong={wrong}, missing={missing}, unexpected={unexpected}"
+        )
+    selected = list(CANONICAL_TOPIC_TYPES)
+    reader.set_filter(rosbag2_py.StorageFilter(topics=selected))
+    message_classes = {
+        topic: get_message(CANONICAL_TOPIC_TYPES[topic])
+        for topic in selected
+    }
+    counts = {topic: 0 for topic in selected}
+    stamps = {topic: [] for topic in STAMPED_FRAME_TOPICS}
+    clocks_ns: list[int] = []
+    pointcloud_schemas: dict[str, dict[str, Any]] = {}
+    primary_speed_all_nan = True
+    primary_diagnostic_frames = 0
+    while reader.has_next():
+        topic, serialized, _ = reader.read_next()
+        message = deserialize_message(serialized, message_classes[topic])
+        counts[topic] += 1
+        if topic == "/clock":
+            clocks_ns.append(_stamp_ns(message.clock))
+            continue
+        if topic in PASS_THROUGH_TOPICS or topic in {
+            DEFAULT_OUTPUT_TOPICS[4],
+            DEFAULT_OUTPUT_TOPICS[6],
+        }:
+            if topic == DEFAULT_OUTPUT_TOPICS[4]:
+                if not math.isnan(float(message.data)):
+                    primary_speed_all_nan = False
+                    raise ContractError(
+                        "disabled primary selection must publish NaN speed"
+                    )
+            elif (
+                not math.isfinite(float(message.data))
+                or float(message.data) < 0.0
+            ):
+                raise ContractError(f"{topic} contains invalid latency data")
+            continue
+        if topic in {
+            INPUT_TOPIC,
+            DEFAULT_OUTPUT_TOPICS[0],
+            DEFAULT_OUTPUT_TOPICS[1],
+        }:
+            schema = _pointcloud_schema(message, topic)
+            if (
+                topic in pointcloud_schemas
+                and pointcloud_schemas[topic] != schema
+            ):
+                raise ContractError(
+                    f"{topic} PointCloud2 schema changes within capture"
+                )
+            pointcloud_schemas[topic] = schema
+            stamps[topic].append(_stamp_ns(message.header.stamp))
+            continue
+        if topic == DEFAULT_OUTPUT_TOPICS[3]:
+            if not message.markers:
+                raise ContractError("marker array contains no stamped marker")
+            marker_stamps = {
+                _stamp_ns(marker.header.stamp)
+                for marker in message.markers
+            }
+            if len(marker_stamps) != 1 or any(
+                str(marker.header.frame_id) != "map"
+                for marker in message.markers
+            ):
+                raise ContractError(
+                    "marker array stamp/frame contract differs"
+                )
+            stamps[topic].append(next(iter(marker_stamps)))
+            continue
+        if str(message.header.frame_id) != "map":
+            raise ContractError(f"{topic} header frame must be map")
+        if topic == DEFAULT_OUTPUT_TOPICS[5]:
+            matching = [
+                status
+                for status in message.status
+                if str(status.name) == "lidar_detection/target_tracking"
+            ]
+            if len(matching) != 1:
+                raise ContractError(
+                    "target-tracking diagnostic status is missing"
+                )
+            values = {
+                str(item.key): str(item.value)
+                for item in matching[0].values
+            }
+            required_primary_values = {
+                "primary_selection": "disabled",
+                "primary_available": "false",
+                "primary_output_frames": "0",
+                "primary_truth_assisted": "false",
+            }
+            if any(
+                values.get(key) != expected
+                for key, expected in required_primary_values.items()
+            ):
+                raise ContractError(
+                    "disabled primary-selection diagnostic contract differs"
+                )
+            primary_diagnostic_frames += 1
+        stamps[topic].append(_stamp_ns(message.header.stamp))
+
+    expected_frames = EXPECTED_FRAMES * repetitions
+    verify_capture_counts(
+        counts,
+        DEFAULT_OUTPUT_TOPICS,
+        expected_frames=expected_frames,
+    )
+    reference_stamps = stamps[INPUT_TOPIC]
+    if any(values != reference_stamps for values in stamps.values()):
+        raise ContractError(
+            "Stage-C stamped output sequences differ from input detections"
+        )
+    epoch_hashes = [
+        semantic_stamp_sha256(
+            reference_stamps[
+                index * EXPECTED_FRAMES :
+                (index + 1) * EXPECTED_FRAMES
+            ]
+        )
+        for index in range(repetitions)
+    ]
+    if epoch_hashes != [
+        EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+    ] * repetitions:
+        raise ContractError(
+            "Stage-C capture semantic stamp epochs differ from Stage B"
+        )
+    clock_backward_jumps = sum(
+        current < previous
+        for previous, current in zip(clocks_ns, clocks_ns[1:])
+    )
+    if clock_backward_jumps != repetitions - 1:
+        raise ContractError(
+            "Stage-C /clock backward-jump count differs from replay epochs"
+        )
+    return {
+        "validated": True,
+        "validated_before_output_bag_identity": True,
+        "canonical_scope": "synchronous_1_to_1_tracking_outputs",
+        "excluded_engineering_smoke_topics": [
+            "/lidar_detection/primary_track_available",
+            "/lidar_detection/tracked_vehicles_prediction",
+        ],
+        "topic_types": dict(sorted(observed_types.items())),
+        "topic_counts": dict(sorted(counts.items())),
+        "stamped_frame_topics": list(STAMPED_FRAME_TOPICS),
+        "stamped_sequences_equal": True,
+        "semantic_epoch_sha256": epoch_hashes,
+        "clock_backward_jumps": clock_backward_jumps,
+        "pointcloud_schemas": pointcloud_schemas,
+        "primary_disabled_contract": {
+            "primary_speed_all_nan": primary_speed_all_nan,
+            "diagnostic_frames": primary_diagnostic_frames,
+            "primary_selection": "disabled",
+            "primary_available": False,
+            "primary_output_frames": 0,
+            "primary_truth_assisted": False,
+        },
+    }
+
+
+def execute_replay(
+    plan: dict[str, Any],
+    *,
+    tracker_command: Sequence[str],
+    output_bag: Path,
+    output_topics: Sequence[str],
+    playback_rate: float,
+    discovery_wait_s: float,
+    ready_text: str | None,
+    timeout_s: float,
+    repetitions: int = 1,
+    capture_role: str,
+    player_delay_s: float = 2.0,
+    tracker_binary: Path | None = None,
+    tracker_config: Path | None = None,
+    repository: Path | None = None,
+) -> dict[str, Any]:
+    if output_bag.exists():
+        raise FileExistsError(f"refusing to overwrite {output_bag}")
+    if not tracker_command:
+        raise ContractError("tracker command is empty")
+    if playback_rate <= 0.0:
+        raise ContractError("playback rate must be positive")
+    if repetitions <= 0:
+        raise ContractError("repetitions must be positive")
+    validate_capture_role(capture_role, repetitions, playback_rate)
+    if tuple(output_topics) != DEFAULT_OUTPUT_TOPICS:
+        raise ContractError(
+            "canonical Stage-C capture requires the frozen seven "
+            "synchronous output topics"
+        )
+    if player_delay_s < 0.0:
+        raise ContractError("player delay must be non-negative")
+    if tracker_binary is None or tracker_config is None:
+        raise ContractError(
+            "execution requires explicit tracker binary and config bindings"
+        )
+    tracker_binary = tracker_binary.absolute()
+    tracker_config = tracker_config.absolute()
+    repository = (
+        repository.resolve()
+        if repository is not None
+        else Path(__file__).resolve().parents[1]
+    )
+    validated_tracker_command = validate_tracker_invocation(
+        tracker_command,
+        tracker_binary,
+        tracker_config,
+    )
+    source_identity = build_source_identity(repository)
+    compiled_records = [
+        record
+        for record in source_identity["files"]
+        if {
+            "build_contract",
+            "cpp_headers",
+            "cpp_sources",
+        }
+        & set(record["groups"])
+    ]
+    latest_compiled_source_mtime_ns = max(
+        (repository / record["path"]).stat().st_mtime_ns
+        for record in compiled_records
+    )
+    binary_mtime_ns = tracker_binary.resolve().stat().st_mtime_ns
+    if binary_mtime_ns < latest_compiled_source_mtime_ns:
+        raise ContractError(
+            "installed tracker binary is older than compilation-relevant "
+            "Stage-C source; rebuild before capture"
+        )
+    git_head = subprocess.run(
+        ("git", "rev-parse", "HEAD"),
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    runtime_binding = {
+        "binary_path": str(tracker_binary),
+        "binary_resolved_path": str(tracker_binary.resolve()),
+        "binary_size_bytes": tracker_binary.resolve().stat().st_size,
+        "binary_sha256": file_sha256(tracker_binary.resolve()),
+        "config_path": str(tracker_config),
+        "config_resolved_path": str(tracker_config.resolve()),
+        "config_size_bytes": tracker_config.resolve().stat().st_size,
+        "config_sha256": file_sha256(tracker_config.resolve()),
+        "source_manifest_sha256": source_identity["manifest_sha256"],
+        "source_file_count": source_identity["file_count"],
+        "compiled_source_manifest_sha256": source_identity[
+            "compiled_manifest_sha256"
+        ],
+        "compiled_source_file_count": source_identity[
+            "compiled_file_count"
+        ],
+        "git_head": git_head,
+        "binary_mtime_ns": binary_mtime_ns,
+        "latest_compiled_source_mtime_ns": (
+            latest_compiled_source_mtime_ns
+        ),
+        "binary_fresh_vs_compiled_source": True,
+        "recorded_before_replay": True,
+        "tracker_command": list(validated_tracker_command),
+        "command_binary_resolved_path": validated_tracker_command[0],
+        "command_config_resolved_path": validated_tracker_command[3],
+        "command_matches_hashed_runtime": True,
+    }
+    if "ROS_DOMAIN_ID" not in os.environ:
+        raise ContractError("set an isolated ROS_DOMAIN_ID explicitly")
+
+    log_directory = output_bag.parent / f"{output_bag.name}_run_logs"
+    if log_directory.exists():
+        raise FileExistsError(f"refusing to overwrite {log_directory}")
+    output_bag.parent.mkdir(parents=True, exist_ok=True)
+    log_directory.mkdir()
+    environment = dict(os.environ)
+    children: list[ManagedProcess] = []
+    try:
+        tracker = ManagedProcess.start(
+            validated_tracker_command,
+            log_directory / "tracker.log",
+            environment,
+        )
+        children.append(tracker)
+        if ready_text:
+            _wait_for_text(tracker.log_path, ready_text, timeout_s=60.0)
+        else:
+            time.sleep(discovery_wait_s)
+        if tracker.process.poll() is not None:
+            raise RuntimeError("tracker exited before replay")
+
+        recorder_topics = (
+            "/clock",
+            INPUT_TOPIC,
+            *PASS_THROUGH_TOPICS,
+            *output_topics,
+        )
+        recorder = ManagedProcess.start(
+            (
+                "ros2",
+                "bag",
+                "record",
+                "--storage",
+                "mcap",
+                "--storage-preset-profile",
+                "zstd_fast",
+                "--disable-keyboard-controls",
+                "--node-name",
+                "stage_c_formal_recorder",
+                "--output",
+                str(output_bag),
+                "--topics",
+                *recorder_topics,
+            ),
+            log_directory / "record.log",
+            environment,
+        )
+        children.append(recorder)
+        time.sleep(discovery_wait_s)
+
+        player_topics = (
+            "/clock",
+            INPUT_TOPIC,
+            *PASS_THROUGH_TOPICS,
+        )
+        for repetition in range(repetitions):
+            player = ManagedProcess.start(
+                (
+                    "ros2",
+                    "bag",
+                    "play",
+                    str(plan["input"]["stage_b_bag"]),
+                    "--read-ahead-queue-size",
+                    "1000",
+                    "--rate",
+                    f"{playback_rate:.9f}",
+                    "--delay",
+                    f"{player_delay_s:.9f}",
+                    "--disable-keyboard-controls",
+                    "--wait-for-all-acked",
+                    "10000",
+                    "--topics",
+                    *player_topics,
+                    "--remap",
+                    f"__node:=stage_c_formal_player_{repetition + 1}",
+                ),
+                log_directory
+                / (
+                    "play.log"
+                    if repetition == 0
+                    else f"play_{repetition + 1}.log"
+                ),
+                environment,
+            )
+            children.append(player)
+            code = player.wait(timeout_s)
+            if code != 0:
+                raise RuntimeError(
+                    "Stage-C player repetition "
+                    f"{repetition + 1} exited with {code}"
+                )
+            if repetition + 1 < repetitions:
+                time.sleep(0.25)
+        time.sleep(1.0)
+        recorder.interrupt()
+        tracker.interrupt()
+        counts = metadata_topic_counts(output_bag)
+        capture_frames = EXPECTED_FRAMES * repetitions
+        verify_capture_counts(
+            counts, output_topics, expected_frames=capture_frames
+        )
+        content_contract = inspect_capture_content(
+            output_bag,
+            repetitions=repetitions,
+        )
+        output_bag_identity = bag_identity(output_bag)
+        result = dict(plan)
+        expected = dict(result["expected"])
+        expected.update(
+            {
+                "repetitions": repetitions,
+                "capture_frames": capture_frames,
+            }
+        )
+        result.update(
+            {
+                "execution_status": "CAPTURE_COMPLETE",
+                "capture_completed": True,
+                "accepted_for_evaluation": (
+                    capture_role == "formal_evaluation"
+                ),
+                "stage_c_accepted": False,
+                "capture_role": capture_role,
+                "runtime_binding": runtime_binding,
+                "expected": expected,
+                "topic_counts": dict(sorted(counts.items())),
+                "content_contract": content_contract,
+                "logs": str(log_directory.resolve()),
+                "execution": {
+                    "tracker_command": list(validated_tracker_command),
+                    "ros_domain_id": environment["ROS_DOMAIN_ID"],
+                    "playback_rate": playback_rate,
+                    "repetitions": repetitions,
+                    "player_delay_s": player_delay_s,
+                    "discovery_wait_s": discovery_wait_s,
+                },
+                "replay_contract": {
+                    "capture_role": capture_role,
+                    "playback_rate": playback_rate,
+                    "repetitions": repetitions,
+                    "player_delay_s": player_delay_s,
+                    "expected_frames_per_repetition": EXPECTED_FRAMES,
+                    "expected_capture_frames": capture_frames,
+                },
+                "output_bag_identity": output_bag_identity,
+            }
+        )
+        return result
+    finally:
+        for child in reversed(children):
+            child.interrupt()
+
+
+def argument_parser() -> argparse.ArgumentParser:
+    repository = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage-b-bag", type=Path, required=True)
+    parser.add_argument("--stage-b-manifest", type=Path, required=True)
+    parser.add_argument("--stage-b-evaluation", type=Path, required=True)
+    parser.add_argument("--output-report", type=Path, required=True)
+    parser.add_argument("--output-bag", type=Path)
+    parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument(
+        "--output-topic",
+        action="append",
+        default=None,
+        help="one per-frame Stage-C output topic; repeatable",
+    )
+    parser.add_argument(
+        "--tracker-command",
+        help="explicit command string; parsed without a shell",
+    )
+    parser.add_argument(
+        "--tracker-binary",
+        type=Path,
+        help="installed target_tracking_node path hashed before replay",
+    )
+    parser.add_argument(
+        "--tracker-config",
+        type=Path,
+        help="installed laguna_target_tracking.yaml hashed before replay",
+    )
+    parser.add_argument("--tracker-ready-text")
+    parser.add_argument(
+        "--capture-role",
+        choices=CAPTURE_ROLES,
+        help=(
+            "required for execution: formal metric input, slow-rate audit, "
+            "or four-epoch replay-time loop audit"
+        ),
+    )
+    parser.add_argument("--playback-rate", type=float, default=1.0)
+    parser.add_argument(
+        "--repetitions",
+        type=int,
+        default=1,
+        help=(
+            "sequentially replay the frozen bag N times against one tracker; "
+            "N>1 is loop/reset audit evidence, not metric-evaluation input"
+        ),
+    )
+    parser.add_argument(
+        "--player-delay-s",
+        type=float,
+        default=2.0,
+        help="DDS discovery delay applied before every replay repetition",
+    )
+    parser.add_argument("--discovery-wait-s", type=float, default=2.0)
+    parser.add_argument("--timeout-s", type=float, default=600.0)
+    parser.add_argument(
+        "--repository",
+        type=Path,
+        default=repository,
+        help=argparse.SUPPRESS,
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = argument_parser().parse_args(argv)
+    try:
+        manifest = _load_json(arguments.stage_b_manifest)
+        evaluation = _load_json(arguments.stage_b_evaluation)
+        output_topics = tuple(
+            arguments.output_topic or DEFAULT_OUTPUT_TOPICS
+        )
+        plan = build_replay_plan(
+            stage_b_bag=arguments.stage_b_bag,
+            manifest=manifest,
+            evaluation=evaluation,
+            output_bag=arguments.output_bag,
+            output_topics=output_topics,
+        )
+        if arguments.plan_only:
+            report = plan
+        else:
+            if arguments.output_bag is None:
+                raise ContractError("--output-bag is required for execution")
+            if not arguments.tracker_command:
+                raise ContractError(
+                    "--tracker-command is required for execution"
+                )
+            if (
+                arguments.tracker_binary is None
+                or arguments.tracker_config is None
+            ):
+                raise ContractError(
+                    "--tracker-binary and --tracker-config are required "
+                    "for execution"
+                )
+            if arguments.capture_role is None:
+                raise ContractError(
+                    "--capture-role is required for execution"
+                )
+            report = execute_replay(
+                plan,
+                tracker_command=shlex.split(arguments.tracker_command),
+                output_bag=arguments.output_bag.resolve(),
+                output_topics=output_topics,
+                playback_rate=arguments.playback_rate,
+                discovery_wait_s=arguments.discovery_wait_s,
+                ready_text=arguments.tracker_ready_text,
+                timeout_s=arguments.timeout_s,
+                repetitions=arguments.repetitions,
+                capture_role=arguments.capture_role,
+                player_delay_s=arguments.player_delay_s,
+                tracker_binary=arguments.tracker_binary,
+                tracker_config=arguments.tracker_config,
+                repository=arguments.repository,
+            )
+    except (
+        ContractError,
+        FileExistsError,
+        OSError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ) as error:
+        print(f"Stage-C replay failed: {error}", file=sys.stderr)
+        return 1
+
+    arguments.output_report.parent.mkdir(parents=True, exist_ok=True)
+    arguments.output_report.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        json.dumps(
+            {
+                "output": str(arguments.output_report.resolve()),
+                "execution_status": report["execution_status"],
+                "capture_completed": report["capture_completed"],
+                "accepted_for_evaluation": report[
+                    "accepted_for_evaluation"
+                ],
+                "stage_c_accepted": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

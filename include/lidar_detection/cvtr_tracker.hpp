@@ -1,0 +1,187 @@
+#pragma once
+
+#include <Eigen/Core>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <vector>
+
+namespace lidar_detection {
+
+enum class TrackLifecycle : std::uint32_t {
+  kTentative = 0U,
+  kConfirmed = 1U,
+};
+
+struct CvtrMeasurement {
+  double x{0.0};
+  double y{0.0};
+  std::int32_t source_index{-1};
+};
+
+struct CvtrTrackerConfig {
+  // Paper Table I, in state order [x, y, v, course, yaw_rate].
+  std::array<double, 5U> process_noise_diagonal{
+      0.005, 0.005, 0.5, 0.005, 0.0005};
+  // Table I was evaluated at 20 Hz. The paper does not state how Q varies
+  // with a variable EKF step, so this implementation explicitly treats the
+  // published diagonal as the 50 ms reference increment and scales by dt.
+  double process_noise_reference_period_s{0.05};
+  // Paper Table I, in measurement order [x, y].
+  std::array<double, 2U> measurement_noise_diagonal{5.0, 5.0};
+
+  // The paper specifies a Mahalanobis gate but does not publish its value.
+  // 9.21034 is the disclosed project choice: chi-square(2), 99 percent.
+  double mahalanobis_gate_squared{9.210340371976184};
+
+  // Paper Table I M/N management parameters.
+  std::size_t management_window{20U};
+  std::size_t confirmation_hits{6U};
+  std::size_t elimination_hits{5U};
+
+  // The paper does not publish its initialization covariance. These values
+  // are therefore explicit Laguna project parameters, not paper constants.
+  std::array<double, 5U> initial_covariance_diagonal{
+      5.0, 5.0, 100.0, 9.869604401089358, 1.0};
+  double initial_speed_mps{0.0};
+  double initial_course_rad{0.0};
+  double initial_yaw_rate_radps{0.0};
+  double turn_rate_epsilon_radps{1.0e-4};
+
+  // The paper omits track initialization. Course and speed are bootstrapped
+  // from a recent, contiguous set of x/y measurements rather than injecting
+  // the Stage B body heading. The minimum of five observations prevents one
+  // short sample interval from creating an unsafe velocity.
+  std::size_t bootstrap_minimum_samples{5U};
+  std::size_t bootstrap_maximum_samples{64U};
+  double bootstrap_minimum_span_s{0.30};
+  double bootstrap_maximum_sample_age_s{0.50};
+  double bootstrap_maximum_sample_gap_s{0.20};
+  // Pairwise time separations below this value are ignored by Theil-Sen.
+  double bootstrap_minimum_dt_s{1.0e-3};
+  // Paper Section IV describes the AV-21 maximum speed as 310 km/h. This
+  // truth-independent physical envelope is only a sanity cap on initialization.
+  double bootstrap_maximum_speed_mps{86.11111111111111};
+};
+
+struct CvtrTrackEstimate {
+  std::uint32_t id{0U};
+  TrackLifecycle lifecycle{TrackLifecycle::kTentative};
+  double stamp_s{0.0};
+  double x{0.0};
+  double y{0.0};
+  double speed_mps{0.0};
+  double course_rad{0.0};
+  double yaw_rate_radps{0.0};
+  std::array<double, 25U> covariance{};
+  std::size_t age_iterations{0U};
+  std::size_t total_hits{0U};
+  std::size_t hits_in_window{0U};
+  std::size_t history_size{0U};
+  std::size_t consecutive_misses{0U};
+  bool kinematics_initialized{false};
+  bool associated_this_iteration{false};
+  std::int32_t source_index{-1};
+  double innovation_squared{0.0};
+};
+
+struct CvtrStepStats {
+  std::size_t input_measurements{0U};
+  std::size_t tracks_before{0U};
+  std::size_t feasible_association_pairs{0U};
+  std::size_t associations{0U};
+  std::size_t created_tracks{0U};
+  std::size_t deleted_tracks{0U};
+  std::size_t tentative_tracks{0U};
+  std::size_t confirmed_tracks{0U};
+  std::vector<std::uint32_t> created_track_ids;
+  std::vector<std::uint32_t> deleted_track_ids;
+};
+
+class CvtrTracker {
+ public:
+  explicit CvtrTracker(CvtrTrackerConfig config = {});
+
+  CvtrStepStats step(double stamp_s,
+                     const std::vector<CvtrMeasurement> &measurements);
+
+  [[nodiscard]] std::vector<CvtrTrackEstimate> estimates(
+      bool confirmed_only = false) const;
+
+  // Predict copies to a publication time without changing association
+  // history or the measurement-time filter state.
+  [[nodiscard]] std::vector<CvtrTrackEstimate> predicted_estimates(
+      double stamp_s, bool confirmed_only = false) const;
+
+  void reset();
+
+  [[nodiscard]] const CvtrTrackerConfig &config() const noexcept {
+    return config_;
+  }
+  [[nodiscard]] std::size_t track_count() const noexcept {
+    return tracks_.size();
+  }
+  [[nodiscard]] std::optional<double> stamp_s() const noexcept {
+    return stamp_s_;
+  }
+
+ private:
+  using State = Eigen::Matrix<double, 5, 1>;
+  using Covariance = Eigen::Matrix<double, 5, 5>;
+  using MeasurementVector = Eigen::Matrix<double, 2, 1>;
+  using MeasurementCovariance = Eigen::Matrix<double, 2, 2>;
+
+  struct Track {
+    struct InitializationSample {
+      double stamp_s{0.0};
+      double x{0.0};
+      double y{0.0};
+    };
+
+    std::uint32_t id{0U};
+    TrackLifecycle lifecycle{TrackLifecycle::kTentative};
+    double stamp_s{0.0};
+    State state{State::Zero()};
+    Covariance covariance{Covariance::Identity()};
+    std::deque<bool> association_history;
+    std::size_t age_iterations{0U};
+    std::size_t total_hits{0U};
+    std::size_t consecutive_misses{0U};
+    bool kinematics_initialized{false};
+    std::deque<InitializationSample> initialization_samples;
+    bool associated_this_iteration{false};
+    std::int32_t source_index{-1};
+    double innovation_squared{0.0};
+  };
+
+  static double wrap_angle(double angle);
+  static std::size_t hit_count(const Track &track);
+  static std::vector<std::size_t> minimum_cost_assignment(
+      const std::vector<std::vector<double>> &costs);
+
+  void validate_config() const;
+  void validate_measurement(const CvtrMeasurement &measurement) const;
+  void predict_track(Track &track, double stamp_s) const;
+  double innovation_squared(const Track &track,
+                            const CvtrMeasurement &measurement) const;
+  void update_track(Track &track, const CvtrMeasurement &measurement,
+                    double innovation_squared) const;
+  bool try_initialize_kinematics(Track &track) const;
+  void canonicalize_speed(Track &track) const;
+  void symmetrize_and_validate(Track &track) const;
+  Track make_track(double stamp_s, const CvtrMeasurement &measurement);
+  CvtrTrackEstimate make_estimate(const Track &track) const;
+
+  CvtrTrackerConfig config_;
+  Covariance process_noise_{Covariance::Zero()};
+  MeasurementCovariance measurement_noise_{
+      MeasurementCovariance::Zero()};
+  std::vector<Track> tracks_;
+  std::uint32_t next_track_id_{1U};
+  std::optional<double> stamp_s_;
+};
+
+}  // namespace lidar_detection

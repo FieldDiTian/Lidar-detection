@@ -1,0 +1,177 @@
+import ast
+from pathlib import Path
+import re
+
+import pytest
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = ROOT / "config" / "laguna_target_tracking.yaml"
+LAUNCH_PATH = ROOT / "launch" / "laguna_tracking.launch.py"
+NODE_PATH = ROOT / "src" / "target_tracking_node.cpp"
+
+
+@pytest.fixture(scope="module")
+def parameters():
+    document = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    return document["laguna_target_tracking"]["ros__parameters"]
+
+
+@pytest.fixture(scope="module")
+def node_source():
+    return NODE_PATH.read_text(encoding="utf-8")
+
+
+def _declared_parameters(source):
+    return set(
+        re.findall(
+            r'declare_parameter(?:<[^>]+>)?\s*\(\s*"([^"]+)"',
+            source,
+        )
+    )
+
+
+def test_paper_table_i_and_position_only_measurement_are_frozen(
+    parameters, node_source
+):
+    tracker = parameters["tracker"]
+    assert tracker["process_noise_diagonal"] == pytest.approx(
+        [0.005, 0.005, 0.5, 0.005, 0.0005]
+    )
+    assert tracker["measurement_noise_diagonal"] == pytest.approx([5.0, 5.0])
+    assert tracker["management_window"] == 20
+    assert tracker["confirmation_hits"] == 6
+    assert tracker["elimination_hits"] == 5
+
+    # These are disclosed project choices, not values attributed to the paper.
+    assert tracker["process_noise_reference_period_s"] == pytest.approx(0.05)
+    assert tracker["mahalanobis_gate_squared"] == pytest.approx(
+        9.210340371976184
+    )
+    assert tracker["bootstrap_minimum_samples"] == 5
+    assert tracker["bootstrap_maximum_samples"] >= 5
+    assert tracker["bootstrap_minimum_span_s"] == pytest.approx(0.3)
+    assert tracker["bootstrap_maximum_sample_age_s"] == pytest.approx(0.5)
+    assert tracker["bootstrap_maximum_sample_gap_s"] == pytest.approx(0.2)
+    assert tracker["bootstrap_minimum_dt_s"] > 0.0
+    assert tracker["bootstrap_maximum_speed_mps"] == pytest.approx(
+        310.0 / 3.6
+    )
+
+    declared = _declared_parameters(node_source)
+    assert not any("heading" in name or "map_yaw" in name for name in declared)
+    assert '"measurement_model", "MAP_XY_ONLY"' in node_source
+    assert '"body_heading_measurement_used", "false"' in node_source
+    assert '"cluster_label_used_as_track_id", "false"' in node_source
+
+
+def test_sensor_time_epoch_and_nonmutating_prediction_are_explicit(
+    parameters, node_source
+):
+    assert parameters["timing"]["maximum_measurement_gap_s"] == pytest.approx(
+        0.5
+    )
+    prediction = parameters["prediction"]
+    assert prediction == {
+        "enabled": True,
+        "rate_hz": 20.0,
+        "maximum_extrapolation_s": 0.5,
+    }
+    assert "SensorTimeEpochGuard" in node_source
+    assert "epoch_update.reset_required" in node_source
+    assert "tracker_->predicted_estimates" in node_source
+    assert '"prediction_is_non_mutating", "true"' in node_source
+    assert '"prediction_output_is_formal_counted", "false"' in node_source
+    assert '"prediction_timer_clock", "ROS_TIME"' in node_source
+    assert '"prediction_expiry_contract"' in node_source
+    assert '"ONE_EMPTY_CLOUD_THEN_STOP"' in node_source
+
+
+def test_canonical_and_debug_output_topics_have_separate_contracts(
+    parameters, node_source
+):
+    outputs = parameters["outputs"]
+    assert outputs == {
+        "tracked_vehicles_topic": "/lidar_detection/tracked_vehicles",
+        "all_tracks_topic": "/lidar_detection/tracked_vehicles_all",
+        "poses_topic": "/lidar_detection/tracked_vehicle_poses",
+        "markers_topic": "/lidar_detection/tracked_vehicle_markers",
+        "prediction_topic": (
+            "/lidar_detection/tracked_vehicles_prediction"
+        ),
+        "primary_odometry_topic": (
+            "/lidar_detection/primary_track_odometry"
+        ),
+        "primary_speed_topic": (
+            "/lidar_detection/primary_track_speed_mps"
+        ),
+        "primary_available_topic": (
+            "/lidar_detection/primary_track_available"
+        ),
+        "diagnostics_topic": (
+            "/lidar_detection/target_tracking_diagnostics"
+        ),
+        "latency_topic": "/lidar_detection/target_tracking_latency_ms",
+    }
+    assert 'point_field("track_epoch"' in node_source
+    assert 'point_field("track_id"' in node_source
+    assert 'point_field("covariance", 72U, PointField::FLOAT32, 25U)' in (
+        node_source
+    )
+    assert '"canonical_output_lifecycle", "CONFIRMED_ONLY"' in node_source
+    assert parameters["selection"]["primary_mode"] == "disabled"
+    assert '"primary_truth_assisted", "false"' in node_source
+
+
+def test_visualization_never_presents_course_as_body_heading(
+    parameters, node_source
+):
+    visualization = parameters["visualization"]
+    assert visualization["position_ring_radius_m"] > 0.0
+    assert visualization["velocity_horizon_s"] > 0.0
+    assert visualization["marker_lifetime_s"] == pytest.approx(0.25)
+    assert "stage_c_position_ring" in node_source
+    assert "stage_c_velocity" in node_source
+    assert "stage_c_speed_label" in node_source
+    assert "Marker::CUBE" not in node_source
+    assert "vehicle_length_m" not in visualization
+    assert "vehicle_width_m" not in visualization
+    assert ".lifetime = marker_lifetime" in node_source
+
+
+def test_integrated_launch_reuses_stages_a_b_then_adds_stage_c():
+    tree = ast.parse(
+        LAUNCH_PATH.read_text(encoding="utf-8"), filename=str(LAUNCH_PATH)
+    )
+    generate = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "generate_launch_description"
+    )
+    string_literals = {
+        node.value
+        for node in ast.walk(generate)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    assert "laguna_detection.launch.py" in string_literals
+    assert "target_tracking_node" in string_literals
+    assert "laguna_target_tracking" in string_literals
+
+    returned = next(
+        statement
+        for statement in generate.body
+        if isinstance(statement, ast.Return)
+    )
+    actions = returned.value.args[0]
+    launched_names = {
+        element.id
+        for element in actions.elts
+        if isinstance(element, ast.Name)
+    }
+    assert {"stages_a_b", "stage_c"}.issubset(launched_names)
+
+
+def test_replay_defaults_to_simulated_time(parameters):
+    assert parameters["use_sim_time"] is True
