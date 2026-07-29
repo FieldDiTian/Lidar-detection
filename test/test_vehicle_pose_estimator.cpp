@@ -33,8 +33,7 @@ bool reference_point_on_segment(const Point2d &point, const Point2d &first,
   if (cross_value * cross_value > kTestEpsilon * length_squared) {
     return false;
   }
-  const double projection = (point.x - first.x) * dx +
-                            (point.y - first.y) * dy;
+  const double projection = (point.x - first.x) * dx + (point.y - first.y) * dy;
   return projection >= -kTestEpsilon &&
          projection <= length_squared + kTestEpsilon;
 }
@@ -70,9 +69,8 @@ TrackProjection reference_projection(const std::vector<Point2d> &left,
   std::vector<Point2d> centerline(left.size());
   std::vector<double> half_width(left.size());
   for (std::size_t index = 0U; index < left.size(); ++index) {
-    centerline[index] =
-        Point2d{0.5 * (left[index].x + right[index].x),
-                0.5 * (left[index].y + right[index].y)};
+    centerline[index] = Point2d{0.5 * (left[index].x + right[index].x),
+                                0.5 * (left[index].y + right[index].y)};
     half_width[index] =
         0.5 * std::sqrt(squared_distance(left[index], right[index]));
   }
@@ -121,10 +119,9 @@ TrackProjection reference_projection(const std::vector<Point2d> &left,
   const double dy = point.y - nearest_point.y;
   const double signed_lateral = -sine * dx + cosine * dy;
   const bool inside_surface =
-      closed
-          ? reference_point_in_polygon(point, left) !=
-                reference_point_in_polygon(point, right)
-          : std::abs(signed_lateral) <= interpolated_half_width;
+      closed ? reference_point_in_polygon(point, left) !=
+                   reference_point_in_polygon(point, right)
+             : std::abs(signed_lateral) <= interpolated_half_width;
 
   TrackProjection projection;
   projection.valid = true;
@@ -182,6 +179,22 @@ std::vector<Point2d> visible_corner(double length, double width,
     points.push_back(rotate_and_translate(corner_u, v, yaw, tx, ty));
   }
   return points;
+}
+
+VehicleDetection2d detection(std::int32_t label, double x, double y, double yaw,
+                             std::size_t point_count,
+                             std::size_t reference_inliers,
+                             std::size_t variance_inliers,
+                             double variance_score) {
+  VehicleDetection2d output;
+  output.cluster_label = label;
+  output.pose_in_base = Pose2d{x, y, yaw};
+  output.pose_in_map = output.pose_in_base;
+  output.point_count = point_count;
+  output.reference_inliers = reference_inliers;
+  output.variance_inliers = variance_inliers;
+  output.variance_score = variance_score;
+  return output;
 }
 
 TrackSurfaceModel straight_track() {
@@ -254,9 +267,8 @@ TEST(TrackSurfaceModel, SpatialIndexMatchesExhaustiveClosedTrackGeometry) {
   left.reserve(sample_count);
   right.reserve(sample_count);
   for (std::size_t index = 0U; index < sample_count; ++index) {
-    const double angle =
-        2.0 * kPi * static_cast<double>(index) /
-        static_cast<double>(sample_count);
+    const double angle = 2.0 * kPi * static_cast<double>(index) /
+                         static_cast<double>(sample_count);
     // A non-circular width and centerline exercise projection, interpolated
     // half width, ray crossing, and segment-index tie behavior.
     const double center_radius = 45.0 + 3.0 * std::sin(3.0 * angle);
@@ -273,12 +285,10 @@ TEST(TrackSurfaceModel, SpatialIndexMatchesExhaustiveClosedTrackGeometry) {
   ASSERT_TRUE(indexed.closed());
 
   for (std::size_t angle_index = 0U; angle_index < 181U; ++angle_index) {
-    const double angle =
-        2.0 * kPi * static_cast<double>(angle_index) / 181.0;
-    for (const double radius : {0.0, 20.0, 38.0, 40.0, 44.0, 49.0,
-                                52.0, 70.0}) {
-      const Point2d query{radius * std::cos(angle),
-                          radius * std::sin(angle)};
+    const double angle = 2.0 * kPi * static_cast<double>(angle_index) / 181.0;
+    for (const double radius :
+         {0.0, 20.0, 38.0, 40.0, 44.0, 49.0, 52.0, 70.0}) {
+      const Point2d query{radius * std::cos(angle), radius * std::sin(angle)};
       const auto expected =
           reference_projection(left, right, query, 0.25, true);
       const auto actual = indexed.project(query, 0.25);
@@ -288,8 +298,7 @@ TEST(TrackSurfaceModel, SpatialIndexMatchesExhaustiveClosedTrackGeometry) {
       EXPECT_NEAR(actual.center.y, expected.center.y, 1.0e-10);
       EXPECT_NEAR(actual.tangent_yaw, expected.tangent_yaw, 1.0e-12);
       EXPECT_NEAR(actual.half_width_m, expected.half_width_m, 1.0e-12);
-      EXPECT_NEAR(actual.signed_lateral_m, expected.signed_lateral_m,
-                  1.0e-10);
+      EXPECT_NEAR(actual.signed_lateral_m, expected.signed_lateral_m, 1.0e-10);
       EXPECT_NEAR(actual.center_distance_m, expected.center_distance_m,
                   1.0e-10);
       EXPECT_EQ(actual.inside, expected.inside);
@@ -298,43 +307,38 @@ TEST(TrackSurfaceModel, SpatialIndexMatchesExhaustiveClosedTrackGeometry) {
 }
 
 TEST(TrackSurfaceModel, SpatialIndexPreservesBoundaryPredicates) {
-  const std::vector<Point2d> outer{
-      Point2d{-10.0, -10.0}, Point2d{10.0, -10.0},
-      Point2d{10.0, 10.0}, Point2d{-10.0, 10.0}};
-  const std::vector<Point2d> inner{
-      Point2d{-4.0, -4.0}, Point2d{4.0, -4.0},
-      Point2d{4.0, 4.0}, Point2d{-4.0, 4.0}};
+  const std::vector<Point2d> outer{Point2d{-10.0, -10.0}, Point2d{10.0, -10.0},
+                                   Point2d{10.0, 10.0}, Point2d{-10.0, 10.0}};
+  const std::vector<Point2d> inner{Point2d{-4.0, -4.0}, Point2d{4.0, -4.0},
+                                   Point2d{4.0, 4.0}, Point2d{-4.0, 4.0}};
   TrackSurfaceModel indexed;
   indexed.set_boundaries(outer, inner);
   ASSERT_TRUE(indexed.closed());
 
   const std::vector<Point2d> queries{
-      Point2d{-10.0, -10.0}, Point2d{0.0, -10.0},
-      Point2d{0.0, -10.0 - 1.0e-7},
-      Point2d{0.0, -10.0 + 1.0e-7}, Point2d{0.0, -4.0},
-      Point2d{0.0, -4.0 - 1.0e-7},
-      Point2d{0.0, -4.0 + 1.0e-7}, Point2d{4.0, 4.0}};
+      Point2d{-10.0, -10.0},        Point2d{0.0, -10.0},
+      Point2d{0.0, -10.0 - 1.0e-7}, Point2d{0.0, -10.0 + 1.0e-7},
+      Point2d{0.0, -4.0},           Point2d{0.0, -4.0 - 1.0e-7},
+      Point2d{0.0, -4.0 + 1.0e-7},  Point2d{4.0, 4.0}};
   for (const auto &query : queries) {
-    const auto expected =
-        reference_projection(outer, inner, query, 0.0, true);
+    const auto expected = reference_projection(outer, inner, query, 0.0, true);
     const auto actual = indexed.project(query, 0.0);
     ASSERT_TRUE(actual.valid);
     EXPECT_EQ(actual.index, expected.index);
     EXPECT_NEAR(actual.center.x, expected.center.x, 1.0e-12);
     EXPECT_NEAR(actual.center.y, expected.center.y, 1.0e-12);
-    EXPECT_NEAR(actual.signed_lateral_m, expected.signed_lateral_m,
-                1.0e-12);
+    EXPECT_NEAR(actual.signed_lateral_m, expected.signed_lateral_m, 1.0e-12);
     EXPECT_EQ(actual.inside, expected.inside);
   }
 }
 
 TEST(TrackSurfaceModel, SpatialIndexMatchesExhaustiveOpenTrack) {
-  const std::vector<Point2d> left{
-      Point2d{0.0, 5.0}, Point2d{8.0, 5.5}, Point2d{17.0, 8.0},
-      Point2d{27.0, 7.0}, Point2d{36.0, 4.0}};
-  const std::vector<Point2d> right{
-      Point2d{0.0, -5.0}, Point2d{8.0, -4.5}, Point2d{17.0, -2.0},
-      Point2d{27.0, -3.0}, Point2d{36.0, -6.0}};
+  const std::vector<Point2d> left{Point2d{0.0, 5.0}, Point2d{8.0, 5.5},
+                                  Point2d{17.0, 8.0}, Point2d{27.0, 7.0},
+                                  Point2d{36.0, 4.0}};
+  const std::vector<Point2d> right{Point2d{0.0, -5.0}, Point2d{8.0, -4.5},
+                                   Point2d{17.0, -2.0}, Point2d{27.0, -3.0},
+                                   Point2d{36.0, -6.0}};
   TrackSurfaceModel indexed;
   indexed.set_boundaries(left, right);
   ASSERT_FALSE(indexed.closed());
@@ -352,31 +356,26 @@ TEST(TrackSurfaceModel, SpatialIndexMatchesExhaustiveOpenTrack) {
       EXPECT_NEAR(actual.center.y, expected.center.y, 1.0e-12);
       EXPECT_NEAR(actual.tangent_yaw, expected.tangent_yaw, 1.0e-12);
       EXPECT_NEAR(actual.half_width_m, expected.half_width_m, 1.0e-12);
-      EXPECT_NEAR(actual.signed_lateral_m, expected.signed_lateral_m,
-                  1.0e-12);
+      EXPECT_NEAR(actual.signed_lateral_m, expected.signed_lateral_m, 1.0e-12);
       EXPECT_EQ(actual.inside, expected.inside);
     }
   }
 }
 
 TEST(TrackSurfaceModel, DuplicateClosingEndpointMatchesExhaustiveGeometry) {
-  const std::vector<Point2d> outer{
-      Point2d{-10.0, -10.0}, Point2d{10.0, -10.0},
-      Point2d{10.0, 10.0}, Point2d{-10.0, 10.0},
-      Point2d{-10.0, -10.0}};
-  const std::vector<Point2d> inner{
-      Point2d{-4.0, -4.0}, Point2d{4.0, -4.0},
-      Point2d{4.0, 4.0}, Point2d{-4.0, 4.0},
-      Point2d{-4.0, -4.0}};
+  const std::vector<Point2d> outer{Point2d{-10.0, -10.0}, Point2d{10.0, -10.0},
+                                   Point2d{10.0, 10.0}, Point2d{-10.0, 10.0},
+                                   Point2d{-10.0, -10.0}};
+  const std::vector<Point2d> inner{Point2d{-4.0, -4.0}, Point2d{4.0, -4.0},
+                                   Point2d{4.0, 4.0}, Point2d{-4.0, 4.0},
+                                   Point2d{-4.0, -4.0}};
   TrackSurfaceModel indexed;
   indexed.set_boundaries(outer, inner);
   ASSERT_TRUE(indexed.closed());
 
-  for (const Point2d query :
-       {Point2d{-10.0, -10.0}, Point2d{-9.0, -8.0},
-        Point2d{0.0, 0.0}, Point2d{12.0, 3.0}}) {
-    const auto expected =
-        reference_projection(outer, inner, query, 0.0, true);
+  for (const Point2d query : {Point2d{-10.0, -10.0}, Point2d{-9.0, -8.0},
+                              Point2d{0.0, 0.0}, Point2d{12.0, 3.0}}) {
+    const auto expected = reference_projection(outer, inner, query, 0.0, true);
     const auto actual = indexed.project(query, 0.0);
     ASSERT_TRUE(actual.valid);
     EXPECT_EQ(actual.index, expected.index);
@@ -426,8 +425,7 @@ TEST(VarianceHeading, AcceptsMathematicallyValidThreePointLShape) {
       rotate_and_translate(2.0, -0.8, expected_yaw, 8.0, -3.0),
       rotate_and_translate(-2.0, 0.8, expected_yaw, 8.0, -3.0)};
 
-  const auto fit =
-      variance_minimizing_heading(points, 1.0 * kPi / 180.0);
+  const auto fit = variance_minimizing_heading(points, 1.0 * kPi / 180.0);
   ASSERT_TRUE(fit.valid);
   EXPECT_TRUE(std::isfinite(fit.yaw));
   EXPECT_TRUE(std::isfinite(fit.score));
@@ -474,6 +472,138 @@ TEST(FixedRectangle, AllVisibleCornersAreUniqueAndRigidTransformEquivariant) {
       EXPECT_NEAR(axial_angle_distance(fit.yaw, yaw), 0.0, 1.0e-12);
     }
   }
+}
+
+TEST(FixedRectangle, SoftBoundaryCenterBlendsContinuousL2Evidence) {
+  const std::vector<Point2d> points{
+      Point2d{0.0, 0.0},
+      Point2d{1.0, 0.0},
+      Point2d{1.0, 1.0},
+  };
+  const auto fit = place_fixed_rectangle(points, 0.0, 4.0, 2.0, 0.0);
+  ASSERT_TRUE(fit.valid);
+
+  // The hard paper-aligned rule selects u=max and v=min for this sample.
+  EXPECT_NEAR(fit.center.x, -1.0, 1.0e-12);
+  EXPECT_NEAR(fit.center.y, 1.0, 1.0e-12);
+
+  const double root_two = std::sqrt(2.0);
+  const double expected_u = (2.0 - root_two) / (1.0 + root_two);
+  const double expected_v = root_two / (1.0 + root_two);
+  EXPECT_NEAR(fit.soft_boundary_center.x, expected_u, 1.0e-12);
+  EXPECT_NEAR(fit.soft_boundary_center.y, expected_v, 1.0e-12);
+}
+
+TEST(RobustSizeGate, UsesLinearTwoAndNinetyEightPercentQuantiles) {
+  const std::vector<Point2d> points{
+      Point2d{0.0, 0.0}, Point2d{1.0, 0.0}, Point2d{2.0, 0.0},
+      Point2d{3.0, 0.0}, Point2d{4.0, 0.0}, Point2d{10.0, 0.0},
+  };
+  // n=6: Q(.02)=0.1 and Q(.98)=9.4.
+  EXPECT_NEAR(trimmed_longest_planar_span(points, 0.0, 0.02), 9.3,
+              1.0e-12);
+  EXPECT_THROW(trimmed_longest_planar_span(points, 0.0, 0.5),
+               std::invalid_argument);
+}
+
+TEST(OrientedVehicleIou, CoversPlanarRotationTranslationAndAxialHeading) {
+  constexpr double length = 4.0;
+  constexpr double width = 2.0;
+  const Pose2d reference{3.0, -2.0, 0.37};
+  EXPECT_NEAR(oriented_vehicle_iou(reference, reference, length, width), 1.0,
+              1.0e-12);
+  EXPECT_NEAR(oriented_vehicle_iou(
+                  reference,
+                  Pose2d{reference.x, reference.y, reference.yaw + kPi}, length,
+                  width),
+              1.0, 1.0e-12);
+  EXPECT_NEAR(
+      oriented_vehicle_iou(Pose2d{}, Pose2d{2.0, 0.0, 0.0}, length, width),
+      1.0 / 3.0, 1.0e-12);
+  EXPECT_NEAR(oriented_vehicle_iou(Pose2d{}, Pose2d{0.0, 0.0, 0.5 * kPi},
+                                   length, width),
+              1.0 / 3.0, 1.0e-12);
+  EXPECT_NEAR(
+      oriented_vehicle_iou(Pose2d{}, Pose2d{4.0, 0.0, 0.0}, length, width), 0.0,
+      1.0e-12);
+  EXPECT_DOUBLE_EQ(
+      oriented_vehicle_iou(Pose2d{}, Pose2d{20.0, 0.0, 0.0}, length, width),
+      0.0);
+}
+
+TEST(OrientedVehicleIou, RejectsInvalidGeometry) {
+  EXPECT_THROW(oriented_vehicle_iou(
+                   Pose2d{},
+                   Pose2d{0.0, 0.0, std::numeric_limits<double>::infinity()},
+                   4.0, 2.0),
+               std::invalid_argument);
+  EXPECT_THROW(oriented_vehicle_iou(Pose2d{}, Pose2d{}, 0.0, 2.0),
+               std::invalid_argument);
+}
+
+TEST(DuplicateSuppression, SelectsStrongestEvidenceAndRestoresInputOrder) {
+  const std::vector<VehicleDetection2d> candidates{
+      detection(30, 0.0, 0.0, 0.0, 30U, 25U, 24U, -2.0),
+      detection(10, 0.2, 0.0, 0.02, 50U, 40U, 38U, -1.0),
+      detection(20, 12.0, 0.0, 0.0, 12U, 10U, 9U, -3.0),
+  };
+  std::size_t suppressed = 99U;
+  const auto retained =
+      suppress_duplicate_detections(candidates, 4.0, 2.0, 0.05, &suppressed);
+  ASSERT_EQ(retained.size(), 2U);
+  EXPECT_EQ(retained[0].cluster_label, 10);
+  EXPECT_EQ(retained[1].cluster_label, 20);
+  EXPECT_EQ(suppressed, 1U);
+}
+
+TEST(DuplicateSuppression, AppliesDeterministicGreedyChainRule) {
+  // The strong middle box overlaps both neighbors, while the two neighbors
+  // do not overlap each other. Greedy NMS must retain only the middle box.
+  const std::vector<VehicleDetection2d> candidates{
+      detection(1, -2.5, 0.0, 0.0, 20U, 20U, 20U, -1.0),
+      detection(2, 0.0, 0.0, 0.0, 100U, 100U, 100U, -1.0),
+      detection(3, 2.5, 0.0, 0.0, 20U, 20U, 20U, -1.0),
+  };
+  const auto retained =
+      suppress_duplicate_detections(candidates, 4.0, 2.0, 0.10);
+  ASSERT_EQ(retained.size(), 1U);
+  EXPECT_EQ(retained.front().cluster_label, 2);
+}
+
+TEST(DuplicateSuppression, UsesPublishedEvidenceTieBreakHierarchy) {
+  const std::vector<VehicleDetection2d> candidates{
+      detection(40, 0.0, 0.0, 0.0, 50U, 30U, 20U, -3.0),
+      detection(30, 0.0, 0.0, 0.0, 50U, 31U, 1U, -100.0),
+      detection(20, 0.0, 0.0, 0.0, 50U, 31U, 2U, -100.0),
+      detection(10, 0.0, 0.0, 0.0, 50U, 31U, 2U, -2.0),
+  };
+  const auto retained =
+      suppress_duplicate_detections(candidates, 4.0, 2.0, 0.05);
+  ASSERT_EQ(retained.size(), 1U);
+  EXPECT_EQ(retained.front().cluster_label, 10);
+}
+
+TEST(DuplicateSuppression, RanksEquationFiveSelectedSupportBeforeRefSupport) {
+  const std::vector<VehicleDetection2d> candidates{
+      detection(1, 0.0, 0.0, 0.0, 50U, 10U, 10U, -1.0),
+      detection(2, 0.0, 0.0, 0.0, 50U, 0U, 100U, -2.0),
+  };
+  const auto retained =
+      suppress_duplicate_detections(candidates, 4.0, 2.0, 0.05);
+  ASSERT_EQ(retained.size(), 1U);
+  EXPECT_EQ(retained.front().cluster_label, 2);
+}
+
+TEST(DuplicateSuppression, RejectsInvalidThresholdAndPreservesSingleton) {
+  const auto singleton = detection(7, 1.0, 2.0, 0.3, 10U, 8U, 7U, -1.0);
+  std::size_t suppressed = 9U;
+  const auto retained =
+      suppress_duplicate_detections({singleton}, 4.0, 2.0, 0.05, &suppressed);
+  ASSERT_EQ(retained.size(), 1U);
+  EXPECT_EQ(retained.front().cluster_label, 7);
+  EXPECT_EQ(suppressed, 0U);
+  EXPECT_THROW(suppress_duplicate_detections({singleton}, 4.0, 2.0, 0.0),
+               std::invalid_argument);
 }
 
 TEST(VehiclePoseEstimator, UsesDisclosedXyLongestDimensionAndTrackFilters) {
@@ -538,11 +668,65 @@ TEST(VehiclePoseEstimator, ReportsDegenerateXyRectangleAsPoseFitRejection) {
       Point3d{12.0, 0.0, 1.0},
   };
 
-  const auto result =
-      estimator.estimate({collinear}, Pose2d{1.0, 0.0, 0.0});
+  const auto result = estimator.estimate({collinear}, Pose2d{1.0, 0.0, 0.0});
   EXPECT_TRUE(result.detections.empty());
   EXPECT_EQ(result.stats.rejected_pose_fit, 1U);
   EXPECT_EQ(result.stats.rejected_size, 0U);
+}
+
+TEST(VehiclePoseEstimator, RobustSizeGateTrimsSparseOutlierButKeepsHardCap) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.vehicle_length_m = 4.8;
+  config.vehicle_width_m = 2.0;
+  config.ego_rear_to_cg_x_m = 1.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  ClusterObservation sparse_outlier;
+  sparse_outlier.label = 21;
+  for (const auto &point : rectangle_perimeter(4.0, 1.8, 0.0, 11.0, 0.0)) {
+    sparse_outlier.points.push_back(Point3d{point.x, point.y, 0.5});
+  }
+  // Extreme length is 5.1 m: above nominal but below the 1.10 hard cap.
+  sparse_outlier.points.push_back(Point3d{14.1, 0.0, 0.5});
+
+  ClusterObservation broad_object;
+  broad_object.label = 22;
+  for (const auto &point : rectangle_perimeter(5.2, 1.8, 0.0, 11.0, 0.0)) {
+    broad_object.points.push_back(Point3d{point.x, point.y, 0.5});
+  }
+
+  const auto result = estimator.estimate(
+      {sparse_outlier, broad_object}, Pose2d{1.0, 0.0, 0.0});
+  ASSERT_EQ(result.detections.size(), 1U);
+  EXPECT_EQ(result.detections.front().cluster_label, 21);
+  EXPECT_EQ(result.stats.accepted_robust_size, 1U);
+  EXPECT_EQ(result.stats.rejected_size, 1U);
+  EXPECT_DOUBLE_EQ(result.detections.front().observed_length_m, 5.1);
+
+  // Quantiles are a gate only.  Once admitted, the complete observation
+  // remains the input to the paper-aligned REF/VAR fit and its operational
+  // soft center; silently trimming here would change Equation (5)'s evidence.
+  std::vector<Point2d> original_planar_points;
+  original_planar_points.reserve(sparse_outlier.points.size());
+  for (const auto &point : sparse_outlier.points) {
+    original_planar_points.push_back(Point2d{point.x, point.y});
+  }
+  const auto original_point_fit = place_fixed_rectangle(
+      original_planar_points, result.detections.front().pose_in_base.yaw,
+      config.vehicle_length_m, config.vehicle_width_m,
+      config.fixed_rectangle_inlier_margin_m);
+  ASSERT_TRUE(original_point_fit.valid);
+  EXPECT_EQ(result.detections.front().point_count, sparse_outlier.points.size());
+  EXPECT_NEAR(result.detections.front().pose_in_base.x,
+              original_point_fit.center.x, 1.0e-12);
+  EXPECT_NEAR(result.detections.front().pose_in_base.y,
+              original_point_fit.center.y, 1.0e-12);
+  EXPECT_NEAR(result.detections.front().soft_boundary_center_in_base.x,
+              original_point_fit.soft_boundary_center.x, 1.0e-12);
+  EXPECT_NEAR(result.detections.front().soft_boundary_center_in_base.y,
+              original_point_fit.soft_boundary_center.y, 1.0e-12);
 }
 
 TEST(VehiclePoseEstimator, EquationFiveSelectsReferenceOnInlierTie) {
@@ -596,9 +780,9 @@ TEST(VehiclePoseEstimator, EquationFiveSelectsVarianceWhenItHasMoreInliers) {
   const auto result = estimator.estimate({cluster}, Pose2d{1.0, 0.0, 0.0});
   ASSERT_EQ(result.detections.size(), 1U);
   EXPECT_EQ(result.detections.front().heading_source, HeadingSource::kVariance);
-  EXPECT_LT(axial_angle_distance(result.detections.front().pose_in_base.yaw,
-                                 yaw),
-            1.1 * kPi / 180.0);
+  EXPECT_LT(
+      axial_angle_distance(result.detections.front().pose_in_base.yaw, yaw),
+      1.1 * kPi / 180.0);
   EXPECT_GT(result.detections.front().variance_inliers,
             result.detections.front().reference_inliers);
 }
@@ -606,11 +790,10 @@ TEST(VehiclePoseEstimator, EquationFiveSelectsVarianceWhenItHasMoreInliers) {
 TEST(VehiclePoseEstimator, ReversingTrackFlipsDirectedReferenceDetection) {
   auto forward_track = straight_track();
   TrackSurfaceModel reverse_track;
-  reverse_track.set_boundaries(
-      {Point2d{30.0, 4.0}, Point2d{20.0, 4.0}, Point2d{10.0, 4.0},
-       Point2d{0.0, 4.0}},
-      {Point2d{30.0, -4.0}, Point2d{20.0, -4.0}, Point2d{10.0, -4.0},
-       Point2d{0.0, -4.0}});
+  reverse_track.set_boundaries({Point2d{30.0, 4.0}, Point2d{20.0, 4.0},
+                                Point2d{10.0, 4.0}, Point2d{0.0, 4.0}},
+                               {Point2d{30.0, -4.0}, Point2d{20.0, -4.0},
+                                Point2d{10.0, -4.0}, Point2d{0.0, -4.0}});
   VehiclePoseEstimationConfig config;
   config.vehicle_length_m = 4.8;
   config.vehicle_width_m = 2.0;
@@ -635,10 +818,10 @@ TEST(VehiclePoseEstimator, ReversingTrackFlipsDirectedReferenceDetection) {
             HeadingSource::kReference);
   EXPECT_EQ(reverse_result.detections.front().heading_source,
             HeadingSource::kReference);
-  EXPECT_NEAR(std::abs(wrap_angle(
-                  reverse_result.detections.front().pose_in_base.yaw -
-                  forward_result.detections.front().pose_in_base.yaw)),
-              kPi, 1.0e-12);
+  EXPECT_NEAR(
+      std::abs(wrap_angle(reverse_result.detections.front().pose_in_base.yaw -
+                          forward_result.detections.front().pose_in_base.yaw)),
+      kPi, 1.0e-12);
 }
 
 TEST(VehiclePoseEstimator, DoesNotInventATenPointVehicleGate) {
@@ -666,6 +849,110 @@ TEST(VehiclePoseEstimator, DoesNotInventATenPointVehicleGate) {
   ASSERT_EQ(result.detections.size(), 1U);
   EXPECT_EQ(result.detections.front().cluster_label, 12);
   EXPECT_EQ(result.stats.rejected_too_few_points, 0U);
+}
+
+TEST(VehiclePoseEstimator,
+     FinalizesSoftCenterThenAppliesFrozenRadialTangentialBias) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.ego_rear_to_cg_x_m = 1.0;
+  config.center_bias_min_range_m = 12.0;
+  config.center_bias_max_range_m = 100.0;
+  config.radial_bias_intercept_m = 2.0;
+  config.radial_bias_slope = 0.0;
+  config.tangential_bias_intercept_m = 1.0;
+  config.tangential_bias_slope = 0.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  auto in_domain = detection(1, -50.0, -50.0, 0.3, 10U, 8U, 7U, -1.0);
+  in_domain.pose_in_map = Pose2d{-50.0, -50.0, 1.2};
+  in_domain.soft_boundary_center_in_base = Point2d{20.0, 0.0};
+  auto below_domain = detection(2, -60.0, -60.0, -0.4, 9U, 7U, 6U, -2.0);
+  below_domain.pose_in_map = Pose2d{-60.0, -60.0, -1.1};
+  below_domain.soft_boundary_center_in_base = Point2d{3.0, 4.0};
+  std::vector<VehicleDetection2d> retained{in_domain, below_domain};
+
+  const auto corrected = estimator.finalize_retained_detections(
+      retained, Pose2d{10.0, 5.0, 0.5 * kPi});
+  ASSERT_EQ(corrected, 2U);
+  EXPECT_NEAR(retained[0].pose_in_base.x, 18.0, 1.0e-12);
+  EXPECT_NEAR(retained[0].pose_in_base.y, -1.0, 1.0e-12);
+  EXPECT_NEAR(retained[0].pose_in_map.x, 11.0, 1.0e-12);
+  EXPECT_NEAR(retained[0].pose_in_map.y, 22.0, 1.0e-12);
+  EXPECT_DOUBLE_EQ(retained[0].pose_in_base.yaw, 0.3);
+  EXPECT_DOUBLE_EQ(retained[0].pose_in_map.yaw, 1.2);
+
+  // Below the fitted domain, smoothstep gain prevents a hard position jump.
+  const double normalized = 5.0 / 12.0;
+  const double gain =
+      normalized * normalized * (3.0 - 2.0 * normalized);
+  const double expected_x = 3.0 - 0.4 * gain;
+  const double expected_y = 4.0 - 2.2 * gain;
+  EXPECT_NEAR(retained[1].pose_in_base.x, expected_x, 1.0e-12);
+  EXPECT_NEAR(retained[1].pose_in_base.y, expected_y, 1.0e-12);
+  EXPECT_NEAR(retained[1].pose_in_map.x, 10.0 - expected_y, 1.0e-12);
+  EXPECT_NEAR(retained[1].pose_in_map.y, 4.0 + expected_x, 1.0e-12);
+}
+
+TEST(VehiclePoseEstimator, BiasCorrectionIsContinuousAcrossFitRangeBounds) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.ego_rear_to_cg_x_m = 1.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+  constexpr double delta = 1.0e-7;
+  std::vector<VehicleDetection2d> retained;
+  for (const double range :
+       {config.center_bias_min_range_m - delta,
+        config.center_bias_min_range_m + delta,
+        config.center_bias_max_range_m - delta,
+        config.center_bias_max_range_m + delta}) {
+    auto candidate =
+        detection(1, 0.0, 0.0, 0.0, 10U, 8U, 7U, -1.0);
+    candidate.soft_boundary_center_in_base = Point2d{range, 0.0};
+    retained.push_back(candidate);
+  }
+  EXPECT_EQ(estimator.finalize_retained_detections(retained, Pose2d{}), 4U);
+  EXPECT_LT(std::hypot(retained[0].pose_in_base.x -
+                           retained[1].pose_in_base.x,
+                       retained[0].pose_in_base.y -
+                           retained[1].pose_in_base.y),
+            4.0 * delta);
+  EXPECT_LT(std::hypot(retained[2].pose_in_base.x -
+                           retained[3].pose_in_base.x,
+                       retained[2].pose_in_base.y -
+                           retained[3].pose_in_base.y),
+            4.0 * delta);
+}
+
+TEST(VehiclePoseEstimator, RejectsInvalidOfflineBiasDomain) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.center_bias_min_range_m = 100.0;
+  config.center_bias_max_range_m = 12.0;
+  EXPECT_THROW(
+      VehiclePoseEstimator(config, &track,
+                           [](double, double) { return 0.0; }),
+      std::invalid_argument);
+}
+
+TEST(VehiclePoseEstimator, CanDisableOperationalSoftCenterForPaperAblation) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.soft_boundary_center_enabled = false;
+  config.offline_reference_bias_correction_enabled = false;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+  auto candidate = detection(1, 7.0, 8.0, 0.3, 10U, 8U, 7U, -1.0);
+  candidate.pose_in_map = Pose2d{9.0, 10.0, 0.4};
+  candidate.soft_boundary_center_in_base = Point2d{20.0, 30.0};
+  std::vector<VehicleDetection2d> retained{candidate};
+  EXPECT_EQ(estimator.finalize_retained_detections(retained, Pose2d{}), 0U);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_base.x, 7.0);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_base.y, 8.0);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_map.x, 9.0);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_map.y, 10.0);
 }
 
 } // namespace

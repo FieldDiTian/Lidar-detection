@@ -20,6 +20,7 @@ from scripts.run_stage_b_windows import (
     _decoded_endpoints_ready,
     _segmentation_config_provenance,
     _stage_b_launch_command,
+    _vehicle_detection_config_provenance,
     _verify_result_counts,
     argument_parser,
     main,
@@ -176,6 +177,7 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
         ]
     )
     assert arguments.segmentation_config is None
+    assert arguments.stage_b_config is None
     assert arguments.output_report is None
     assert _stage_b_launch_command(
         _segmentation_config_provenance(None)
@@ -220,6 +222,25 @@ def test_explicit_segmentation_config_is_resolved_hashed_and_launched(
     )
 
 
+def test_explicit_stage_b_config_is_resolved_hashed_and_launched(
+    tmp_path: Path,
+) -> None:
+    stage_b_config = tmp_path / "stage b params.yaml"
+    payload = (
+        b"laguna_vehicle_detection:\\n  ros__parameters:\\n"
+        b"    postprocess:\\n      oriented_iou_threshold: 0.1\\n"
+    )
+    stage_b_config.write_bytes(payload)
+    segmentation = _segmentation_config_provenance(None)
+    provenance = _vehicle_detection_config_provenance(stage_b_config)
+
+    assert provenance["resolved_path"] == str(stage_b_config.resolve())
+    assert provenance["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert _stage_b_launch_command(segmentation, provenance)[-1] == (
+        f"stage_b_params_file:={stage_b_config.resolve()}"
+    )
+
+
 def test_capture_report_records_exact_config_command_and_windows(
     tmp_path: Path,
 ) -> None:
@@ -236,6 +257,9 @@ def test_capture_report_records_exact_config_command_and_windows(
     report = _capture_report(arguments, provenance)
 
     assert report["runtime_binding"]["segmentation_config"] == provenance
+    assert report["runtime_binding"]["vehicle_detection_config"][
+        "selection"
+    ] == "installed_launch_default"
     assert report["runtime_binding"]["launch_command"][-1] == (
         f"stage_a_params_file:={config.resolve()}"
     )
@@ -245,6 +269,10 @@ def test_capture_report_records_exact_config_command_and_windows(
     assert report["runtime_binding"]["replay_clock_headroom_s"] == (
         runner.PREFILL_CLOCK_HEADROOM_S
     )
+    assert report["runtime_binding"]["decoded_endpoint_stability_s"] == (
+        runner.DECODED_ENDPOINT_STABILITY_S
+    )
+    assert runner.DECODED_ENDPOINT_STABILITY_S >= 2.5
     assert report["runtime_binding"]["recorded_visualization_topics"] == list(
         runner.VISUALIZATION_TOPICS
     )
@@ -260,6 +288,8 @@ def test_main_atomically_writes_success_report_with_config_provenance(
 ) -> None:
     config = tmp_path / "params.yaml"
     config.write_text("parameters\\n", encoding="utf-8")
+    stage_b_config = tmp_path / "stage_b.yaml"
+    stage_b_config.write_text("parameters\\n", encoding="utf-8")
     output_report = tmp_path / "reports" / "capture.json"
     counts = {topic: 120 for topic in OUTPUT_TOPICS}
     monkeypatch.setattr(runner, "run", lambda *args, **kwargs: counts)
@@ -276,6 +306,8 @@ def test_main_atomically_writes_success_report_with_config_provenance(
             "214:12",
             "--segmentation-config",
             str(config),
+            "--stage-b-config",
+            str(stage_b_config),
             "--output-report",
             str(output_report),
         ]
@@ -289,8 +321,47 @@ def test_main_atomically_writes_success_report_with_config_provenance(
     assert binding["original_path"] == str(config)
     assert binding["resolved_path"] == str(config.resolve())
     assert len(binding["sha256"]) == 64
+    stage_b_binding = report["runtime_binding"][
+        "vehicle_detection_config"
+    ]
+    assert stage_b_binding["resolved_path"] == str(stage_b_config.resolve())
+    assert report["runtime_binding"]["launch_command"][-1] == (
+        f"stage_b_params_file:={stage_b_config.resolve()}"
+    )
     assert report["topic_counts"] == counts
     assert not list(output_report.parent.glob(".*.tmp"))
+
+
+def test_main_refuses_unhashed_installed_stage_b_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_run(*args, **kwargs):
+        raise AssertionError("run must not start without a hashed Stage B config")
+
+    monkeypatch.setattr(runner, "run", unexpected_run)
+    output_report = tmp_path / "missing_stage_b_config.json"
+    code = main(
+        [
+            "--raw-bag",
+            str(tmp_path / "raw"),
+            "--decoded-bag",
+            str(tmp_path / "decoded"),
+            "--output",
+            str(tmp_path / "output"),
+            "--window",
+            "214:12",
+            "--output-report",
+            str(output_report),
+        ]
+    )
+
+    assert code == 1
+    report = json.loads(output_report.read_text(encoding="utf-8"))
+    assert report["execution_status"] == "PREFLIGHT_FAILED"
+    assert report["accepted"] is False
+    assert report["failure"]["type"] == "ValueError"
+    assert "--stage-b-config is required" in report["failure"]["message"]
 
 
 def test_missing_segmentation_config_fails_before_run_and_writes_report(

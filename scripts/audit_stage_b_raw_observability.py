@@ -25,18 +25,23 @@ The decoded bag can be 85+ GiB.  Requested stamps are split into bounded
 windows and each window is reached with ``rosbag2_py.SequentialReader.seek``.
 Stamps may be supplied directly with repeated ``--stamp-ns`` arguments or
 streamed from a Stage B output bag's detection headers.  No PCAP decoding is
-implemented here.
+implemented here.  With Stage A deskew enabled, an output header is the
+integer midpoint of the synchronized triplet's adapter-admitted point capture
+interval, not any decoded cloud header.  This audit reconstructs that exact
+causal contract from decoded per-point relative timestamps; it never estimates
+a lag from target truth.
 """
 
 from __future__ import annotations
 
 import argparse
 import bisect
+import itertools
 import json
 import math
 import sys
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -62,6 +67,7 @@ from build_stage_b_result_manifest import load_canonical_result_binding
 
 POINTCLOUD_TYPE = "sensor_msgs/msg/PointCloud2"
 NS_PER_SECOND = 1_000_000_000
+STAGE_A_SENSOR_ORDER = ("front", "left", "right")
 
 
 @dataclass(frozen=True)
@@ -161,6 +167,30 @@ class SensorRoiObservation:
     stamp_delta_ns: int
     finite_xyz_points: int
     roi_points: int
+    scan_reference_stamp_ns: int | None = None
+    scan_reference_delta_ns: int | None = None
+    minimum_capture_stamp_ns: int | None = None
+    maximum_capture_stamp_ns: int | None = None
+    timestamp_alignment_mode: str | None = None
+
+
+@dataclass(frozen=True)
+class DecodedCloudMessage:
+    """One decoded cloud at the Stage A header-synchronization boundary."""
+
+    sensor_name: str
+    header_stamp_ns: int
+    payload: Any = field(compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class StageACloudTiming:
+    """Capture-time bounds of points admitted by the Stage A input adapter."""
+
+    header_stamp_ns: int
+    accepted_points: int
+    minimum_capture_stamp_ns: int | None
+    maximum_capture_stamp_ns: int | None
 
 
 @dataclass(frozen=True)
@@ -250,6 +280,311 @@ def nearest_requested_stamp(
     )
 
 
+def iter_stage_a_synchronized_sets(
+    messages: Iterable[DecodedCloudMessage],
+    *,
+    header_sync_tolerance_ns: int,
+    queue_size: int,
+) -> Iterable[tuple[DecodedCloudMessage, ...]]:
+    """Reproduce Stage A's deterministic three-header synchronizer.
+
+    This mirrors ``SegmentationNode::extract_synchronized_locked``: messages
+    are inserted after equal header stamps, each per-sensor queue is bounded,
+    the candidate with the smallest span (then earliest latest stamp) wins,
+    and otherwise the oldest front/left/right queue head is discarded.
+    """
+
+    if header_sync_tolerance_ns < 0:
+        raise ValueError("header_sync_tolerance_ns must be non-negative")
+    if queue_size < 1:
+        raise ValueError("queue_size must be positive")
+    queues: dict[str, list[DecodedCloudMessage]] = {
+        name: [] for name in STAGE_A_SENSOR_ORDER
+    }
+    for message in messages:
+        if message.sensor_name not in queues:
+            raise ValueError(
+                f"unexpected Stage A sensor name {message.sensor_name!r}"
+            )
+        queue = queues[message.sensor_name]
+        insertion = bisect.bisect_right(
+            [candidate.header_stamp_ns for candidate in queue],
+            int(message.header_stamp_ns),
+        )
+        queue.insert(insertion, message)
+        while len(queue) > queue_size:
+            queue.pop(0)
+
+        while all(queues[name] for name in STAGE_A_SENSOR_ORDER):
+            best_indices: tuple[int, int, int] | None = None
+            best_span: int | None = None
+            best_latest: int | None = None
+            ranges = [
+                range(len(queues[name])) for name in STAGE_A_SENSOR_ORDER
+            ]
+            for indices in itertools.product(*ranges):
+                stamps = [
+                    queues[name][index].header_stamp_ns
+                    for name, index in zip(STAGE_A_SENSOR_ORDER, indices)
+                ]
+                earliest = min(stamps)
+                latest = max(stamps)
+                span = latest - earliest
+                if span > header_sync_tolerance_ns:
+                    continue
+                if (
+                    best_indices is None
+                    or span < best_span
+                    or (span == best_span and latest < best_latest)
+                ):
+                    best_indices = tuple(int(index) for index in indices)
+                    best_span = span
+                    best_latest = latest
+
+            if best_indices is not None:
+                selected = tuple(
+                    queues[name][index]
+                    for name, index in zip(
+                        STAGE_A_SENSOR_ORDER, best_indices
+                    )
+                )
+                for name, index in zip(STAGE_A_SENSOR_ORDER, best_indices):
+                    del queues[name][: index + 1]
+                yield selected
+                continue
+
+            oldest_sensor = STAGE_A_SENSOR_ORDER[0]
+            oldest_stamp = queues[oldest_sensor][0].header_stamp_ns
+            latest_stamp = oldest_stamp
+            for name in STAGE_A_SENSOR_ORDER[1:]:
+                stamp = queues[name][0].header_stamp_ns
+                if stamp < oldest_stamp:
+                    oldest_sensor = name
+                    oldest_stamp = stamp
+                latest_stamp = max(latest_stamp, stamp)
+            if latest_stamp - oldest_stamp > header_sync_tolerance_ns:
+                queues[oldest_sensor].pop(0)
+                continue
+            break
+
+
+def _cpp_llround(value: float) -> int:
+    """Return C++ ``std::llround`` semantics for a finite scalar."""
+
+    if not math.isfinite(value):
+        raise ValueError("cannot round a non-finite value")
+    if value >= 0.0:
+        return int(math.floor(value + 0.5))
+    return int(math.ceil(value - 0.5))
+
+
+def _stage_a_cloud_timing(
+    cloud: Any,
+    *,
+    minimum_existence_probability_uint8: int,
+    maximum_relative_time_ns: int,
+) -> StageACloudTiming:
+    """Reconstruct the point-time bounds consumed by ``EgoMotionDeskewer``.
+
+    Stage A forms these bounds *after* the perception-ws input adapter.  The
+    mask below therefore mirrors its finite-value, positive-depth,
+    non-zero-XYZ and SDK-existence gates.  The decoded Laguna contract is
+    causal: the header is the first emitted point time and accepted relative
+    timestamps must lie in ``[0, maximum_relative_time_ns]``.
+    """
+
+    if not 0 <= minimum_existence_probability_uint8 <= 255:
+        raise ValueError(
+            "minimum_existence_probability_uint8 must be in [0, 255]"
+        )
+    if maximum_relative_time_ns <= 0:
+        raise ValueError("maximum_relative_time_ns must be positive")
+    if bool(cloud.is_bigendian):
+        raise RuntimeError(
+            "perception-ws Luminar output must be little-endian"
+        )
+    if int(cloud.height) != 1 or not bool(cloud.is_dense):
+        raise RuntimeError(
+            "perception-ws Luminar output must be a dense unstructured cloud"
+        )
+
+    fields = {point_field.name: point_field for point_field in cloud.fields}
+    float64_names = ("timestamp",)
+    float32_names = (
+        "x",
+        "y",
+        "z",
+        "reflectance",
+        "azimuth",
+        "elevation",
+        "depth",
+    )
+    uint8_names = ("existence_probability_percent",)
+    required = set(float64_names + float32_names + uint8_names)
+    missing = sorted(required - set(fields))
+    if missing:
+        raise RuntimeError(
+            f"decoded cloud is missing Stage A timing fields {missing}"
+        )
+    for name in float64_names:
+        if int(fields[name].datatype) != 8 or int(fields[name].count) != 1:
+            raise RuntimeError(f"decoded {name} must be scalar FLOAT64")
+    for name in float32_names:
+        if int(fields[name].datatype) != 7 or int(fields[name].count) != 1:
+            raise RuntimeError(f"decoded {name} must be scalar FLOAT32")
+    for name in uint8_names:
+        if int(fields[name].datatype) != 2 or int(fields[name].count) != 1:
+            raise RuntimeError(f"decoded {name} must be scalar UINT8")
+
+    count = int(cloud.width) * int(cloud.height)
+    expected_row_step = int(cloud.point_step) * int(cloud.width)
+    if int(cloud.row_step) != expected_row_step:
+        raise RuntimeError("decoded cloud row padding is unsupported")
+    if len(cloud.data) != expected_row_step * int(cloud.height):
+        raise RuntimeError("decoded cloud storage size is inconsistent")
+
+    names = list(float64_names + float32_names + uint8_names)
+    view = np.frombuffer(
+        cloud.data,
+        dtype=np.dtype(
+            {
+                "names": names,
+                "formats": ["<f8"] + ["<f4"] * len(float32_names) + ["u1"],
+                "offsets": [int(fields[name].offset) for name in names],
+                "itemsize": int(cloud.point_step),
+            }
+        ),
+        count=count,
+    )
+    accepted = np.ones(count, dtype=bool)
+    for name in float64_names + float32_names:
+        accepted &= np.isfinite(view[name])
+    accepted &= view["depth"] > 0.0
+    accepted &= ~(
+        (view["x"] == 0.0)
+        & (view["y"] == 0.0)
+        & (view["z"] == 0.0)
+    )
+    accepted &= (
+        view["existence_probability_percent"]
+        >= minimum_existence_probability_uint8
+    )
+    accepted_count = int(np.count_nonzero(accepted))
+    header_stamp_ns = ros_stamp_ns(cloud.header.stamp)
+    if not accepted_count:
+        return StageACloudTiming(
+            header_stamp_ns=header_stamp_ns,
+            accepted_points=0,
+            minimum_capture_stamp_ns=None,
+            maximum_capture_stamp_ns=None,
+        )
+
+    relative_times = view["timestamp"][accepted]
+    minimum_relative_ns = _cpp_llround(
+        float(np.min(relative_times)) * NS_PER_SECOND
+    )
+    maximum_relative_ns = _cpp_llround(
+        float(np.max(relative_times)) * NS_PER_SECOND
+    )
+    if minimum_relative_ns < 0:
+        raise RuntimeError(
+            "decoded accepted point precedes its scan-start header"
+        )
+    if maximum_relative_ns > maximum_relative_time_ns:
+        raise RuntimeError(
+            "decoded accepted point exceeds maximum causal relative time: "
+            f"{maximum_relative_ns} > {maximum_relative_time_ns} ns"
+        )
+    return StageACloudTiming(
+        header_stamp_ns=header_stamp_ns,
+        accepted_points=accepted_count,
+        minimum_capture_stamp_ns=header_stamp_ns + minimum_relative_ns,
+        maximum_capture_stamp_ns=header_stamp_ns + maximum_relative_ns,
+    )
+
+
+def stage_a_semantic_reference_stamp(
+    timings: Sequence[StageACloudTiming],
+) -> tuple[int, int, int]:
+    """Return Stage A's exact ``(reference, min_capture, max_capture)``."""
+
+    minimum_candidates = [
+        timing.minimum_capture_stamp_ns
+        for timing in timings
+        if timing.minimum_capture_stamp_ns is not None
+    ]
+    maximum_candidates = [
+        timing.maximum_capture_stamp_ns
+        for timing in timings
+        if timing.maximum_capture_stamp_ns is not None
+    ]
+    if not minimum_candidates or not maximum_candidates:
+        raise RuntimeError(
+            "synchronized Stage A set contains no adapter-accepted points"
+        )
+    minimum_capture_stamp_ns = min(minimum_candidates)
+    maximum_capture_stamp_ns = max(maximum_candidates)
+    if maximum_capture_stamp_ns < minimum_capture_stamp_ns:
+        raise RuntimeError("Stage A capture-time bounds are inverted")
+    reference_stamp_ns = minimum_capture_stamp_ns + (
+        maximum_capture_stamp_ns - minimum_capture_stamp_ns
+    ) // 2
+    return (
+        reference_stamp_ns,
+        minimum_capture_stamp_ns,
+        maximum_capture_stamp_ns,
+    )
+
+
+def match_stage_a_semantic_stamp(
+    requested_stamps_ns: Sequence[int],
+    *,
+    front_header_stamp_ns: int,
+    deskew_reference_stamp_ns: int,
+    maximum_delta_ns: int,
+    stamp_mode: str,
+) -> tuple[int, int, str] | None:
+    """Match one triplet under an explicit Stage A publication contract.
+
+    ``deskew_midpoint`` is the current contract. ``front_header`` preserves
+    no-deskew artifacts. ``auto`` considers exactly those two source-defined
+    contracts and rejects a triplet if both could map to requested outputs;
+    it never fits or estimates an offset.
+    """
+
+    allowed = {"auto", "deskew_midpoint", "front_header"}
+    if stamp_mode not in allowed:
+        raise ValueError(f"stamp_mode must be one of {sorted(allowed)}")
+    if maximum_delta_ns < 0:
+        raise ValueError("maximum_delta_ns must be non-negative")
+    candidates = []
+    if stamp_mode in {"auto", "deskew_midpoint"}:
+        candidates.append(("deskew_midpoint", deskew_reference_stamp_ns))
+    if stamp_mode in {"auto", "front_header"}:
+        candidates.append(("front_header", front_header_stamp_ns))
+
+    matches: list[tuple[int, int, str]] = []
+    seen_references: set[int] = set()
+    for mode, reference_stamp_ns in candidates:
+        if reference_stamp_ns in seen_references:
+            continue
+        seen_references.add(reference_stamp_ns)
+        requested = nearest_requested_stamp(
+            requested_stamps_ns, reference_stamp_ns, maximum_delta_ns
+        )
+        if requested is not None:
+            matches.append((requested, reference_stamp_ns, mode))
+    if len(matches) > 1:
+        raise RuntimeError(
+            "ambiguous Stage A stamp contract for one synchronized triplet: "
+            + ", ".join(
+                f"{mode}={reference} -> {requested}"
+                for requested, reference, mode in matches
+            )
+        )
+    return matches[0] if matches else None
+
+
 def transform_sensor_xyz_to_base(
     xyz_sensor: np.ndarray, extrinsic: SensorExtrinsic
 ) -> np.ndarray:
@@ -311,6 +646,10 @@ def observe_sensor_points(
     *,
     message_stamp_ns: int,
     requested_stamp_ns: int,
+    scan_reference_stamp_ns: int | None = None,
+    minimum_capture_stamp_ns: int | None = None,
+    maximum_capture_stamp_ns: int | None = None,
+    timestamp_alignment_mode: str | None = None,
 ) -> SensorRoiObservation:
     """Count finite decoded XYZ and raw target-ROI points for one sensor."""
 
@@ -323,6 +662,15 @@ def observe_sensor_points(
         stamp_delta_ns=int(message_stamp_ns) - int(requested_stamp_ns),
         finite_xyz_points=finite_count,
         roi_points=roi_count,
+        scan_reference_stamp_ns=scan_reference_stamp_ns,
+        scan_reference_delta_ns=(
+            None
+            if scan_reference_stamp_ns is None
+            else int(scan_reference_stamp_ns) - int(requested_stamp_ns)
+        ),
+        minimum_capture_stamp_ns=minimum_capture_stamp_ns,
+        maximum_capture_stamp_ns=maximum_capture_stamp_ns,
+        timestamp_alignment_mode=timestamp_alignment_mode,
     )
 
 
@@ -527,11 +875,37 @@ def read_decoded_observations(
     *,
     sync_tolerance_ns: int,
     window_gap_ns: int,
+    stage_a_header_sync_tolerance_ns: int = 1_000_000,
+    stage_a_sync_queue_size: int = 8,
+    minimum_existence_probability_uint8: int = 128,
+    maximum_relative_time_ns: int = 125_000_000,
+    stage_a_stamp_mode: str = "auto",
 ) -> dict[int, dict[str, SensorRoiObservation]]:
-    """Seek disjoint decoded windows and retain only scalar ROI summaries."""
+    """Align raw clouds through Stage A's causal semantic-stamp contract.
+
+    A deskewed Stage A/Stage B header is not a decoded cloud header.  It is the
+    integer midpoint of the earliest and latest adapter-admitted point capture
+    instants over one deterministically synchronized three-cloud set.  This
+    function reconstructs that reference from decoded fields and then applies
+    ``sync_tolerance_ns`` only to the reconstructed semantic reference.
+    """
 
     if sync_tolerance_ns < 0:
         raise ValueError("sync_tolerance_ns must be non-negative")
+    if stage_a_header_sync_tolerance_ns < 0:
+        raise ValueError(
+            "stage_a_header_sync_tolerance_ns must be non-negative"
+        )
+    if stage_a_sync_queue_size < 1:
+        raise ValueError("stage_a_sync_queue_size must be positive")
+    if maximum_relative_time_ns <= 0:
+        raise ValueError("maximum_relative_time_ns must be positive")
+    if stage_a_stamp_mode not in {
+        "auto",
+        "deskew_midpoint",
+        "front_header",
+    }:
+        raise ValueError("invalid stage_a_stamp_mode")
     resolved = {
         frame.stamp_ns: frame.target
         for frame in references
@@ -559,42 +933,116 @@ def read_decoded_observations(
 
     windows = group_stamp_windows(list(resolved), window_gap_ns)
     for window in windows:
-        reader.seek(max(0, window[0] - sync_tolerance_ns))
-        stop_ns = window[-1] + sync_tolerance_ns
-        while reader.has_next():
-            topic, serialized, record_stamp_ns = reader.read_next()
-            if int(record_stamp_ns) > stop_ns:
-                break
-            if topic not in SENSORS:
-                continue
-            cloud = deserialize_message(serialized, message_classes[topic])
-            message_stamp_ns = ros_stamp_ns(cloud.header.stamp)
-            requested_stamp = nearest_requested_stamp(
-                window, message_stamp_ns, sync_tolerance_ns
+        # Laguna's decoded header is the scan-start time and all accepted point
+        # relative times are non-negative.  A bounded lookback therefore finds
+        # every cloud capable of producing the first requested semantic stamp.
+        seek_start_ns = max(
+            0,
+            window[0]
+            - maximum_relative_time_ns
+            - stage_a_header_sync_tolerance_ns
+            - sync_tolerance_ns,
+        )
+        stop_ns = (
+            window[-1]
+            + stage_a_header_sync_tolerance_ns
+            + sync_tolerance_ns
+        )
+        reader.seek(seek_start_ns)
+
+        def decoded_messages() -> Iterable[DecodedCloudMessage]:
+            while reader.has_next():
+                topic, serialized, record_stamp_ns = reader.read_next()
+                if int(record_stamp_ns) > stop_ns:
+                    break
+                if topic not in SENSORS:
+                    continue
+                cloud = deserialize_message(
+                    serialized, message_classes[topic]
+                )
+                yield DecodedCloudMessage(
+                    sensor_name=SENSORS[topic].name,
+                    header_stamp_ns=ros_stamp_ns(cloud.header.stamp),
+                    payload=(topic, cloud),
+                )
+
+        best_alignment: dict[int, tuple[Any, ...]] = {}
+        synchronized_sets = iter_stage_a_synchronized_sets(
+            decoded_messages(),
+            header_sync_tolerance_ns=stage_a_header_sync_tolerance_ns,
+            queue_size=stage_a_sync_queue_size,
+        )
+        for synchronized in synchronized_sets:
+            timings = [
+                _stage_a_cloud_timing(
+                    message.payload[1],
+                    minimum_existence_probability_uint8=(
+                        minimum_existence_probability_uint8
+                    ),
+                    maximum_relative_time_ns=maximum_relative_time_ns,
+                )
+                for message in synchronized
+            ]
+            (
+                scan_reference_stamp_ns,
+                minimum_capture_stamp_ns,
+                maximum_capture_stamp_ns,
+            ) = stage_a_semantic_reference_stamp(timings)
+            alignment = match_stage_a_semantic_stamp(
+                window,
+                front_header_stamp_ns=synchronized[0].header_stamp_ns,
+                deskew_reference_stamp_ns=scan_reference_stamp_ns,
+                maximum_delta_ns=sync_tolerance_ns,
+                stamp_mode=stage_a_stamp_mode,
             )
-            if requested_stamp is None:
+            if alignment is None:
                 continue
+            (
+                requested_stamp,
+                selected_reference_stamp_ns,
+                timestamp_alignment_mode,
+            ) = alignment
+            alignment_key = (
+                abs(selected_reference_stamp_ns - requested_stamp),
+                selected_reference_stamp_ns,
+                tuple(message.header_stamp_ns for message in synchronized),
+            )
+            previous_key = best_alignment.get(requested_stamp)
+            if previous_key is not None and previous_key <= alignment_key:
+                continue
+
             target = resolved[requested_stamp]
             assert target is not None
-            extrinsic = SENSORS[topic]
-            xyz = _pointcloud_xyz(cloud, extrinsic.frame_id)
-            candidate = observe_sensor_points(
-                xyz,
-                extrinsic,
-                target,
-                config,
-                message_stamp_ns=message_stamp_ns,
-                requested_stamp_ns=requested_stamp,
-            )
-            previous = observations[requested_stamp].get(extrinsic.name)
-            if previous is None or (
-                abs(candidate.stamp_delta_ns),
-                candidate.message_stamp_ns,
-            ) < (
-                abs(previous.stamp_delta_ns),
-                previous.message_stamp_ns,
-            ):
-                observations[requested_stamp][extrinsic.name] = candidate
+            selected: dict[str, SensorRoiObservation] = {}
+            timing_by_header_and_sensor = {
+                (message.sensor_name, message.header_stamp_ns): timing
+                for message, timing in zip(synchronized, timings)
+            }
+            for message in synchronized:
+                topic, cloud = message.payload
+                extrinsic = SENSORS[topic]
+                timing = timing_by_header_and_sensor[
+                    (message.sensor_name, message.header_stamp_ns)
+                ]
+                xyz = _pointcloud_xyz(cloud, extrinsic.frame_id)
+                selected[message.sensor_name] = observe_sensor_points(
+                    xyz,
+                    extrinsic,
+                    target,
+                    config,
+                    message_stamp_ns=message.header_stamp_ns,
+                    requested_stamp_ns=requested_stamp,
+                    scan_reference_stamp_ns=selected_reference_stamp_ns,
+                    minimum_capture_stamp_ns=(
+                        timing.minimum_capture_stamp_ns
+                    ),
+                    maximum_capture_stamp_ns=(
+                        timing.maximum_capture_stamp_ns
+                    ),
+                    timestamp_alignment_mode=timestamp_alignment_mode,
+                )
+            observations[requested_stamp] = selected
+            best_alignment[requested_stamp] = alignment_key
     return observations
 
 
@@ -642,6 +1090,38 @@ def _summarize_frames(
         for frame in complete
         if frame.raw_roi_points is not None
     ]
+    scan_reference_deltas = []
+    front_header_offsets = []
+    capture_spans = []
+    alignment_modes: Counter[str] = Counter()
+    for frame in complete:
+        front = frame.sensors.get("front")
+        if front is None:
+            continue
+        if front.timestamp_alignment_mode is not None:
+            alignment_modes[front.timestamp_alignment_mode] += 1
+        if front.scan_reference_delta_ns is not None:
+            scan_reference_deltas.append(front.scan_reference_delta_ns)
+        if front.scan_reference_stamp_ns is not None:
+            front_header_offsets.append(
+                front.scan_reference_stamp_ns - front.message_stamp_ns
+            )
+        capture_bounds = [
+            (
+                observation.minimum_capture_stamp_ns,
+                observation.maximum_capture_stamp_ns,
+            )
+            for observation in frame.sensors.values()
+            if (
+                observation.minimum_capture_stamp_ns is not None
+                and observation.maximum_capture_stamp_ns is not None
+            )
+        ]
+        if capture_bounds:
+            capture_spans.append(
+                max(bound[1] for bound in capture_bounds)
+                - min(bound[0] for bound in capture_bounds)
+            )
     sensor_reports: dict[str, Any] = {}
     all_sensor_points = 0
     per_sensor_totals: dict[str, int] = {}
@@ -692,6 +1172,16 @@ def _summarize_frames(
         "raw_roi_points_per_decoded_complete_scan": _distribution(
             total_points
         ),
+        "timestamp_alignment": {
+            "modes": dict(sorted(alignment_modes.items())),
+            "scan_reference_delta_ns": _distribution(
+                scan_reference_deltas
+            ),
+            "front_header_to_scan_reference_ns": _distribution(
+                front_header_offsets
+            ),
+            "three_sensor_capture_span_ns": _distribution(capture_spans),
+        },
         "sensor_contributions": sensor_reports,
     }
 
@@ -706,6 +1196,11 @@ def build_report(
     stamp_source: str = "explicit",
     sync_tolerance_ns: int = 2_000_000,
     window_gap_ns: int = 500_000_000,
+    stage_a_header_sync_tolerance_ns: int = 1_000_000,
+    stage_a_sync_queue_size: int = 8,
+    minimum_existence_probability_uint8: int = 128,
+    maximum_relative_time_ns: int = 125_000_000,
+    stage_a_stamp_mode: str = "auto",
     target_id: int = 10,
     target_max_side_gap_s: float = 0.25,
     ego_max_side_gap_s: float = 0.020,
@@ -817,7 +1312,10 @@ def build_report(
                     "independent planar three-LiDAR union-FOV proxy"
                 ),
                 "S_decoded_complete": (
-                    "S_ref with aligned front, left, and right decoded clouds"
+                    "S_ref with a front/left/right decoded triplet whose "
+                    "source-defined Stage A deskew-midpoint or legacy "
+                    "no-deskew front-header reference aligns to the requested "
+                    "semantic output stamp"
                 ),
                 "S_raw": (
                     "S_decoded_complete with at least the configured number "
@@ -836,8 +1334,44 @@ def build_report(
         },
         "configuration": {
             "roi": asdict(config),
+            # Backward-compatible name; this gates reconstructed semantic
+            # references, not decoded cloud headers.
             "sync_tolerance_ns": sync_tolerance_ns,
+            "semantic_reference_sync_tolerance_ns": sync_tolerance_ns,
             "window_gap_ns": window_gap_ns,
+            "timestamp_alignment": {
+                "contract": (
+                    "Stage A first synchronizes decoded headers, filters "
+                    "points through the perception-ws adapter, computes each "
+                    "absolute capture time as header plus relative timestamp, "
+                    "and publishes the integer midpoint of the global "
+                    "minimum/maximum capture instants"
+                ),
+                "causal_input_contract": (
+                    "decoded accepted point relative timestamps are "
+                    "non-negative and bounded; no fitted lag or target truth "
+                    "participates in cloud association"
+                ),
+                "stage_a_header_sync_tolerance_ns": (
+                    stage_a_header_sync_tolerance_ns
+                ),
+                "stage_a_sync_queue_size": stage_a_sync_queue_size,
+                "minimum_existence_probability_uint8": (
+                    minimum_existence_probability_uint8
+                ),
+                "maximum_relative_time_ns": maximum_relative_time_ns,
+                "stage_a_stamp_mode": stage_a_stamp_mode,
+                "supported_publication_contracts": {
+                    "deskew_midpoint": (
+                        "current deskewed output uses global accepted-point "
+                        "capture midpoint"
+                    ),
+                    "front_header": (
+                        "legacy no-deskew output preserves synchronized front "
+                        "decoded header"
+                    ),
+                },
+            },
             "target_max_side_gap_s": target_max_side_gap_s,
             "ego_max_side_gap_s": ego_max_side_gap_s,
             "ego_rear_to_cg_x_m": ego_rear_to_cg_x_m,
@@ -909,7 +1443,53 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--end-stamp-ns", type=int)
     parser.add_argument("--target-id", type=int, default=10)
     parser.add_argument(
-        "--sync-tolerance-ms", type=float, default=2.0
+        "--sync-tolerance-ms",
+        type=float,
+        default=2.0,
+        help=(
+            "maximum Stage A reconstructed scan-reference delta from the "
+            "requested Stage B semantic stamp"
+        ),
+    )
+    parser.add_argument(
+        "--stage-a-header-sync-tolerance-ms",
+        type=float,
+        default=1.0,
+        help="Stage A decoded-header synchronization tolerance",
+    )
+    parser.add_argument(
+        "--stage-a-sync-queue-size",
+        type=int,
+        default=8,
+        help="Stage A per-sensor decoded-header synchronization queue size",
+    )
+    parser.add_argument(
+        "--minimum-existence-probability-uint8",
+        type=int,
+        default=128,
+        help=(
+            "Stage A perception-ws adapter gate used when reconstructing "
+            "capture-time extrema"
+        ),
+    )
+    parser.add_argument(
+        "--maximum-relative-time-ms",
+        type=float,
+        default=125.0,
+        help=(
+            "fail-closed upper bound on causal decoded point relative times; "
+            "also bounds decoded-bag seek lookback"
+        ),
+    )
+    parser.add_argument(
+        "--stage-a-stamp-mode",
+        choices=("auto", "deskew_midpoint", "front_header"),
+        default="auto",
+        help=(
+            "Stage A output-header contract; auto considers only the current "
+            "deskew midpoint and legacy no-deskew front-header contracts and "
+            "fails on ambiguity"
+        ),
     )
     parser.add_argument(
         "--window-gap-s",
@@ -942,6 +1522,10 @@ def _validate_runtime_arguments(arguments: argparse.Namespace) -> None:
         raise ValueError("target_id must be non-negative")
     finite_positive = {
         "sync_tolerance_ms": arguments.sync_tolerance_ms,
+        "stage_a_header_sync_tolerance_ms": (
+            arguments.stage_a_header_sync_tolerance_ms
+        ),
+        "maximum_relative_time_ms": arguments.maximum_relative_time_ms,
         "window_gap_s": arguments.window_gap_s,
         "target_max_side_gap_s": arguments.target_max_side_gap_s,
         "ego_max_side_gap_s": arguments.ego_max_side_gap_s,
@@ -950,6 +1534,12 @@ def _validate_runtime_arguments(arguments: argparse.Namespace) -> None:
     for name, value in finite_positive.items():
         if not math.isfinite(value) or value <= 0.0:
             raise ValueError(f"{name} must be finite and positive")
+    if arguments.stage_a_sync_queue_size < 1:
+        raise ValueError("stage_a_sync_queue_size must be positive")
+    if not 0 <= arguments.minimum_existence_probability_uint8 <= 255:
+        raise ValueError(
+            "minimum_existence_probability_uint8 must be in [0, 255]"
+        )
     if (
         arguments.start_stamp_ns is not None
         and arguments.end_stamp_ns is not None
@@ -1006,6 +1596,12 @@ def main() -> int:
             )
             stamp_source = "explicit --stamp-ns"
         sync_tolerance_ns = int(round(arguments.sync_tolerance_ms * 1.0e6))
+        stage_a_header_sync_tolerance_ns = int(
+            round(arguments.stage_a_header_sync_tolerance_ms * 1.0e6)
+        )
+        maximum_relative_time_ns = int(
+            round(arguments.maximum_relative_time_ms * 1.0e6)
+        )
         window_gap_ns = int(round(arguments.window_gap_s * NS_PER_SECOND))
         windows = group_stamp_windows(stamps, window_gap_ns)
         target_samples, ego_samples = read_truth_for_windows(
@@ -1028,6 +1624,15 @@ def main() -> int:
             roi_config,
             sync_tolerance_ns=sync_tolerance_ns,
             window_gap_ns=window_gap_ns,
+            stage_a_header_sync_tolerance_ns=(
+                stage_a_header_sync_tolerance_ns
+            ),
+            stage_a_sync_queue_size=arguments.stage_a_sync_queue_size,
+            minimum_existence_probability_uint8=(
+                arguments.minimum_existence_probability_uint8
+            ),
+            maximum_relative_time_ns=maximum_relative_time_ns,
+            stage_a_stamp_mode=arguments.stage_a_stamp_mode,
         )
         report = build_report(
             references,
@@ -1038,6 +1643,15 @@ def main() -> int:
             stamp_source=stamp_source,
             sync_tolerance_ns=sync_tolerance_ns,
             window_gap_ns=window_gap_ns,
+            stage_a_header_sync_tolerance_ns=(
+                stage_a_header_sync_tolerance_ns
+            ),
+            stage_a_sync_queue_size=arguments.stage_a_sync_queue_size,
+            minimum_existence_probability_uint8=(
+                arguments.minimum_existence_probability_uint8
+            ),
+            maximum_relative_time_ns=maximum_relative_time_ns,
+            stage_a_stamp_mode=arguments.stage_a_stamp_mode,
             target_id=arguments.target_id,
             target_max_side_gap_s=arguments.target_max_side_gap_s,
             ego_max_side_gap_s=arguments.ego_max_side_gap_s,

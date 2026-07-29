@@ -44,12 +44,14 @@ struct MinimumBoundingRectangle2d {
 struct FixedRectangleFit {
   bool valid{false};
   Point2d center;
+  /// Continuous boundary-evidence center used only after the paper-aligned
+  /// hard-corner fit has completed heading selection and duplicate removal.
+  Point2d soft_boundary_center;
   double yaw{0.0};
   double length{0.0};
   double width{0.0};
   std::size_t inlier_count{0U};
-  double mean_outside_squared_m2{
-      std::numeric_limits<double>::infinity()};
+  double mean_outside_squared_m2{std::numeric_limits<double>::infinity()};
   double mean_edge_distance_m{std::numeric_limits<double>::infinity()};
 };
 
@@ -107,6 +109,7 @@ struct VehicleDetection2d {
   std::int32_t cluster_label{-1};
   Pose2d pose_in_base;
   Pose2d pose_in_map;
+  Point2d soft_boundary_center_in_base;
   HeadingSource heading_source{HeadingSource::kReference};
   std::size_t point_count{0U};
   std::size_t reference_inliers{0U};
@@ -129,9 +132,28 @@ struct VehiclePoseEstimationConfig {
   double fixed_rectangle_inlier_margin_m{0.0};
   double variance_search_step_rad{0.017453292519943295}; // one degree
 
+  /// Laguna robustness extension for clusters whose extreme XY MBR is only
+  /// slightly longer than the known body. Both projected 2%-98% spans must
+  /// still fit the nominal vehicle and the untrimmed MBR retains a hard cap.
+  bool robust_size_gate_enabled{true};
+  double robust_size_trim_fraction{0.02};
+  double robust_size_hard_cap_scale{1.10};
+
   /// `/localization/global/odom` is map->cg while Stage A points are in
   /// base_link/rear-axle coordinates.
   double ego_rear_to_cg_x_m{1.248};
+
+  /// Laguna operational correction fitted offline against `/transponder/in`.
+  /// Runtime evaluation remains point-cloud-only: the frozen model consumes
+  /// only the current detection's soft boundary center in base_link.
+  bool soft_boundary_center_enabled{true};
+  bool offline_reference_bias_correction_enabled{true};
+  double center_bias_min_range_m{12.0};
+  double center_bias_max_range_m{100.0};
+  double radial_bias_intercept_m{-0.9048396155951788};
+  double radial_bias_slope{0.007439964410256283};
+  double tangential_bias_intercept_m{-0.11638297193265519};
+  double tangential_bias_slope{0.02439289343425735};
 };
 
 struct VehiclePoseEstimationStats {
@@ -139,10 +161,17 @@ struct VehiclePoseEstimationStats {
   std::size_t rejected_too_few_points{0U};
   std::size_t rejected_non_finite{0U};
   std::size_t rejected_size{0U};
+  std::size_t accepted_robust_size{0U};
   std::size_t rejected_track{0U};
   std::size_t rejected_pose_fit{0U};
   std::size_t reference_selected{0U};
   std::size_t variance_selected{0U};
+  std::size_t duplicate_suppression_candidates{0U};
+  std::size_t duplicate_suppressed{0U};
+  std::size_t soft_boundary_centers_applied{0U};
+  std::size_t offline_reference_bias_corrections_applied{0U};
+  double operational_center_shift_sum_m{0.0};
+  double operational_center_shift_max_m{0.0};
 };
 
 struct VehiclePoseEstimationResult {
@@ -156,20 +185,37 @@ double axial_angle_distance(double first, double second);
 MinimumBoundingRectangle2d
 minimum_bounding_rectangle(const std::vector<Point2d> &points);
 
-VarianceHeadingFit variance_minimizing_heading(
-    const std::vector<Point2d> &points, double search_step_rad);
+VarianceHeadingFit
+variance_minimizing_heading(const std::vector<Point2d> &points,
+                            double search_step_rad);
 
 FixedRectangleFit place_fixed_rectangle(const std::vector<Point2d> &points,
                                         double yaw, double length_m,
-                                        double width_m,
-                                        double inlier_margin_m);
+                                        double width_m, double inlier_margin_m);
+
+/// Longest lower/upper-quantile span in axes aligned with `yaw`. Quantiles use
+/// NumPy-compatible linear interpolation at (n-1)*q.
+double trimmed_longest_planar_span(const std::vector<Point2d> &points,
+                                   double yaw, double trim_fraction);
+
+/// Intersection-over-union of two fixed planar vehicle footprints.
+double oriented_vehicle_iou(const Pose2d &first, const Pose2d &second,
+                            double length_m, double width_m);
+
+/// Deterministic greedy NMS over fixed planar vehicle footprints. Quality is
+/// ordered by point/inlier support and then by stable Stage B evidence fields;
+/// retained detections are returned in their original cluster order.
+std::vector<VehicleDetection2d>
+suppress_duplicate_detections(const std::vector<VehicleDetection2d> &detections,
+                              double length_m, double width_m,
+                              double oriented_iou_threshold,
+                              std::size_t *suppressed_count = nullptr);
 
 /// Paper Section III-B estimator. `map_nearest_xy_distance` must query the
 /// already TTL-native Laguna master map. No datum transform is performed here.
 class VehiclePoseEstimator {
 public:
-  using MapDistanceFunction =
-      std::function<double(double map_x, double map_y)>;
+  using MapDistanceFunction = std::function<double(double map_x, double map_y)>;
 
   VehiclePoseEstimator(VehiclePoseEstimationConfig config,
                        const TrackSurfaceModel *track_surface,
@@ -180,6 +226,15 @@ public:
   [[nodiscard]] VehiclePoseEstimationResult
   estimate(const std::vector<ClusterObservation> &clusters,
            const Pose2d &ego_cg_pose_in_map) const;
+
+  /// Finalize retained detections after hard-pose oriented-IoU NMS. The soft
+  /// boundary center is applied to every retained detection. Frozen bias
+  /// coefficients use a smooth origin ramp and clamp their fitted range at the
+  /// validated bounds, avoiding discontinuous position/velocity output. No
+  /// ground-truth data is accepted by this API.
+  [[nodiscard]] std::size_t finalize_retained_detections(
+      std::vector<VehicleDetection2d> &detections,
+      const Pose2d &ego_cg_pose_in_map) const;
 
 private:
   VehiclePoseEstimationConfig config_;

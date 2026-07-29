@@ -12,8 +12,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from audit_stage_b_motion_distortion import (
     PoseSeries,
+    ScanCaptureInterval,
+    ego_deskew_diagnostic_evidence,
     evaluate_motion_frames,
     measured_scan_span,
+    parse_arguments,
+    raw_observability_capture_intervals,
     scan_period_report,
     split_scan_windows,
 )
@@ -41,6 +45,28 @@ def test_windows_and_periods_never_bridge_replay_discontinuity() -> None:
         0.1
     )
     assert timing["inter_window_discontinuity_s"]["values"] == [9.8]
+
+
+def test_cli_requires_raw_observability_evidence() -> None:
+    base = [
+        "evaluation.json",
+        "reference.mcap",
+        "assumption.json",
+        "--result-manifest",
+        "manifest.json",
+    ]
+    with pytest.raises(SystemExit):
+        parse_arguments(base)
+    parsed = parse_arguments(
+        [
+            *base,
+            "--raw-observability",
+            "raw_observability.json",
+        ]
+    )
+    assert parsed.raw_observability == Path(
+        "raw_observability.json"
+    )
 
 
 def test_scan_span_comes_from_complete_decoded_point_timestamps() -> None:
@@ -84,9 +110,18 @@ def test_pose_interpolation_rejects_each_side_gap_without_extrapolation() -> Non
 
 
 def test_motion_separates_map_relative_speed_from_ego_apparent_motion() -> None:
-    stamps = [0]
+    stamp = 50_000_000
+    stamps = [stamp]
     windows = split_scan_windows(stamps, 0.2)
     duration_ns = 100_000_000
+    intervals = {
+        stamp: ScanCaptureInterval(
+            semantic_stamp_ns=stamp,
+            minimum_capture_stamp_ns=0,
+            maximum_capture_stamp_ns=duration_ns,
+            sensors=("front", "left", "right"),
+        )
+    }
     # Both CGs are stationary in map, but the EGO turns 0.1 rad during the
     # scan. The paper-relative translational velocity is zero while the target
     # moves substantially in the rotating EGO coordinate representation.
@@ -103,7 +138,7 @@ def test_motion_separates_map_relative_speed_from_ego_apparent_motion() -> None:
         windows,
         target,
         ego,
-        duration_ns,
+        intervals,
         target_max_side_gap_s=0.25,
         ego_max_side_gap_s=0.25,
         ego_rear_to_cg_x_m=1.248,
@@ -115,40 +150,253 @@ def test_motion_separates_map_relative_speed_from_ego_apparent_motion() -> None:
         10.0 * math.cos(0.1) - 10.0,
         -10.0 * math.sin(0.1),
     )
+    counterfactual = measurement[
+        "pre_deskew_ego_fixed_target_cg_displacement_counterfactual_m"
+    ]
+    assert counterfactual["magnitude"] == pytest.approx(expected_distortion)
+    assert counterfactual["status"] == "PRE_DESKEW_COUNTERFACTUAL"
     assert measurement[
-        "target_cg_ego_fixed_planar_distortion_m"
-    ]["magnitude"] == pytest.approx(expected_distortion)
-    assert measurement[
-        "ego_fixed_apparent_velocity_mps"
+        "pre_deskew_ego_fixed_apparent_velocity_counterfactual_mps"
     ]["magnitude"] == pytest.approx(expected_distortion / 0.1)
+    residual = measurement[
+        "deskewed_ego_frame_uncompensated_target_motion_residual_m"
+    ]
+    assert residual["magnitude"] == 0.0
+    assert (
+        residual["status"]
+        == "POST_EGO_DESKEW_UNCOMPENSATED_TARGET_MOTION_RESIDUAL"
+    )
+    assert frames[0]["capture_interval"]["semantic_stamp_delta_ns"] == 0
+    assert frames[0]["deskew"] == {
+        "applied": True,
+        "scope": "ego_motion_only",
+        "target_motion_compensated": False,
+    }
     assert summary["reference_resolved_scans"] == 1
 
 
-def test_unresolved_endpoint_is_excluded_and_gaps_remain_auditable() -> None:
-    stamps = [0]
+def test_unresolved_S_ref_endpoint_fails_closed() -> None:
+    stamp = 50_000_000
+    stamps = [stamp]
     windows = split_scan_windows(stamps, 0.2)
+    intervals = {
+        stamp: ScanCaptureInterval(
+            semantic_stamp_ns=stamp,
+            minimum_capture_stamp_ns=0,
+            maximum_capture_stamp_ns=100_000_000,
+            sensors=("front", "left", "right"),
+        )
+    }
     target = [
-        PoseSample(-300_000_000, Pose2(0.0, 0.0, 0.0)),
-        PoseSample(300_000_000, Pose2(1.0, 0.0, 0.0)),
+        PoseSample(-400_000_000, Pose2(0.0, 0.0, 0.0)),
+        PoseSample(400_000_000, Pose2(1.0, 0.0, 0.0)),
     ]
     ego = [
         PoseSample(0, Pose2(0.0, 0.0, 0.0)),
         PoseSample(100_000_000, Pose2(0.0, 0.0, 0.0)),
     ]
+    with pytest.raises(
+        ValueError, match="S_ref frame .* unresolved capture endpoint"
+    ):
+        evaluate_motion_frames(
+            stamps,
+            windows,
+            target,
+            ego,
+            intervals,
+            target_max_side_gap_s=0.25,
+            ego_max_side_gap_s=0.25,
+            ego_rear_to_cg_x_m=1.248,
+        )
+
+
+def _binding() -> dict[str, str]:
+    return {
+        "aggregate_sha256": "a" * 64,
+        "semantic_stamp_sha256": "b" * 64,
+    }
+
+
+def _raw_sensor(
+    stamp: int, minimum: int, maximum: int
+) -> dict[str, object]:
+    return {
+        "minimum_capture_stamp_ns": minimum,
+        "maximum_capture_stamp_ns": maximum,
+        "scan_reference_stamp_ns": stamp,
+        "scan_reference_delta_ns": 0,
+        "timestamp_alignment_mode": "deskew_midpoint",
+    }
+
+
+def _raw_interval_reports():
+    binding = _binding()
+    evaluation = {
+        "result_binding": dict(binding),
+        "frames": [
+            {"stamp_ns": 100, "reference_resolved": True},
+            {"stamp_ns": 200, "reference_resolved": False},
+        ],
+    }
+    raw = {
+        "result_binding": dict(binding),
+        "aggregate": {"S_all": 2, "S_ref": 1},
+        "frames": [
+            {
+                "stamp_ns": 100,
+                "S_ref": True,
+                "S_decoded_complete": True,
+                "sensors": {
+                    "front": _raw_sensor(100, 0, 200),
+                    "left": _raw_sensor(100, 1, 199),
+                    "right": _raw_sensor(100, 2, 198),
+                },
+            },
+            {
+                "stamp_ns": 200,
+                "S_ref": False,
+                "S_decoded_complete": False,
+                "sensors": {},
+            },
+        ],
+    }
+    return evaluation, raw
+
+
+def test_raw_observability_binds_exact_S_ref_capture_interval() -> None:
+    evaluation, raw = _raw_interval_reports()
+    intervals, evidence = raw_observability_capture_intervals(
+        evaluation, raw
+    )
+
+    assert intervals[200] is None
+    interval = intervals[100]
+    assert interval is not None
+    assert interval.minimum_capture_stamp_ns == 0
+    assert interval.maximum_capture_stamp_ns == 200
+    assert interval.midpoint_ns == 100
+    assert evidence["S_ref_count"] == 1
+    assert evidence["non_S_ref_count"] == 1
+    assert evidence["semantic_reference_delta_ns"] == 0
+
+
+@pytest.mark.parametrize(
+    ("mutation", "match"),
+    (
+        (
+            lambda raw: raw["frames"][0]["sensors"]["front"].update(
+                timestamp_alignment_mode="front_header"
+            ),
+            "does not use deskew_midpoint",
+        ),
+        (
+            lambda raw: raw["frames"][0]["sensors"]["left"].update(
+                scan_reference_delta_ns=1
+            ),
+            "non-zero semantic reference delta",
+        ),
+        (
+            lambda raw: raw["frames"][0]["sensors"]["front"].update(
+                maximum_capture_stamp_ns=202
+            ),
+            "not the integer midpoint",
+        ),
+        (
+            lambda raw: raw["result_binding"].update(
+                semantic_stamp_sha256="0" * 64
+            ),
+            "result_binding differs",
+        ),
+    ),
+)
+def test_raw_observability_interval_contract_fails_closed(
+    mutation, match
+) -> None:
+    evaluation, raw = _raw_interval_reports()
+    mutation(raw)
+    with pytest.raises(ValueError, match=match):
+        raw_observability_capture_intervals(evaluation, raw)
+
+
+def test_non_S_ref_is_retained_without_motion_distribution() -> None:
+    stamps = [50, 200]
+    windows = split_scan_windows(stamps, 0.2)
+    intervals = {
+        50: ScanCaptureInterval(
+            semantic_stamp_ns=50,
+            minimum_capture_stamp_ns=0,
+            maximum_capture_stamp_ns=100,
+            sensors=("front", "left", "right"),
+        ),
+        200: None,
+    }
+    target = [
+        PoseSample(0, Pose2(0.0, 0.0, 0.0)),
+        PoseSample(100, Pose2(1.0, 0.0, 0.0)),
+    ]
+    ego = [
+        PoseSample(0, Pose2(0.0, 0.0, 0.0)),
+        PoseSample(100, Pose2(0.0, 0.0, 0.0)),
+    ]
+
     frames, summary = evaluate_motion_frames(
         stamps,
         windows,
         target,
         ego,
-        100_000_000,
+        intervals,
         target_max_side_gap_s=0.25,
         ego_max_side_gap_s=0.25,
         ego_rear_to_cg_x_m=1.248,
     )
-    assert frames[0]["measurements"] is None
-    assert "target_start_side_gap" in frames[0]["rejection_reasons"]
-    assert summary["reference_resolved_scans"] == 0
-    assert summary["map_relative_speed_mps"]["n"] == 0
-    target_start = summary["interpolation"]["target_start"]
-    assert target_start["unresolved_reasons"] == {"side_gap": 1}
-    assert target_start["before_gap_s"]["maximum"] == pytest.approx(0.3)
+
+    assert frames[1]["capture_interval"] is None
+    assert frames[1]["interpolation"] is None
+    assert frames[1]["measurements"] is None
+    assert not frames[1]["motion_distribution_member"]
+    assert summary["scan_count"] == 2
+    assert summary["S_ref_scans"] == 1
+    assert summary["non_S_ref_scans"] == 1
+    assert summary[
+        "deskewed_ego_frame_uncompensated_target_motion_residual_m"
+    ]["n"] == 1
+
+
+def _deskew_evaluation(applied_sets: str = "4"):
+    return {
+        "diagnostics": {
+            "samples": 4,
+            "segmentation_samples": 4,
+            "segmentation_final": {
+                "message": "three-LiDAR set segmented and deskewed",
+                "values": {
+                    "motion_compensation_enabled": "true",
+                    "motion_compensation_applied": "true",
+                    "motion_compensation_applied_sets": applied_sets,
+                    "motion_compensation_dropped_sets": "0",
+                    "motion_compensation_drop": "false",
+                    "motion_compensation_failure": "none",
+                    "processed_sets": "4",
+                    "synchronized_sets": "4",
+                },
+            },
+        }
+    }
+
+
+def test_evaluation_diagnostics_prove_all_set_ego_deskew() -> None:
+    evidence = ego_deskew_diagnostic_evidence(
+        _deskew_evaluation(), 4
+    )
+    assert evidence["deskew_applied"] is True
+    assert evidence["scope"] == "ego_motion_only"
+    assert evidence["target_motion_compensated"] is False
+    assert evidence["ego_deskew_applied_sets"] == 4
+    assert evidence["ego_deskew_dropped_sets"] == 0
+
+
+def test_evaluation_diagnostics_reject_partial_ego_deskew() -> None:
+    with pytest.raises(ValueError, match="does not cover S_all"):
+        ego_deskew_diagnostic_evidence(
+            _deskew_evaluation(applied_sets="3"), 4
+        )

@@ -9,17 +9,19 @@ evaluation JSON.  It reads only:
 * the target/reference entries already frozen in the evaluation report.
 
 It does not decode LiDAR data, rerun ROS, refit a reference-frame offset, or
-use truth to choose a visible corner.  The fixed rectangle implementation
-matches ``vehicle_pose_estimator.cpp``: on each projected axis it reuses the
-L2-nearest-boundary rule from Xiao et al. Algorithm 5, then applies this
-project's disclosed interpretation of intersecting the selected boundaries
-and imposing the configured L/W exactly once.
+use per-frame truth to choose a visible corner or center.  The hard fixed
+rectangle implementation matches ``vehicle_pose_estimator.cpp`` and remains
+the source for Equation-5 inlier counts.  The consumed detections are already
+post-NMS, so their published centers are reproduced with the production
+post-NMS path: parameter-free L2 soft center followed by the frozen,
+continuous radial/tangential bias correction.
 
 The output-bag schema stores the selected heading and both Equation-5 inlier
 counts, but not both candidate headings.  Therefore:
 
-* center sensitivity is exact for every associated sample while holding its
-  online-selected heading fixed;
+* center sensitivity is exact for every associated post-NMS sample while
+  holding its online-selected heading fixed and holding the frozen bias model
+  fixed;
 * REF/VAR reselection is exact for samples whose online source was REF,
   because the selected heading is then ``psi_REF`` and ``psi_VAR`` can be
   recomputed from the compact cluster;
@@ -47,6 +49,16 @@ from typing import Any, Sequence
 import numpy as np
 
 from build_stage_b_result_manifest import load_canonical_result_binding
+from evaluate_stage_b_center_calibration import (
+    BiasModel,
+    DEFAULT_ROBUST_SIZE_HARD_CAP_SCALE,
+    DEFAULT_ROBUST_SIZE_TRIM_FRACTION,
+    LineFit,
+    apply_bias_model,
+    hard_fixed_rectangle_center,
+    robust_size_gate_accepts,
+    soft_fixed_rectangle_center,
+)
 
 
 CLUSTER_TOPIC = "/lidar_detection/clustered_non_ground_points"
@@ -57,6 +69,48 @@ RACE_COMMON_VEHICLE_WIDTH_M = 1.9
 K_EPSILON = 1.0e-12
 K_PI = math.pi
 K_HALF_PI = 0.5 * K_PI
+DEFAULT_CENTER_BIAS_MINIMUM_RANGE_M = 12.0
+DEFAULT_CENTER_BIAS_MAXIMUM_RANGE_M = 100.0
+DEFAULT_RADIAL_BIAS_INTERCEPT_M = -0.9048396155951788
+DEFAULT_RADIAL_BIAS_SLOPE = 0.007439964410256283
+DEFAULT_TANGENTIAL_BIAS_INTERCEPT_M = -0.11638297193265519
+DEFAULT_TANGENTIAL_BIAS_SLOPE = 0.02439289343425735
+
+
+def frozen_bias_model(
+    *,
+    minimum_range_m: float = DEFAULT_CENTER_BIAS_MINIMUM_RANGE_M,
+    maximum_range_m: float = DEFAULT_CENTER_BIAS_MAXIMUM_RANGE_M,
+    radial_intercept_m: float = DEFAULT_RADIAL_BIAS_INTERCEPT_M,
+    radial_slope: float = DEFAULT_RADIAL_BIAS_SLOPE,
+    tangential_intercept_m: float = DEFAULT_TANGENTIAL_BIAS_INTERCEPT_M,
+    tangential_slope: float = DEFAULT_TANGENTIAL_BIAS_SLOPE,
+) -> BiasModel:
+    """Build the frozen production model without fitting per-frame truth."""
+
+    values = (
+        minimum_range_m,
+        maximum_range_m,
+        radial_intercept_m,
+        radial_slope,
+        tangential_intercept_m,
+        tangential_slope,
+    )
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("frozen center-bias parameters must be finite")
+    if minimum_range_m <= 0.0 or maximum_range_m <= minimum_range_m:
+        raise ValueError("frozen center-bias range domain is invalid")
+    return BiasModel(
+        radial=LineFit(radial_intercept_m, radial_slope, 0),
+        tangential=LineFit(tangential_intercept_m, tangential_slope, 0),
+        minimum_range_m=minimum_range_m,
+        maximum_range_m=maximum_range_m,
+        associated_training_frames=0,
+        in_domain_training_frames=0,
+    )
+
+
+DEFAULT_FROZEN_BIAS_MODEL = frozen_bias_model()
 
 
 @dataclass(frozen=True)
@@ -104,6 +158,7 @@ class SensitivitySample:
     selected_yaw: float
     original_source: str
     observed_length_m: float
+    robust_trimmed_longest_span_m: float
     reference_yaw: float | None
     variance_yaw: float
     online_reference_inliers: int
@@ -145,6 +200,121 @@ def _validated_xy(
     return x_array, y_array
 
 
+def _cross(
+    origin: tuple[float, float],
+    first: tuple[float, float],
+    second: tuple[float, float],
+) -> float:
+    return (first[0] - origin[0]) * (second[1] - origin[1]) - (
+        first[1] - origin[1]
+    ) * (second[0] - origin[0])
+
+
+def _convex_hull(
+    x: np.ndarray,
+    y: np.ndarray,
+) -> tuple[tuple[float, float], ...]:
+    """Mirror the C++ monotonic-chain hull and its collinear-point policy."""
+
+    ordered = sorted(zip(x.tolist(), y.tolist()))
+    unique: list[tuple[float, float]] = []
+    for point in ordered:
+        if unique and (
+            abs(point[0] - unique[-1][0]) <= K_EPSILON
+            and abs(point[1] - unique[-1][1]) <= K_EPSILON
+        ):
+            continue
+        unique.append(point)
+    if len(unique) <= 2:
+        return tuple(unique)
+
+    hull: list[tuple[float, float]] = []
+    for point in unique:
+        while len(hull) >= 2 and _cross(
+            hull[-2], hull[-1], point
+        ) <= 0.0:
+            hull.pop()
+        hull.append(point)
+    lower_size = len(hull)
+    for point in reversed(unique[:-1]):
+        while len(hull) > lower_size and _cross(
+            hull[-2], hull[-1], point
+        ) <= 0.0:
+            hull.pop()
+        hull.append(point)
+    hull.pop()
+    return tuple(hull)
+
+
+def minimum_bounding_rectangle_yaw(
+    x: Sequence[float] | np.ndarray,
+    y: Sequence[float] | np.ndarray,
+) -> float:
+    """Return the long-axis yaw selected by the production XY MBR."""
+
+    x_array, y_array = _validated_xy(x, y)
+    hull = _convex_hull(x_array, y_array)
+    if len(hull) < 3:
+        raise ValueError("minimum bounding rectangle is degenerate")
+
+    best_area: float | None = None
+    best_yaw: float | None = None
+    for index, first in enumerate(hull):
+        second = hull[(index + 1) % len(hull)]
+        edge_yaw = math.atan2(
+            second[1] - first[1], second[0] - first[0]
+        )
+        cosine = math.cos(edge_yaw)
+        sine = math.sin(edge_yaw)
+        longitudinal = [
+            cosine * point[0] + sine * point[1] for point in hull
+        ]
+        lateral = [
+            -sine * point[0] + cosine * point[1] for point in hull
+        ]
+        extent_u = max(longitudinal) - min(longitudinal)
+        extent_v = max(lateral) - min(lateral)
+        area = extent_u * extent_v
+        if best_area is None or area < best_area - K_EPSILON:
+            best_area = area
+            best_yaw = wrap_angle(
+                edge_yaw if extent_u >= extent_v else edge_yaw + K_HALF_PI
+            )
+    if best_yaw is None:
+        raise ValueError("minimum bounding rectangle is undefined")
+    return best_yaw
+
+
+def trimmed_longest_planar_span(
+    x: Sequence[float] | np.ndarray,
+    y: Sequence[float] | np.ndarray,
+    yaw: float,
+    trim_fraction: float = DEFAULT_ROBUST_SIZE_TRIM_FRACTION,
+) -> float:
+    """Mirror the production MBR-aligned linear-quantile robust span."""
+
+    x_array, y_array = _validated_xy(x, y)
+    if (
+        not math.isfinite(yaw)
+        or not math.isfinite(trim_fraction)
+        or not 0.0 < trim_fraction < 0.5
+    ):
+        raise ValueError("trimmed span yaw/fraction is invalid")
+    cosine = math.cos(yaw)
+    sine = math.sin(yaw)
+    longitudinal = cosine * x_array + sine * y_array
+    lateral = -sine * x_array + cosine * y_array
+
+    def span(values: np.ndarray) -> float:
+        ordered = sorted(float(value) for value in values)
+        lower = _percentile(ordered, trim_fraction)
+        upper = _percentile(ordered, 1.0 - trim_fraction)
+        assert lower is not None and upper is not None
+        return upper - lower
+
+    return max(span(longitudinal), span(lateral))
+
+
 def place_fixed_rectangle(
     x: Sequence[float] | np.ndarray,
     y: Sequence[float] | np.ndarray,
@@ -184,18 +354,11 @@ def place_fixed_rectangle(
         np.dot(v_to_maximum, v_to_maximum)
     )
 
-    center_u = (
-        minimum_u + 0.5 * length_m
-        if u_corner_is_minimum
-        else maximum_u - 0.5 * length_m
+    hard_center = hard_fixed_rectangle_center(
+        x_array, y_array, yaw, length_m, width_m
     )
-    center_v = (
-        minimum_v + 0.5 * width_m
-        if v_corner_is_minimum
-        else maximum_v - 0.5 * width_m
-    )
-    center_x = cosine * center_u - sine * center_v
-    center_y = sine * center_u + cosine * center_v
+    center_u = cosine * hard_center.x + sine * hard_center.y
+    center_v = -sine * hard_center.x + cosine * hard_center.y
 
     delta_u = np.abs(longitudinal - center_u)
     delta_v = np.abs(lateral - center_v)
@@ -211,12 +374,51 @@ def place_fixed_rectangle(
         )
     )
     return FixedRectangleFit(
-        center_x=float(center_x),
-        center_y=float(center_y),
+        center_x=hard_center.x,
+        center_y=hard_center.y,
         yaw=wrap_angle(yaw),
         inlier_count=inlier_count,
         u_corner_is_minimum=bool(u_corner_is_minimum),
         v_corner_is_minimum=bool(v_corner_is_minimum),
+    )
+
+
+def operational_fixed_rectangle_fit(
+    x: Sequence[float] | np.ndarray,
+    y: Sequence[float] | np.ndarray,
+    yaw: float,
+    length_m: float,
+    width_m: float,
+    inlier_margin_m: float = 0.0,
+    bias_model: BiasModel = DEFAULT_FROZEN_BIAS_MODEL,
+) -> FixedRectangleFit:
+    """Return the production published center for one post-NMS detection.
+
+    The hard Algorithm-5 rectangle remains authoritative for Equation-5
+    inliers and its visible-corner metadata.  Only after the post-NMS cohort
+    is fixed do production and this audit replace the hard center with the
+    parameter-free soft center and apply the already-frozen polar bias.
+    """
+
+    hard_fit = place_fixed_rectangle(
+        x,
+        y,
+        yaw,
+        length_m,
+        width_m,
+        inlier_margin_m,
+    )
+    soft_center = soft_fixed_rectangle_center(
+        x, y, yaw, length_m, width_m
+    )
+    corrected_center = apply_bias_model(soft_center, bias_model)
+    return FixedRectangleFit(
+        center_x=corrected_center.x,
+        center_y=corrected_center.y,
+        yaw=hard_fit.yaw,
+        inlier_count=hard_fit.inlier_count,
+        u_corner_is_minimum=hard_fit.u_corner_is_minimum,
+        v_corner_is_minimum=hard_fit.v_corner_is_minimum,
     )
 
 
@@ -402,6 +604,13 @@ def build_sample(
     if heading_source not in (0, 1):
         raise ValueError("heading source must be 0 (REF) or 1 (VAR)")
 
+    observed_yaw = minimum_bounding_rectangle_yaw(x_array, y_array)
+    robust_trimmed_span = trimmed_longest_planar_span(
+        x_array,
+        y_array,
+        observed_yaw,
+        DEFAULT_ROBUST_SIZE_TRIM_FRACTION,
+    )
     original_source = "REF" if heading_source == 0 else "VAR"
     variance_yaw, _ = variance_vehicle_yaw(
         x_array,
@@ -411,7 +620,7 @@ def build_sample(
     )
     reference_yaw = selected_yaw if original_source == "REF" else None
 
-    selected_fit = place_fixed_rectangle(
+    selected_fit = operational_fixed_rectangle_fit(
         x_array,
         y_array,
         selected_yaw,
@@ -458,6 +667,7 @@ def build_sample(
         selected_yaw=wrap_angle(selected_yaw),
         original_source=original_source,
         observed_length_m=float(observed_length_m),
+        robust_trimmed_longest_span_m=robust_trimmed_span,
         reference_yaw=(
             wrap_angle(reference_yaw)
             if reference_yaw is not None
@@ -570,7 +780,12 @@ def analyze_variant(
     retained = [
         sample
         for sample in samples
-        if sample.observed_length_m <= variant.length_m
+        if robust_size_gate_accepts(
+            sample.observed_length_m,
+            sample.robust_trimmed_longest_span_m,
+            nominal_length_m=variant.length_m,
+            hard_cap_scale=DEFAULT_ROBUST_SIZE_HARD_CAP_SCALE,
+        )
     ]
     fixed_selected_heading: list[
         tuple[SensitivitySample, FixedRectangleFit]
@@ -585,7 +800,7 @@ def analyze_variant(
     unresolved_var = 0
 
     for sample in retained:
-        selected_heading_fit = place_fixed_rectangle(
+        selected_heading_fit = operational_fixed_rectangle_fit(
             sample.x,
             sample.y,
             sample.selected_yaw,
@@ -615,15 +830,23 @@ def analyze_variant(
             inlier_margin_m,
         )
         if reference_fit.inlier_count >= variance_fit.inlier_count:
-            selected_fit = reference_fit
+            selected_yaw = sample.reference_yaw
             selected_source = "REF"
             unchanged_ref += 1
             if reference_fit.inlier_count == variance_fit.inlier_count:
                 ties_selecting_ref += 1
         else:
-            selected_fit = variance_fit
+            selected_yaw = sample.variance_yaw
             selected_source = "VAR"
             ref_to_var += 1
+        selected_fit = operational_fixed_rectangle_fit(
+            sample.x,
+            sample.y,
+            selected_yaw,
+            variant.length_m,
+            variant.width_m,
+            inlier_margin_m,
+        )
         recomputed_sources[selected_source] += 1
         recomputed_ref_origin.append((sample, selected_fit))
 
@@ -640,10 +863,9 @@ def analyze_variant(
                 retained_count / len(samples) if samples else None
             ),
             "definition": (
-                "published observed_length_m <= variant length; this is the "
-                "implementation's disclosed planar interpretation of the "
-                "paper's unspecified longest-dimension gate on the frozen "
-                "nominally associated cohort"
+                "published extreme XY MBR span <= L, or extreme span <= "
+                "1.10*L and MBR-aligned 2%-98% longest planar span <= L; "
+                "evaluated on the frozen nominally associated cohort"
             ),
         },
         "selected_heading_fixed_pose": summarize_pose_errors(
@@ -730,15 +952,48 @@ def analyze_samples(
             ),
             "size_gate": (
                 "disclosed planar interpretation: XY minimum-bounding-"
-                "rectangle longest dimension <= L; Section III-B does not "
-                "explicitly resolve XY versus XYZ"
+                "rectangle longest dimension <= L, with the production "
+                "1.10*L hard cap and MBR-aligned 2%-98% robust span for "
+                "sparse outliers; Section III-B does not explicitly resolve "
+                "XY versus XYZ"
             ),
             "reference_offset_fitted": False,
-            "truth_used_for": "error measurement only",
+            "post_nms_input": True,
+            "published_center_pipeline": [
+                "hard Algorithm-5 center and Equation-5 heading selection",
+                "oriented-IoU NMS already applied in the input bag",
+                "parameter-free L2 soft center at the fixed selected heading",
+                "continuous frozen radial/tangential bias",
+            ],
+            "frozen_bias": {
+                "source": (
+                    "offline development calibration; never selected or "
+                    "refitted from this audit's per-frame target truth"
+                ),
+                "minimum_range_m": (
+                    DEFAULT_FROZEN_BIAS_MODEL.minimum_range_m
+                ),
+                "maximum_range_m": (
+                    DEFAULT_FROZEN_BIAS_MODEL.maximum_range_m
+                ),
+                "radial_intercept_m": (
+                    DEFAULT_FROZEN_BIAS_MODEL.radial.intercept
+                ),
+                "radial_slope": DEFAULT_FROZEN_BIAS_MODEL.radial.slope,
+                "tangential_intercept_m": (
+                    DEFAULT_FROZEN_BIAS_MODEL.tangential.intercept
+                ),
+                "tangential_slope": (
+                    DEFAULT_FROZEN_BIAS_MODEL.tangential.slope
+                ),
+            },
+            "truth_used_for": "error measurement only in this audit",
             "truth_not_used_for": [
                 "dimension selection",
                 "visible-corner selection",
                 "REF/VAR heading reconstruction",
+                "per-frame center correction",
+                "bias model selection or fitting",
             ],
         },
         "cohort": {
@@ -773,9 +1028,10 @@ def analyze_samples(
                 "independent point-level semantic ground truth."
             ),
             (
-                "Detection centers are fixed-rectangle geometric centers; "
-                "the target reference is target CG. No fitted anchor offset "
-                "is applied."
+                "Variant centers use the fixed-footprint L2 soft center and "
+                "the same frozen polar bias as production; the target "
+                "reference is target CG and no per-frame anchor offset is "
+                "fitted."
             ),
             (
                 "A larger L can admit previously rejected clusters only in "
@@ -1072,6 +1328,28 @@ def main() -> int:
             "inlier_margin_m": arguments.inlier_margin_m,
             "race_common_vehicle_width_m": (
                 arguments.race_common_width_m
+            ),
+            "robust_size_trim_fraction": (
+                DEFAULT_ROBUST_SIZE_TRIM_FRACTION
+            ),
+            "robust_size_hard_cap_scale": (
+                DEFAULT_ROBUST_SIZE_HARD_CAP_SCALE
+            ),
+            "center_bias_minimum_range_m": (
+                DEFAULT_FROZEN_BIAS_MODEL.minimum_range_m
+            ),
+            "center_bias_maximum_range_m": (
+                DEFAULT_FROZEN_BIAS_MODEL.maximum_range_m
+            ),
+            "radial_bias_intercept_m": (
+                DEFAULT_FROZEN_BIAS_MODEL.radial.intercept
+            ),
+            "radial_bias_slope": DEFAULT_FROZEN_BIAS_MODEL.radial.slope,
+            "tangential_bias_intercept_m": (
+                DEFAULT_FROZEN_BIAS_MODEL.tangential.intercept
+            ),
+            "tangential_bias_slope": (
+                DEFAULT_FROZEN_BIAS_MODEL.tangential.slope
             ),
         }
         evaluation_report = json.loads(

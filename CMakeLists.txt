@@ -7,6 +7,12 @@ endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(
+  LIDAR_DETECTION_BUILD_STAGE_C
+  "Build the Stage C tracker, runtime node, and Stage C/Foxglove tests"
+  ON
+)
+
 find_package(ament_cmake REQUIRED)
 find_package(Boost REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
@@ -148,7 +154,6 @@ message(STATUS
 )
 
 add_library(lidar_detection_core
-  src/cvtr_tracker.cpp
   src/ego_motion_deskewer.cpp
   src/map_surface_index.cpp
   src/multi_sensor_merger.cpp
@@ -156,7 +161,6 @@ add_library(lidar_detection_core
   src/pose_interpolator.cpp
   src/range_image_segmenter.cpp
   src/stage_a_cluster_adapter.cpp
-  src/vehicle_detection_measurement_adapter.cpp
   src/vehicle_pose_estimator.cpp
 )
 target_include_directories(lidar_detection_core
@@ -183,6 +187,29 @@ target_link_libraries(lidar_detection_core
   ${PCL_LIBRARIES}
   small_gicp::small_gicp
 )
+
+if(LIDAR_DETECTION_BUILD_STAGE_C)
+  add_library(lidar_detection_stage_c_core
+    src/cvtr_tracker.cpp
+    src/vehicle_detection_measurement_adapter.cpp
+  )
+  target_include_directories(lidar_detection_stage_c_core
+    PUBLIC
+      "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+      "$<INSTALL_INTERFACE:include>"
+  )
+  target_compile_options(lidar_detection_stage_c_core PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+  )
+  ament_target_dependencies(lidar_detection_stage_c_core
+    sensor_msgs
+  )
+  target_link_libraries(lidar_detection_stage_c_core
+    Eigen3::Eigen
+  )
+endif()
 
 add_executable(segmentation_node
   src/segmentation_node.cpp
@@ -227,33 +254,42 @@ ament_target_dependencies(vehicle_detection_node
   visualization_msgs
 )
 
-add_executable(target_tracking_node
-  src/target_tracking_node.cpp
-)
-target_link_libraries(target_tracking_node
-  lidar_detection_core
-)
-target_compile_options(target_tracking_node PRIVATE
-  -Wall
-  -Wextra
-  -Wpedantic
-)
-ament_target_dependencies(target_tracking_node
-  diagnostic_msgs
-  geometry_msgs
-  nav_msgs
-  rclcpp
-  sensor_msgs
-  std_msgs
-  visualization_msgs
-)
+if(LIDAR_DETECTION_BUILD_STAGE_C)
+  add_executable(target_tracking_node
+    src/target_tracking_node.cpp
+  )
+  target_link_libraries(target_tracking_node
+    lidar_detection_stage_c_core
+  )
+  target_compile_options(target_tracking_node PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+  )
+  ament_target_dependencies(target_tracking_node
+    diagnostic_msgs
+    geometry_msgs
+    nav_msgs
+    rclcpp
+    sensor_msgs
+    std_msgs
+    visualization_msgs
+  )
+endif()
 
-install(
-  TARGETS
-    lidar_detection_core
-    segmentation_node
+set(_LIDAR_DETECTION_INSTALL_TARGETS
+  lidar_detection_core
+  segmentation_node
+  vehicle_detection_node
+)
+if(LIDAR_DETECTION_BUILD_STAGE_C)
+  list(APPEND _LIDAR_DETECTION_INSTALL_TARGETS
+    lidar_detection_stage_c_core
     target_tracking_node
-    vehicle_detection_node
+  )
+endif()
+install(
+  TARGETS ${_LIDAR_DETECTION_INSTALL_TARGETS}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
@@ -293,6 +329,7 @@ install(
     scripts/evaluate_stage_a_normal_knn.py
     scripts/evaluate_stage_a_opponent_proxy.py
     scripts/evaluate_stage_b_dimension_sensitivity.py
+    scripts/evaluate_stage_b_center_calibration.py
     scripts/evaluate_stage_b_pose.py
     scripts/evaluate_stage_c_tracking.py
     scripts/generate_stage_c_tested_source.py
@@ -374,41 +411,43 @@ if(BUILD_TESTING)
     target_link_libraries(test_vehicle_pose_estimator lidar_detection_core)
   endif()
 
-  ament_add_gtest(test_cvtr_tracker
-    test/test_cvtr_tracker.cpp
-  )
-  if(TARGET test_cvtr_tracker)
-    target_link_libraries(test_cvtr_tracker lidar_detection_core)
-  endif()
+  if(LIDAR_DETECTION_BUILD_STAGE_C)
+    ament_add_gtest(test_cvtr_tracker
+      test/test_cvtr_tracker.cpp
+    )
+    if(TARGET test_cvtr_tracker)
+      target_link_libraries(test_cvtr_tracker lidar_detection_stage_c_core)
+    endif()
 
-  ament_add_gtest(test_vehicle_detection_measurement_adapter
-    test/test_vehicle_detection_measurement_adapter.cpp
-  )
-  if(TARGET test_vehicle_detection_measurement_adapter)
-    target_link_libraries(test_vehicle_detection_measurement_adapter
-      lidar_detection_core
+    ament_add_gtest(test_vehicle_detection_measurement_adapter
+      test/test_vehicle_detection_measurement_adapter.cpp
     )
-    ament_target_dependencies(test_vehicle_detection_measurement_adapter
-      sensor_msgs
-    )
-  endif()
+    if(TARGET test_vehicle_detection_measurement_adapter)
+      target_link_libraries(test_vehicle_detection_measurement_adapter
+        lidar_detection_stage_c_core
+      )
+      ament_target_dependencies(test_vehicle_detection_measurement_adapter
+        sensor_msgs
+      )
+    endif()
 
-  ament_add_gtest(test_sensor_time_epoch_guard
-    test/test_sensor_time_epoch_guard.cpp
-  )
-  if(TARGET test_sensor_time_epoch_guard)
-    target_link_libraries(test_sensor_time_epoch_guard
-      lidar_detection_core
+    ament_add_gtest(test_sensor_time_epoch_guard
+      test/test_sensor_time_epoch_guard.cpp
     )
-  endif()
+    if(TARGET test_sensor_time_epoch_guard)
+      target_link_libraries(test_sensor_time_epoch_guard
+        lidar_detection_stage_c_core
+      )
+    endif()
 
-  ament_add_gtest(test_prediction_horizon_guard
-    test/test_prediction_horizon_guard.cpp
-  )
-  if(TARGET test_prediction_horizon_guard)
-    target_link_libraries(test_prediction_horizon_guard
-      lidar_detection_core
+    ament_add_gtest(test_prediction_horizon_guard
+      test/test_prediction_horizon_guard.cpp
     )
+    if(TARGET test_prediction_horizon_guard)
+      target_link_libraries(test_prediction_horizon_guard
+        lidar_detection_stage_c_core
+      )
+    endif()
   endif()
 
   ament_add_pytest_test(test_laguna_config
@@ -471,6 +510,10 @@ if(BUILD_TESTING)
     test/test_stage_b_dimension_sensitivity.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
+  ament_add_pytest_test(test_stage_b_center_calibration
+    test/test_stage_b_center_calibration.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
   ament_add_pytest_test(test_stage_b_motion_distortion
     test/test_stage_b_motion_distortion.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -491,39 +534,42 @@ if(BUILD_TESTING)
     test/test_stage_b_result_manifest.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
-  ament_add_pytest_test(test_stage_c_runner
-    test/test_stage_c_runner.py
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  )
-  ament_add_pytest_test(test_stage_c_config
-    test/test_stage_c_config.py
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  )
-  ament_add_pytest_test(test_stage_c_evaluator
-    test/test_stage_c_evaluator.py
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  )
-  ament_add_pytest_test(test_stage_c_replay_time
-    test/test_stage_c_replay_time.py
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  )
-  ament_add_pytest_test(test_stage_c_acceptance
-    test/test_stage_c_acceptance.py
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  )
-  ament_add_pytest_test(test_stage_c_tested_source
-    test/test_stage_c_tested_source.py
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  )
-  ament_add_pytest_test(test_foxglove_demo_builder
-    test/test_foxglove_demo_builder.py
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  )
+  if(LIDAR_DETECTION_BUILD_STAGE_C)
+    ament_add_pytest_test(test_stage_c_runner
+      test/test_stage_c_runner.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    ament_add_pytest_test(test_stage_c_config
+      test/test_stage_c_config.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    ament_add_pytest_test(test_stage_c_evaluator
+      test/test_stage_c_evaluator.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    ament_add_pytest_test(test_stage_c_replay_time
+      test/test_stage_c_replay_time.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    ament_add_pytest_test(test_stage_c_acceptance
+      test/test_stage_c_acceptance.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    ament_add_pytest_test(test_stage_c_tested_source
+      test/test_stage_c_tested_source.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    ament_add_pytest_test(test_foxglove_demo_builder
+      test/test_foxglove_demo_builder.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+  endif()
 endif()
 
 # The static core is shared by this package's nodes and tests only.  Its PCL
 # and pinned perception-ws small_gicp implementation details are intentionally
 # not advertised as a stable cross-package ABI.  Stage C remains in this
-# package and links the in-tree target directly.
+# package but uses a separate optional core so Stage A/B validation does not
+# compile or register Stage C implementation and tests.
 
 ament_package()

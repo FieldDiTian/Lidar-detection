@@ -111,6 +111,9 @@ def test_vehicle_pose_estimator_is_planar(parameters, node_source):
     assert estimator["vehicle_length_m"] > 0.0
     assert estimator["vehicle_width_m"] > 0.0
     assert estimator["fixed_rectangle_inlier_margin_m"] == pytest.approx(0.0)
+    assert estimator["robust_size_gate_enabled"] is True
+    assert estimator["robust_size_trim_fraction"] == pytest.approx(0.02)
+    assert estimator["robust_size_hard_cap_scale"] == pytest.approx(1.10)
     assert "minimum_cluster_points" not in estimator
 
     # Observed Z span may remain a diagnostic, but it must never be a
@@ -132,6 +135,68 @@ def test_vehicle_pose_estimator_is_planar(parameters, node_source):
     )
     assert "visualization_msgs::msg::Marker::LINE_STRIP" in node_source
     assert "visualization_msgs::msg::Marker::CUBE" not in node_source
+    declared = _declared_cpp_parameters(node_source)
+    assert {
+        "estimator.robust_size_gate_enabled",
+        "estimator.robust_size_trim_fraction",
+        "estimator.robust_size_hard_cap_scale",
+    }.issubset(declared)
+    assert '"robust_size_quantile_method", "linear"' in node_source
+
+
+def test_duplicate_suppression_is_planar_and_ground_truth_free(
+    parameters, node_source
+):
+    postprocess = parameters["postprocess"]
+    assert postprocess["oriented_iou_nms_enabled"] is True
+    assert postprocess["oriented_iou_threshold"] == pytest.approx(0.10)
+    assert 0.0 < postprocess["oriented_iou_threshold"] <= 1.0
+
+    declared = _declared_cpp_parameters(node_source)
+    assert {
+        "postprocess.oriented_iou_nms_enabled",
+        "postprocess.oriented_iou_threshold",
+    }.issubset(declared)
+    assert '"fixed_planar_oriented_iou"' in node_source
+    assert "transponder" not in node_source.lower()
+
+
+def test_offline_reference_center_calibration_is_frozen_and_runtime_gt_free(
+    parameters, node_source
+):
+    estimator = parameters["estimator"]
+    assert estimator["soft_boundary_center_enabled"] is True
+    assert estimator[
+        "offline_reference_bias_correction_enabled"
+    ] is True
+    assert estimator["center_bias_min_range_m"] == pytest.approx(12.0)
+    assert estimator["center_bias_max_range_m"] == pytest.approx(100.0)
+    assert estimator["radial_bias_intercept_m"] == pytest.approx(
+        -0.9048396155951788
+    )
+    assert estimator["radial_bias_slope"] == pytest.approx(
+        0.007439964410256283
+    )
+    assert estimator["tangential_bias_intercept_m"] == pytest.approx(
+        -0.11638297193265519
+    )
+    assert estimator["tangential_bias_slope"] == pytest.approx(
+        0.02439289343425735
+    )
+
+    declared = _declared_cpp_parameters(node_source)
+    assert {
+        "estimator.soft_boundary_center_enabled",
+        "estimator.offline_reference_bias_correction_enabled",
+        "estimator.center_bias_min_range_m",
+        "estimator.center_bias_max_range_m",
+        "estimator.radial_bias_intercept_m",
+        "estimator.radial_bias_slope",
+        "estimator.tangential_bias_intercept_m",
+        "estimator.tangential_bias_slope",
+    }.issubset(declared)
+    assert "/transponder/in" not in node_source
+    assert "target_id" not in node_source
 
 
 def test_causal_odometry_pending_queue_is_configured(

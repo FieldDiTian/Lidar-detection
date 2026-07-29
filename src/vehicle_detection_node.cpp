@@ -78,9 +78,8 @@ std::string sha256_file(const std::string &path) {
   while (stream) {
     stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     const auto bytes = stream.gcount();
-    if (bytes > 0 &&
-        EVP_DigestUpdate(context.get(), buffer.data(),
-                         static_cast<std::size_t>(bytes)) != 1) {
+    if (bytes > 0 && EVP_DigestUpdate(context.get(), buffer.data(),
+                                      static_cast<std::size_t>(bytes)) != 1) {
       throw std::runtime_error("unable to update fixed-map SHA-256");
     }
   }
@@ -177,6 +176,13 @@ struct DetectionCounters {
   std::uint64_t path_messages{0U};
   std::uint64_t path_models_accepted{0U};
   std::uint64_t path_models_rejected{0U};
+  std::uint64_t duplicate_suppression_candidates{0U};
+  std::uint64_t duplicate_suppressed{0U};
+  std::uint64_t robust_size_accepted{0U};
+  std::uint64_t soft_boundary_centers_applied{0U};
+  std::uint64_t offline_reference_bias_corrections_applied{0U};
+  double operational_center_shift_sum_m{0.0};
+  double operational_center_shift_max_m{0.0};
   std::uint64_t detections{0U};
   std::uint64_t reference_selected{0U};
   std::uint64_t variance_selected{0U};
@@ -223,9 +229,9 @@ public:
     // The timeout must advance with ROS time.  A wall timer would expire while
     // a rosbag is paused or slowed down and would publish an empty detection
     // before the causally-later odometry sample is replayed.
-    pending_cloud_timer_ =
-        create_timer(std::chrono::milliseconds(2),
-                     [this]() { drain_pending_clouds(false); });
+    pending_cloud_timer_ = create_timer(std::chrono::milliseconds(2), [this]() {
+      drain_pending_clouds(false);
+    });
     const auto &stats = map_index_.stats();
     RCLCPP_INFO(
         get_logger(),
@@ -296,9 +302,36 @@ private:
         declare_parameter<double>("estimator.variance_search_step_deg", 1.0);
     config.variance_search_step_rad =
         search_step_deg * 3.14159265358979323846 / 180.0;
+    config.robust_size_gate_enabled =
+        declare_parameter<bool>("estimator.robust_size_gate_enabled", true);
+    config.robust_size_trim_fraction = declare_parameter<double>(
+        "estimator.robust_size_trim_fraction", 0.02);
+    config.robust_size_hard_cap_scale = declare_parameter<double>(
+        "estimator.robust_size_hard_cap_scale", 1.10);
     config.ego_rear_to_cg_x_m =
         declare_parameter<double>("estimator.ego_rear_to_cg_x_m", 1.248);
+    config.soft_boundary_center_enabled =
+        declare_parameter<bool>("estimator.soft_boundary_center_enabled", true);
+    config.offline_reference_bias_correction_enabled =
+        declare_parameter<bool>(
+            "estimator.offline_reference_bias_correction_enabled", true);
+    config.center_bias_min_range_m =
+        declare_parameter<double>("estimator.center_bias_min_range_m", 12.0);
+    config.center_bias_max_range_m =
+        declare_parameter<double>("estimator.center_bias_max_range_m", 100.0);
+    config.radial_bias_intercept_m = declare_parameter<double>(
+        "estimator.radial_bias_intercept_m", -0.9048396155951788);
+    config.radial_bias_slope = declare_parameter<double>(
+        "estimator.radial_bias_slope", 0.007439964410256283);
+    config.tangential_bias_intercept_m = declare_parameter<double>(
+        "estimator.tangential_bias_intercept_m", -0.11638297193265519);
+    config.tangential_bias_slope = declare_parameter<double>(
+        "estimator.tangential_bias_slope", 0.02439289343425735);
     estimator_config_ = config;
+    oriented_iou_nms_enabled_ =
+        declare_parameter<bool>("postprocess.oriented_iou_nms_enabled", true);
+    oriented_iou_threshold_ =
+        declare_parameter<double>("postprocess.oriented_iou_threshold", 0.10);
 
     detections_topic_ = declare_parameter<std::string>(
         "outputs.detections_topic", "/lidar_detection/vehicle_detections");
@@ -337,6 +370,43 @@ private:
     }
     if (base_frame_.empty() || map_frame_.empty() || ego_child_frame_.empty()) {
       throw std::invalid_argument("Stage B frame parameters must not be empty");
+    }
+    if (!std::isfinite(oriented_iou_threshold_) ||
+        oriented_iou_threshold_ <= 0.0 || oriented_iou_threshold_ > 1.0) {
+      throw std::invalid_argument(
+          "postprocess.oriented_iou_threshold must be in (0,1]");
+    }
+    const std::array<double, 6U> finite_center_bias_parameters{
+        estimator_config_.center_bias_min_range_m,
+        estimator_config_.center_bias_max_range_m,
+        estimator_config_.radial_bias_intercept_m,
+        estimator_config_.radial_bias_slope,
+        estimator_config_.tangential_bias_intercept_m,
+        estimator_config_.tangential_bias_slope};
+    if (!std::all_of(
+            finite_center_bias_parameters.begin(),
+            finite_center_bias_parameters.end(),
+            [](double value) { return std::isfinite(value); }) ||
+        estimator_config_.center_bias_min_range_m <= 0.0 ||
+        estimator_config_.center_bias_max_range_m <=
+            estimator_config_.center_bias_min_range_m) {
+      throw std::invalid_argument(
+          "estimator center-bias parameters must be finite with a positive "
+          "increasing range");
+    }
+    if (!std::isfinite(estimator_config_.robust_size_trim_fraction) ||
+        estimator_config_.robust_size_trim_fraction <= 0.0 ||
+        estimator_config_.robust_size_trim_fraction >= 0.5 ||
+        !std::isfinite(estimator_config_.robust_size_hard_cap_scale) ||
+        estimator_config_.robust_size_hard_cap_scale <= 1.0) {
+      throw std::invalid_argument(
+          "estimator robust-size trim must be in (0,0.5) and hard cap above "
+          "one");
+    }
+    if (estimator_config_.offline_reference_bias_correction_enabled &&
+        !estimator_config_.soft_boundary_center_enabled) {
+      throw std::invalid_argument(
+          "offline-reference bias requires the soft boundary center");
     }
   }
 
@@ -392,8 +462,7 @@ private:
         });
     // Match race_common's reliable/transient-local boundary publisher so a
     // detector started after the publisher still receives the latched model.
-    const auto path_qos =
-        rclcpp::QoS(10U).reliable().transient_local();
+    const auto path_qos = rclcpp::QoS(10U).reliable().transient_local();
     actual_path_subscription_ = create_subscription<nav_msgs::msg::Path>(
         actual_path_topic_, path_qos,
         [this](nav_msgs::msg::Path::ConstSharedPtr path) {
@@ -621,9 +690,8 @@ private:
       const bool odometry_reached_stamp =
           !odometry_buffer_.empty() &&
           odometry_buffer_.back().stamp_ns >= cloud_stamp_ns;
-      const bool timed_out =
-          now_ros_ns >= front.received_ros_ns &&
-          now_ros_ns - front.received_ros_ns >= timeout_ns;
+      const bool timed_out = now_ros_ns >= front.received_ros_ns &&
+                             now_ros_ns - front.received_ros_ns >= timeout_ns;
       if (!force && !odometry_reached_stamp && !timed_out) {
         break;
       }
@@ -745,7 +813,58 @@ private:
                 adapter_stats = adapted.stats;
                 estimation =
                     track_model->estimator->estimate(adapted.clusters, *ego);
+                estimation.stats.duplicate_suppression_candidates =
+                    estimation.detections.size();
+                if (oriented_iou_nms_enabled_) {
+                  estimation.detections = suppress_duplicate_detections(
+                      estimation.detections, estimator_config_.vehicle_length_m,
+                      estimator_config_.vehicle_width_m,
+                      oriented_iou_threshold_,
+                      &estimation.stats.duplicate_suppressed);
+                }
+                estimation.stats.soft_boundary_centers_applied =
+                    estimator_config_.soft_boundary_center_enabled
+                        ? estimation.detections.size()
+                        : 0U;
+                std::vector<Point2d> hard_centers;
+                hard_centers.reserve(estimation.detections.size());
+                for (const auto &detection : estimation.detections) {
+                  hard_centers.push_back(Point2d{detection.pose_in_base.x,
+                                                 detection.pose_in_base.y});
+                }
+                estimation.stats.offline_reference_bias_corrections_applied =
+                    track_model->estimator->finalize_retained_detections(
+                        estimation.detections, *ego);
+                for (std::size_t index = 0U;
+                     index < estimation.detections.size(); ++index) {
+                  const double shift_m =
+                      std::hypot(estimation.detections[index].pose_in_base.x -
+                                     hard_centers[index].x,
+                                 estimation.detections[index].pose_in_base.y -
+                                     hard_centers[index].y);
+                  estimation.stats.operational_center_shift_sum_m += shift_m;
+                  estimation.stats.operational_center_shift_max_m =
+                      std::max(
+                          estimation.stats.operational_center_shift_max_m,
+                          shift_m);
+                }
                 ++counters_.processed_frames;
+                counters_.duplicate_suppression_candidates +=
+                    estimation.stats.duplicate_suppression_candidates;
+                counters_.duplicate_suppressed +=
+                    estimation.stats.duplicate_suppressed;
+                counters_.robust_size_accepted +=
+                    estimation.stats.accepted_robust_size;
+                counters_.soft_boundary_centers_applied +=
+                    estimation.stats.soft_boundary_centers_applied;
+                counters_.offline_reference_bias_corrections_applied +=
+                    estimation.stats
+                        .offline_reference_bias_corrections_applied;
+                counters_.operational_center_shift_sum_m +=
+                    estimation.stats.operational_center_shift_sum_m;
+                counters_.operational_center_shift_max_m =
+                    std::max(counters_.operational_center_shift_max_m,
+                             estimation.stats.operational_center_shift_max_m);
                 counters_.detections += estimation.detections.size();
                 counters_.reference_selected +=
                     estimation.stats.reference_selected;
@@ -892,17 +1011,15 @@ private:
       const double half_length = 0.5 * estimator_config_.vehicle_length_m;
       const double half_width = 0.5 * estimator_config_.vehicle_width_m;
       const std::array<Point2d, 5U> corners{
-          Point2d{half_length, half_width},
-          Point2d{half_length, -half_width},
-          Point2d{-half_length, -half_width},
-          Point2d{-half_length, half_width},
+          Point2d{half_length, half_width}, Point2d{half_length, -half_width},
+          Point2d{-half_length, -half_width}, Point2d{-half_length, half_width},
           Point2d{half_length, half_width}};
       for (const auto &corner : corners) {
         geometry_msgs::msg::Point point;
-        point.x = detection.pose_in_base.x + cosine * corner.x -
-                  sine * corner.y;
-        point.y = detection.pose_in_base.y + sine * corner.x +
-                  cosine * corner.y;
+        point.x =
+            detection.pose_in_base.x + cosine * corner.x - sine * corner.y;
+        point.y =
+            detection.pose_in_base.y + sine * corner.x + cosine * corner.y;
         point.z = 0.0;
         box.points.push_back(point);
       }
@@ -1001,11 +1118,9 @@ private:
     add_value(status, "ros_time_epoch_resets",
               value_string(counters_.ros_time_epoch_resets));
     add_value(status, "pending_clouds_discarded_on_epoch_reset",
-              value_string(
-                  counters_.pending_clouds_discarded_on_epoch_reset));
+              value_string(counters_.pending_clouds_discarded_on_epoch_reset));
     add_value(status, "pending_clouds_finalized_on_epoch_reset",
-              value_string(
-                  counters_.pending_clouds_finalized_on_epoch_reset));
+              value_string(counters_.pending_clouds_finalized_on_epoch_reset));
     add_value(status, "pending_timeout_clock", "ROS_TIME");
     add_value(status, "path_messages", value_string(counters_.path_messages));
     add_value(status, "path_models_accepted",
@@ -1040,6 +1155,17 @@ private:
     add_value(status, "rejected_non_finite",
               value_string(estimation.rejected_non_finite));
     add_value(status, "rejected_size", value_string(estimation.rejected_size));
+    add_value(status, "robust_size_gate_enabled",
+              estimator_config_.robust_size_gate_enabled ? "true" : "false");
+    add_value(status, "robust_size_quantile_method", "linear");
+    add_value(status, "robust_size_trim_fraction",
+              value_string(estimator_config_.robust_size_trim_fraction));
+    add_value(status, "robust_size_hard_cap_scale",
+              value_string(estimator_config_.robust_size_hard_cap_scale));
+    add_value(status, "robust_size_accepted_frame",
+              value_string(estimation.accepted_robust_size));
+    add_value(status, "robust_size_accepted_total",
+              value_string(counters_.robust_size_accepted));
     add_value(status, "rejected_track",
               value_string(estimation.rejected_track));
     add_value(status, "rejected_pose_fit",
@@ -1048,6 +1174,77 @@ private:
               value_string(estimation.reference_selected));
     add_value(status, "variance_selected_frame",
               value_string(estimation.variance_selected));
+    add_value(status, "duplicate_suppression_enabled",
+              oriented_iou_nms_enabled_ ? "true" : "false");
+    add_value(status, "duplicate_suppression_policy",
+              "fixed_planar_oriented_iou");
+    add_value(status, "duplicate_oriented_iou_threshold",
+              value_string(oriented_iou_threshold_));
+    add_value(status, "duplicate_suppression_candidates_frame",
+              value_string(estimation.duplicate_suppression_candidates));
+    add_value(status, "duplicate_suppressed_frame",
+              value_string(estimation.duplicate_suppressed));
+    add_value(status, "duplicate_suppression_candidates_total",
+              value_string(counters_.duplicate_suppression_candidates));
+    add_value(status, "duplicate_suppressed_total",
+              value_string(counters_.duplicate_suppressed));
+    add_value(status, "soft_boundary_center_policy",
+              "inverse_l2_boundary_evidence_after_hard_nms");
+    add_value(status, "soft_boundary_center_enabled",
+              estimator_config_.soft_boundary_center_enabled ? "true"
+                                                              : "false");
+    add_value(status, "soft_boundary_centers_applied_frame",
+              value_string(estimation.soft_boundary_centers_applied));
+    add_value(status, "soft_boundary_centers_applied_total",
+              value_string(counters_.soft_boundary_centers_applied));
+    add_value(status, "offline_reference_bias_correction_enabled",
+              estimator_config_.offline_reference_bias_correction_enabled
+                  ? "true"
+                  : "false");
+    add_value(status, "offline_reference_bias_model",
+              "radial_tangential_linear_range");
+    add_value(status, "offline_reference_bias_range_policy",
+              "smoothstep_from_origin_then_clamped_fit_range");
+    add_value(status, "center_bias_min_range_m",
+              value_string(estimator_config_.center_bias_min_range_m));
+    add_value(status, "center_bias_max_range_m",
+              value_string(estimator_config_.center_bias_max_range_m));
+    add_value(status, "radial_bias_intercept_m",
+              value_string(estimator_config_.radial_bias_intercept_m));
+    add_value(status, "radial_bias_slope",
+              value_string(estimator_config_.radial_bias_slope));
+    add_value(status, "tangential_bias_intercept_m",
+              value_string(estimator_config_.tangential_bias_intercept_m));
+    add_value(status, "tangential_bias_slope",
+              value_string(estimator_config_.tangential_bias_slope));
+    add_value(
+        status, "offline_reference_bias_corrections_applied_frame",
+        value_string(
+            estimation.offline_reference_bias_corrections_applied));
+    add_value(
+        status, "offline_reference_bias_corrections_applied_total",
+        value_string(
+            counters_.offline_reference_bias_corrections_applied));
+    const double frame_mean_center_shift_m =
+        estimation.soft_boundary_centers_applied == 0U
+            ? 0.0
+            : estimation.operational_center_shift_sum_m /
+                  static_cast<double>(
+                      estimation.soft_boundary_centers_applied);
+    const double total_mean_center_shift_m =
+        counters_.soft_boundary_centers_applied == 0U
+            ? 0.0
+            : counters_.operational_center_shift_sum_m /
+                  static_cast<double>(
+                      counters_.soft_boundary_centers_applied);
+    add_value(status, "operational_center_shift_mean_frame_m",
+              value_string(frame_mean_center_shift_m));
+    add_value(status, "operational_center_shift_max_frame_m",
+              value_string(estimation.operational_center_shift_max_m));
+    add_value(status, "operational_center_shift_mean_total_m",
+              value_string(total_mean_center_shift_m));
+    add_value(status, "operational_center_shift_max_total_m",
+              value_string(counters_.operational_center_shift_max_m));
     add_value(status, "detections_total", value_string(counters_.detections));
     add_value(status, "reference_selected_total",
               value_string(counters_.reference_selected));
@@ -1095,6 +1292,8 @@ private:
   double odometry_wait_timeout_s_{0.100};
   std::size_t pending_cloud_queue_size_{8U};
   VehiclePoseEstimationConfig estimator_config_;
+  bool oriented_iou_nms_enabled_{true};
+  double oriented_iou_threshold_{0.10};
 
   MapSurfaceIndex map_index_;
   StageAClusterAdapter cluster_adapter_;

@@ -81,10 +81,14 @@ Current `ros2 bag info`:
 - data is little-endian and includes explicit zero-depth/no-return samples.
 
 The decoded point `timestamp` is a per-frame offset, not Unix time. Its measured
-span is approximately `0..0.099 s`, which exposes the full scan duration even
-though Stage A follows the paper and does not deskew. The `sensor_id` field is
-zero in all three topics and is not a valid source identifier; topic/frame is
-the source authority.
+span is approximately `0..0.099 s`, which exposes the full scan duration.
+Unlike the paper, the Laguna runtime applies ego-motion deskew because the
+paper's small-relative-motion assumption is not supported by this dataset.
+This is a disclosed Laguna input-domain adaptation: each accepted point is
+transformed to the synchronized three-LiDAR capture midpoint using only EGO
+odometry. Target motion is not compensated, and a missing odometry bracket
+fails closed. The `sensor_id` field is zero in all three topics and is not a
+valid source identifier; topic/frame is the source authority.
 
 Measured point fields:
 
@@ -338,6 +342,22 @@ fitting, and the paper’s centerline-reference/variance-minimization dual
 heading estimator. Its accepted report measures detection range and pose
 errors against the eligible Laguna pose reference without calling the
 transponder-derived stream independent perception ground truth.
+
+The paper-aligned hard rectangle remains authoritative for REF/VAR selection,
+Equation (5), and tie-to-REF behavior. Laguna adds two explicitly operational
+post-processing steps after that estimator:
+
+- deterministic fixed-footprint oriented-IoU suppression removes overlapping
+  hypotheses caused by cross-sensor/cluster fragmentation; and
+- a soft boundary-evidence center plus frozen radial/tangential correction
+  reduces the geometric-center bias observed on development windows.
+
+The correction coefficients are fitted offline and frozen before sealed
+validation. Runtime code consumes only the point-cloud-derived rectangle
+evidence and EGO pose; it does not subscribe to `/transponder/in`,
+`/perception/tracked_objects`, a target ID, or any association result. These
+steps are Laguna engineering adaptations, not claims about the paper's
+Algorithm 5.
 
 Stage B has two explicitly separate verdicts. Its commit gate covers only
 observable engineering evidence: complete replay accounting, source/artifact

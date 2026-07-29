@@ -59,7 +59,7 @@ RAW_POSTROLL_S = 2.199588
 # at that instant loses the first volatile samples of a window.  Require the
 # expected publisher/subscriber graph to remain complete for this wall-time
 # interval while both players are paused.
-DECODED_ENDPOINT_STABILITY_S = 1.0
+DECODED_ENDPOINT_STABILITY_S = 2.5
 
 RAW_TOPICS = (
     "/localization/global/odom",
@@ -424,10 +424,10 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _segmentation_config_provenance(
-    path: Path | None,
+def _parameter_file_provenance(
+    path: Path | None, description: str
 ) -> dict[str, Any]:
-    """Resolve and hash an optional Stage-A parameter-file override."""
+    """Resolve and hash one optional ROS parameter-file override."""
 
     if path is None:
         return {
@@ -442,7 +442,7 @@ def _segmentation_config_provenance(
     resolved_path = path.resolve(strict=True)
     if not resolved_path.is_file():
         raise FileNotFoundError(
-            f"segmentation config is not a regular file: {resolved_path}"
+            f"{description} is not a regular file: {resolved_path}"
         )
     return {
         "selection": "explicit_override",
@@ -454,11 +454,26 @@ def _segmentation_config_provenance(
     }
 
 
+def _segmentation_config_provenance(
+    path: Path | None,
+) -> dict[str, Any]:
+    return _parameter_file_provenance(path, "segmentation config")
+
+
+def _vehicle_detection_config_provenance(
+    path: Path | None,
+) -> dict[str, Any]:
+    return _parameter_file_provenance(path, "vehicle detection config")
+
+
 def _stage_b_launch_command(
     segmentation_config: Mapping[str, Any],
+    vehicle_detection_config: Mapping[str, Any] | None = None,
 ) -> tuple[str, ...]:
     """Build the exact integrated Stage-A/Stage-B launch invocation."""
 
+    if vehicle_detection_config is None:
+        vehicle_detection_config = _vehicle_detection_config_provenance(None)
     command = [
         "ros2",
         "launch",
@@ -470,6 +485,11 @@ def _stage_b_launch_command(
         command.append(
             "stage_a_params_file:="
             + str(segmentation_config["resolved_path"])
+        )
+    if vehicle_detection_config["selection"] == "explicit_override":
+        command.append(
+            "stage_b_params_file:="
+            + str(vehicle_detection_config["resolved_path"])
         )
     return tuple(command)
 
@@ -488,7 +508,10 @@ def _window_provenance(window: Window) -> dict[str, Any]:
 def _capture_report(
     arguments: argparse.Namespace,
     segmentation_config: Mapping[str, Any],
+    vehicle_detection_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if vehicle_detection_config is None:
+        vehicle_detection_config = _vehicle_detection_config_provenance(None)
     repository = arguments.repository.resolve()
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
@@ -509,18 +532,29 @@ def _capture_report(
         },
         "runtime_binding": {
             "segmentation_config": dict(segmentation_config),
+            "vehicle_detection_config": dict(vehicle_detection_config),
             "launch_command": list(
-                _stage_b_launch_command(segmentation_config)
+                _stage_b_launch_command(
+                    segmentation_config, vehicle_detection_config
+                )
             ),
             "parameter_transport": (
                 "laguna_detection.launch.py stage_a_params_file -> "
                 "laguna_segmentation.launch.py params_file -> "
-                "segmentation_node --ros-args --params-file"
+                "segmentation_node --ros-args --params-file; "
+                "laguna_detection.launch.py stage_b_params_file -> "
+                "vehicle_detection_node --ros-args --params-file"
             ),
             "replay_clock_headroom_s": PREFILL_CLOCK_HEADROOM_S,
             "replay_clock_headroom_contract": (
                 "decoded scan-start stamp + complete 99.2 ms scan + future "
                 "odometry bracket; offline replay adapter only"
+            ),
+            "decoded_endpoint_stability_s": DECODED_ENDPOINT_STABILITY_S,
+            "decoded_endpoint_stability_contract": (
+                "all three rosbag publishers and Stage A subscriptions remain "
+                "visible while both players are paused before volatile "
+                "PointCloud2 release"
             ),
             "recorded_visualization_topics": list(VISUALIZATION_TOPICS),
         },
@@ -637,6 +671,14 @@ def argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--stage-b-config",
+        type=Path,
+        help=(
+            "optional Stage-B parameter file; resolved and passed through "
+            "laguna_detection.launch.py as stage_b_params_file"
+        ),
+    )
+    parser.add_argument(
         "--output-report",
         type=Path,
         help=(
@@ -652,6 +694,7 @@ def run(
     arguments: argparse.Namespace,
     *,
     segmentation_config: Mapping[str, Any] | None = None,
+    vehicle_detection_config: Mapping[str, Any] | None = None,
 ) -> dict[str, int]:
     repository = arguments.repository.resolve()
     output = arguments.output.resolve()
@@ -661,6 +704,10 @@ def run(
     if segmentation_config is None:
         segmentation_config = _segmentation_config_provenance(
             getattr(arguments, "segmentation_config", None)
+        )
+    if vehicle_detection_config is None:
+        vehicle_detection_config = _vehicle_detection_config_provenance(
+            getattr(arguments, "stage_b_config", None)
         )
     if output.exists():
         raise FileExistsError(f"refusing to overwrite result: {output}")
@@ -702,7 +749,9 @@ def run(
 
         launch_log = log_directory / "launch.log"
         launch = ManagedProcess(
-            _stage_b_launch_command(segmentation_config),
+            _stage_b_launch_command(
+                segmentation_config, vehicle_detection_config
+            ),
             launch_log,
             environment,
         )
@@ -826,10 +875,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         segmentation_config = _segmentation_config_provenance(
             arguments.segmentation_config
         )
-        report = _capture_report(arguments, segmentation_config)
+        if arguments.stage_b_config is None:
+            raise ValueError(
+                "--stage-b-config is required for an accepted capture so the "
+                "exact detector parameters can be hashed"
+            )
+        vehicle_detection_config = _vehicle_detection_config_provenance(
+            arguments.stage_b_config
+        )
+        report = _capture_report(
+            arguments, segmentation_config, vehicle_detection_config
+        )
         counts = run(
             arguments,
             segmentation_config=segmentation_config,
+            vehicle_detection_config=vehicle_detection_config,
         )
     except Exception as error:
         if arguments.output_report is not None:
@@ -844,6 +904,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "segmentation_config_original_path": (
                         str(arguments.segmentation_config)
                         if arguments.segmentation_config is not None
+                        else None
+                    ),
+                    "vehicle_detection_config_original_path": (
+                        str(arguments.stage_b_config)
+                        if arguments.stage_b_config is not None
                         else None
                     ),
                 }

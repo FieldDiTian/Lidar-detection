@@ -3,10 +3,12 @@
 
 The manifest is intentionally independent of the acceptance report.  It binds
 the complete rosbag directory, the exact nine Stage-A/Stage-B output streams,
-and their shared 960-frame semantic-stamp sequence.  The three headerless
-latency streams are bound by their one-message-per-frame ordinal association
-to the six stamped streams; this is recorded explicitly rather than pretending
-that ``std_msgs/Float64`` contains a ROS header.
+and their shared semantic-stamp sequence. Formal acceptance defaults to
+960 frames in eight windows; explicit fresh-validation layouts are recorded
+in the manifest. The three headerless latency streams are bound by their
+one-message-per-frame ordinal association to the six stamped streams; this is
+recorded explicitly rather than pretending that ``std_msgs/Float64`` contains
+a ROS header.
 """
 
 from __future__ import annotations
@@ -42,6 +44,12 @@ EXPECTED_TOPICS = {
     "/lidar_detection/vehicle_detection_latency_ms": "std_msgs/msg/Float64",
     "/lidar_detection/vehicle_detection_total_latency_ms":
         "std_msgs/msg/Float64",
+}
+ALLOWED_AUXILIARY_TOPICS = {
+    "/lidar_detection/cluster_markers":
+        "visualization_msgs/msg/MarkerArray",
+    "/lidar_detection/non_ground_points": "sensor_msgs/msg/PointCloud2",
+    "/lidar_detection/segmented_points": "sensor_msgs/msg/PointCloud2",
 }
 HEADERLESS_TOPICS = frozenset(
     {
@@ -297,23 +305,54 @@ def read_result_records(
 def semantic_contract(
     records: Sequence[tuple[str, int | None]],
     topic_types: Mapping[str, str],
+    *,
+    expected_frames: int = EXPECTED_FRAMES,
+    expected_windows: int = EXPECTED_WINDOWS,
+    expected_frames_per_window: int = EXPECTED_FRAMES_PER_WINDOW,
 ) -> dict[str, Any]:
     """Validate and bind the nine streams to one semantic-stamp sequence."""
 
+    if expected_frames <= 0 or expected_windows <= 0 or (
+        expected_frames_per_window <= 0
+    ):
+        raise ValueError("expected frame/window counts must be positive")
+    if expected_windows * expected_frames_per_window != expected_frames:
+        raise ValueError(
+            "expected_frames must equal expected_windows times "
+            "expected_frames_per_window"
+        )
     failures: list[str] = []
     observed_lidar_topics = sorted(
         topic for topic in topic_types if topic.startswith("/lidar_detection/")
     )
-    if observed_lidar_topics != sorted(EXPECTED_TOPICS):
+    allowed_lidar_topics = set(EXPECTED_TOPICS) | set(
+        ALLOWED_AUXILIARY_TOPICS
+    )
+    unexpected_lidar_topics = sorted(
+        set(observed_lidar_topics) - allowed_lidar_topics
+    )
+    if unexpected_lidar_topics:
         failures.append(
-            "unexpected /lidar_detection topic set: "
-            f"{observed_lidar_topics!r}"
+            "unexpected /lidar_detection topics: "
+            f"{unexpected_lidar_topics!r}"
         )
     for topic, expected_type in EXPECTED_TOPICS.items():
         if topic_types.get(topic) != expected_type:
             failures.append(
                 f"{topic} type={topic_types.get(topic)!r}, "
                 f"expected {expected_type!r}"
+            )
+    observed_auxiliary_topics = {
+        topic: topic_types[topic]
+        for topic in sorted(ALLOWED_AUXILIARY_TOPICS)
+        if topic in topic_types
+    }
+    for topic, observed_type in observed_auxiliary_topics.items():
+        expected_type = ALLOWED_AUXILIARY_TOPICS[topic]
+        if observed_type != expected_type:
+            failures.append(
+                f"{topic} type={observed_type!r}, "
+                f"expected auxiliary type {expected_type!r}"
             )
 
     stamps: dict[str, list[int]] = defaultdict(list)
@@ -326,17 +365,17 @@ def semantic_contract(
             stamps[topic].append(int(stamp))
 
     for topic in EXPECTED_TOPICS:
-        if counts[topic] != EXPECTED_FRAMES:
+        if counts[topic] != expected_frames:
             failures.append(
                 f"{topic} has {counts[topic]} messages, "
-                f"expected {EXPECTED_FRAMES}"
+                f"expected {expected_frames}"
             )
 
     reference = stamps.get(REFERENCE_TOPIC, [])
-    if len(reference) != EXPECTED_FRAMES:
+    if len(reference) != expected_frames:
         failures.append(
             f"reference topic has {len(reference)} semantic stamps, "
-            f"expected {EXPECTED_FRAMES}"
+            f"expected {expected_frames}"
         )
     if len(set(reference)) != len(reference):
         failures.append("reference semantic stamps are not unique")
@@ -383,22 +422,29 @@ def semantic_contract(
                 "frame_count": len(window_stamps),
             }
         )
-    if len(windows) != EXPECTED_WINDOWS:
+    if len(windows) != expected_windows:
         failures.append(
             f"semantic stamps form {len(windows)} windows, "
-            f"expected {EXPECTED_WINDOWS}"
+            f"expected {expected_windows}"
         )
     if any(
-        window["frame_count"] != EXPECTED_FRAMES_PER_WINDOW
+        window["frame_count"] != expected_frames_per_window
         for window in windows
     ):
         failures.append(
             "semantic windows do not each contain "
-            f"{EXPECTED_FRAMES_PER_WINDOW} frames"
+            f"{expected_frames_per_window} frames"
         )
 
     return {
+        "expected_frame_count": expected_frames,
+        "expected_window_count": expected_windows,
+        "expected_frames_per_window": expected_frames_per_window,
         "expected_topics": dict(sorted(EXPECTED_TOPICS.items())),
+        "allowed_auxiliary_topics": dict(
+            sorted(ALLOWED_AUXILIARY_TOPICS.items())
+        ),
+        "observed_auxiliary_topics": observed_auxiliary_topics,
         "topic_counts": {
             topic: counts[topic] for topic in sorted(EXPECTED_TOPICS)
         },
@@ -445,12 +491,21 @@ def build_result_manifest(
     *,
     records: Sequence[tuple[str, int | None]] | None = None,
     topic_types: Mapping[str, str] | None = None,
+    expected_frames: int = EXPECTED_FRAMES,
+    expected_windows: int = EXPECTED_WINDOWS,
+    expected_frames_per_window: int = EXPECTED_FRAMES_PER_WINDOW,
 ) -> dict[str, Any]:
     bag_path = bag_path.resolve()
     if records is None or topic_types is None:
         records, topic_types = read_result_records(bag_path)
     identity = directory_identity(bag_path)
-    contract = semantic_contract(records, topic_types)
+    contract = semantic_contract(
+        records,
+        topic_types,
+        expected_frames=expected_frames,
+        expected_windows=expected_windows,
+        expected_frames_per_window=expected_frames_per_window,
+    )
     return {
         "schema_version": 1,
         "artifact_kind": "stage_b_canonical_result_manifest",
@@ -472,13 +527,31 @@ def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--result-bag", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--expected-frames", type=int, default=EXPECTED_FRAMES
+    )
+    parser.add_argument(
+        "--expected-windows", type=int, default=EXPECTED_WINDOWS
+    )
+    parser.add_argument(
+        "--expected-frames-per-window",
+        type=int,
+        default=EXPECTED_FRAMES_PER_WINDOW,
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = argument_parser().parse_args(argv)
     try:
-        report = build_result_manifest(arguments.result_bag)
+        report = build_result_manifest(
+            arguments.result_bag,
+            expected_frames=arguments.expected_frames,
+            expected_windows=arguments.expected_windows,
+            expected_frames_per_window=(
+                arguments.expected_frames_per_window
+            ),
+        )
         arguments.output.parent.mkdir(parents=True, exist_ok=True)
         arguments.output.write_text(
             json.dumps(report, indent=2, sort_keys=True) + "\n",

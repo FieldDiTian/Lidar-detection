@@ -70,10 +70,8 @@ bool point_on_segment(const Point2d &point, const Point2d &first,
 bool point_in_polygon_indexed(const Point2d &point,
                               const std::vector<Point2d> &polygon,
                               const SegmentTree &segments,
-                              const Point2d &minimum,
-                              const Point2d &maximum) {
-  if (polygon.size() < 3U ||
-      point.x < minimum.x - kPolygonIndexTolerance ||
+                              const Point2d &minimum, const Point2d &maximum) {
+  if (polygon.size() < 3U || point.x < minimum.x - kPolygonIndexTolerance ||
       point.x > maximum.x + kPolygonIndexTolerance ||
       point.y < minimum.y - kPolygonIndexTolerance ||
       point.y > maximum.y + kPolygonIndexTolerance) {
@@ -197,6 +195,105 @@ Point2d base_to_map(const Point2d &point_in_base,
       ego_cg_pose_in_map.y + sine * x_from_cg + cosine * point_in_base.y};
 }
 
+std::array<Point2d, 4U> rectangle_corners(const Pose2d &pose, double length_m,
+                                          double width_m) {
+  const double cosine = std::cos(pose.yaw);
+  const double sine = std::sin(pose.yaw);
+  const double half_length = 0.5 * length_m;
+  const double half_width = 0.5 * width_m;
+  const auto transform = [&](double longitudinal, double lateral) {
+    return Point2d{pose.x + cosine * longitudinal - sine * lateral,
+                   pose.y + sine * longitudinal + cosine * lateral};
+  };
+  return {
+      transform(-half_length, -half_width),
+      transform(half_length, -half_width),
+      transform(half_length, half_width),
+      transform(-half_length, half_width),
+  };
+}
+
+Point2d line_intersection(const Point2d &start, const Point2d &end,
+                          const Point2d &first, const Point2d &second) {
+  const double direction_x = end.x - start.x;
+  const double direction_y = end.y - start.y;
+  const double edge_x = second.x - first.x;
+  const double edge_y = second.y - first.y;
+  const double denominator = direction_x * edge_y - direction_y * edge_x;
+  if (std::abs(denominator) < 1.0e-14) {
+    return end;
+  }
+  const double fraction =
+      ((first.x - start.x) * edge_y - (first.y - start.y) * edge_x) /
+      denominator;
+  return Point2d{start.x + fraction * direction_x,
+                 start.y + fraction * direction_y};
+}
+
+std::vector<Point2d>
+clip_convex_polygon(std::vector<Point2d> subject,
+                    const std::array<Point2d, 4U> &clipper) {
+  constexpr double kInsideTolerance = 1.0e-10;
+  for (std::size_t edge = 0U; edge < clipper.size(); ++edge) {
+    const auto &first = clipper[edge];
+    const auto &second = clipper[(edge + 1U) % clipper.size()];
+    const auto input = std::move(subject);
+    subject.clear();
+    if (input.empty()) {
+      break;
+    }
+    auto start = input.back();
+    bool start_inside = cross(first, second, start) >= -kInsideTolerance;
+    for (const auto &end : input) {
+      const bool end_inside = cross(first, second, end) >= -kInsideTolerance;
+      if (end_inside) {
+        if (!start_inside) {
+          subject.push_back(line_intersection(start, end, first, second));
+        }
+        subject.push_back(end);
+      } else if (start_inside) {
+        subject.push_back(line_intersection(start, end, first, second));
+      }
+      start = end;
+      start_inside = end_inside;
+    }
+  }
+  return subject;
+}
+
+double polygon_area(const std::vector<Point2d> &polygon) {
+  if (polygon.size() < 3U) {
+    return 0.0;
+  }
+  double doubled_area = 0.0;
+  for (std::size_t index = 0U; index < polygon.size(); ++index) {
+    const auto &first = polygon[index];
+    const auto &second = polygon[(index + 1U) % polygon.size()];
+    doubled_area += first.x * second.y - first.y * second.x;
+  }
+  return 0.5 * std::abs(doubled_area);
+}
+
+double finite_or(double value, double fallback) {
+  return std::isfinite(value) ? value : fallback;
+}
+
+double linear_quantile(std::vector<double> values, double probability) {
+  const double position =
+      probability * static_cast<double>(values.size() - 1U);
+  const auto lower = static_cast<std::size_t>(std::floor(position));
+  const auto upper = static_cast<std::size_t>(std::ceil(position));
+  std::nth_element(values.begin(), values.begin() + lower, values.end());
+  const double lower_value = values[lower];
+  if (lower == upper) {
+    return lower_value;
+  }
+  std::nth_element(values.begin(), values.begin() + upper, values.end());
+  const double upper_value = values[upper];
+  const double fraction = position - static_cast<double>(lower);
+  return lower_value + fraction * (upper_value - lower_value);
+}
+
 void validate_config(const VehiclePoseEstimationConfig &config) {
   const std::array<double, 3U> positive_values{config.vehicle_length_m,
                                                config.vehicle_width_m,
@@ -210,13 +307,37 @@ void validate_config(const VehiclePoseEstimationConfig &config) {
   if (!std::isfinite(config.track_margin_m) || config.track_margin_m < 0.0 ||
       !std::isfinite(config.fixed_rectangle_inlier_margin_m) ||
       config.fixed_rectangle_inlier_margin_m < 0.0 ||
-      !std::isfinite(config.ego_rear_to_cg_x_m)) {
+      !std::isfinite(config.robust_size_trim_fraction) ||
+      !std::isfinite(config.robust_size_hard_cap_scale) ||
+      !std::isfinite(config.ego_rear_to_cg_x_m) ||
+      !std::isfinite(config.center_bias_min_range_m) ||
+      !std::isfinite(config.center_bias_max_range_m) ||
+      !std::isfinite(config.radial_bias_intercept_m) ||
+      !std::isfinite(config.radial_bias_slope) ||
+      !std::isfinite(config.tangential_bias_intercept_m) ||
+      !std::isfinite(config.tangential_bias_slope)) {
     throw std::invalid_argument(
-        "margins must be finite/non-negative and CG offset finite");
+        "margins, CG offset, and center-bias parameters must be finite");
   }
   if (config.variance_search_step_rad >= kHalfPi) {
     throw std::invalid_argument(
         "variance_search_step_rad must be smaller than pi/2");
+  }
+  if (config.robust_size_trim_fraction <= 0.0 ||
+      config.robust_size_trim_fraction >= 0.5 ||
+      config.robust_size_hard_cap_scale <= 1.0) {
+    throw std::invalid_argument(
+        "robust size trim must be in (0,0.5) and hard cap above one");
+  }
+  if (config.center_bias_min_range_m <= 0.0 ||
+      config.center_bias_max_range_m <= config.center_bias_min_range_m) {
+    throw std::invalid_argument(
+        "center-bias range must be positive and strictly increasing");
+  }
+  if (config.offline_reference_bias_correction_enabled &&
+      !config.soft_boundary_center_enabled) {
+    throw std::invalid_argument(
+        "offline-reference bias requires the soft boundary center");
   }
 }
 
@@ -314,8 +435,8 @@ void TrackSurfaceModel::set_boundaries(const std::vector<Point2d> &left,
   for (std::size_t current = 0U; current < left_.size(); ++current) {
     const std::size_t previous =
         current == 0U ? left_.size() - 1U : current - 1U;
-    left_segments.emplace_back(
-        boost_segment(left_[previous], left_[current]), current);
+    left_segments.emplace_back(boost_segment(left_[previous], left_[current]),
+                               current);
     right_segments.emplace_back(
         boost_segment(right_[previous], right_[current]), current);
   }
@@ -366,8 +487,8 @@ TrackProjection TrackSurfaceModel::project(const Point2d &point,
   }
   const BoostPoint query_point = boost_point(point);
   std::vector<IndexedSegment> nearest_seed;
-  spatial_index_->centerline_segments.query(
-      bgi::nearest(query_point, 1U), std::back_inserter(nearest_seed));
+  spatial_index_->centerline_segments.query(bgi::nearest(query_point, 1U),
+                                            std::back_inserter(nearest_seed));
   if (nearest_seed.empty()) {
     return {};
   }
@@ -386,8 +507,7 @@ TrackProjection TrackSurfaceModel::project(const Point2d &point,
                  point.y + seed_distance + kPolygonIndexTolerance}};
   std::vector<IndexedSegment> candidate_segments;
   spatial_index_->centerline_segments.query(
-      bgi::intersects(candidate_box),
-      std::back_inserter(candidate_segments));
+      bgi::intersects(candidate_box), std::back_inserter(candidate_segments));
   std::sort(candidate_segments.begin(), candidate_segments.end(),
             [](const auto &first, const auto &second) {
               return first.second < second.second;
@@ -448,15 +568,15 @@ TrackProjection TrackSurfaceModel::project(const Point2d &point,
   projection.signed_lateral_m = signed_lateral;
   projection.center_distance_m = std::sqrt(nearest_squared);
   const bool inside_track_surface =
-      closed_
-          ? point_in_polygon_indexed(
-                point, left_, spatial_index_->left_segments,
-                spatial_index_->left_minimum, spatial_index_->left_maximum) !=
-                point_in_polygon_indexed(
-                    point, right_, spatial_index_->right_segments,
-                    spatial_index_->right_minimum,
-                    spatial_index_->right_maximum)
-          : std::abs(signed_lateral) <= half_width;
+      closed_ ? point_in_polygon_indexed(point, left_,
+                                         spatial_index_->left_segments,
+                                         spatial_index_->left_minimum,
+                                         spatial_index_->left_maximum) !=
+                    point_in_polygon_indexed(point, right_,
+                                             spatial_index_->right_segments,
+                                             spatial_index_->right_minimum,
+                                             spatial_index_->right_maximum)
+              : std::abs(signed_lateral) <= half_width;
   projection.inside =
       inside_track_surface ||
       (margin_m > 0.0 && std::abs(signed_lateral) <= half_width + margin_m);
@@ -645,10 +765,42 @@ FixedRectangleFit place_fixed_rectangle(const std::vector<Point2d> &points,
   // REF/VAR comparison.
   const bool u_corner_is_min = u_to_min_squared <= u_to_max_squared;
   const bool v_corner_is_min = v_to_min_squared <= v_to_max_squared;
-  const double candidate_u = u_corner_is_min ? *minimum_u + 0.5 * length_m
-                                             : *maximum_u - 0.5 * length_m;
+  const double minimum_corner_u = *minimum_u + 0.5 * length_m;
+  const double maximum_corner_u = *maximum_u - 0.5 * length_m;
+  const double minimum_corner_v = *minimum_v + 0.5 * width_m;
+  const double maximum_corner_v = *maximum_v - 0.5 * width_m;
+  const double candidate_u =
+      u_corner_is_min ? minimum_corner_u : maximum_corner_u;
   const double candidate_v =
-      v_corner_is_min ? *minimum_v + 0.5 * width_m : *maximum_v - 0.5 * width_m;
+      v_corner_is_min ? minimum_corner_v : maximum_corner_v;
+
+  // Hard argmin changes the inferred center by almost a full vehicle length
+  // when sparse boundary evidence crosses a tie. Preserve that hard corner
+  // for the paper's inlier comparison and for NMS, while also computing a
+  // continuous inverse-L2 blend for the operational output center. Equal
+  // evidence falls back to the observed midpoint.
+  const double u_to_min_norm = std::sqrt(u_to_min_squared);
+  const double u_to_max_norm = std::sqrt(u_to_max_squared);
+  const double v_to_min_norm = std::sqrt(v_to_min_squared);
+  const double v_to_max_norm = std::sqrt(v_to_max_squared);
+  const auto soft_axis_center = [](double minimum_corner,
+                                   double maximum_corner,
+                                   double distance_to_min_norm,
+                                   double distance_to_max_norm) {
+    const double norm_sum = distance_to_min_norm + distance_to_max_norm;
+    if (norm_sum <= kEpsilon) {
+      return 0.5 * (minimum_corner + maximum_corner);
+    }
+    return (distance_to_max_norm * minimum_corner +
+            distance_to_min_norm * maximum_corner) /
+           norm_sum;
+  };
+  const double soft_u =
+      soft_axis_center(minimum_corner_u, maximum_corner_u, u_to_min_norm,
+                       u_to_max_norm);
+  const double soft_v =
+      soft_axis_center(minimum_corner_v, maximum_corner_v, v_to_min_norm,
+                       v_to_max_norm);
 
   FixedRectangleFit fit;
   fit.valid = true;
@@ -657,6 +809,9 @@ FixedRectangleFit place_fixed_rectangle(const std::vector<Point2d> &points,
   fit.width = width_m;
   fit.center = Point2d{cosine * candidate_u - sine * candidate_v,
                        sine * candidate_u + cosine * candidate_v};
+  fit.soft_boundary_center =
+      Point2d{cosine * soft_u - sine * soft_v,
+              sine * soft_u + cosine * soft_v};
   double outside_squared_sum = 0.0;
   double edge_distance_sum = 0.0;
   for (std::size_t index = 0U; index < points.size(); ++index) {
@@ -676,6 +831,156 @@ FixedRectangleFit place_fixed_rectangle(const std::vector<Point2d> &points,
   fit.mean_outside_squared_m2 = outside_squared_sum / points.size();
   fit.mean_edge_distance_m = edge_distance_sum / points.size();
   return fit;
+}
+
+double trimmed_longest_planar_span(const std::vector<Point2d> &points,
+                                   double yaw, double trim_fraction) {
+  if (points.empty() ||
+      !std::all_of(points.begin(), points.end(),
+                   [](const Point2d &point) { return finite(point); }) ||
+      !std::isfinite(yaw) || !std::isfinite(trim_fraction) ||
+      trim_fraction <= 0.0 || trim_fraction >= 0.5) {
+    throw std::invalid_argument(
+        "trimmed span requires finite points/yaw and trim in (0,0.5)");
+  }
+  const double cosine = std::cos(yaw);
+  const double sine = std::sin(yaw);
+  std::vector<double> longitudinal;
+  std::vector<double> lateral;
+  longitudinal.reserve(points.size());
+  lateral.reserve(points.size());
+  for (const auto &point : points) {
+    longitudinal.push_back(cosine * point.x + sine * point.y);
+    lateral.push_back(-sine * point.x + cosine * point.y);
+  }
+  const double lower_probability = trim_fraction;
+  const double upper_probability = 1.0 - trim_fraction;
+  const double longitudinal_span =
+      linear_quantile(longitudinal, upper_probability) -
+      linear_quantile(longitudinal, lower_probability);
+  const double lateral_span =
+      linear_quantile(lateral, upper_probability) -
+      linear_quantile(lateral, lower_probability);
+  return std::max(longitudinal_span, lateral_span);
+}
+
+double oriented_vehicle_iou(const Pose2d &first, const Pose2d &second,
+                            double length_m, double width_m) {
+  const std::array<double, 8U> values{first.x,  first.y,    first.yaw, second.x,
+                                      second.y, second.yaw, length_m,  width_m};
+  if (!std::all_of(values.begin(), values.end(),
+                   [](double value) { return std::isfinite(value); }) ||
+      length_m <= 0.0 || width_m <= 0.0) {
+    throw std::invalid_argument(
+        "oriented vehicle IoU requires finite poses and positive dimensions");
+  }
+
+  const double center_dx = first.x - second.x;
+  const double center_dy = first.y - second.y;
+  if (center_dx * center_dx + center_dy * center_dy >
+      length_m * length_m + width_m * width_m) {
+    return 0.0;
+  }
+
+  const auto first_corners = rectangle_corners(first, length_m, width_m);
+  const auto second_corners = rectangle_corners(second, length_m, width_m);
+  const std::vector<Point2d> first_polygon(first_corners.begin(),
+                                           first_corners.end());
+  const double intersection_area =
+      polygon_area(clip_convex_polygon(first_polygon, second_corners));
+  if (intersection_area <= 0.0) {
+    return 0.0;
+  }
+  const double footprint_area = length_m * width_m;
+  const double union_area = 2.0 * footprint_area - intersection_area;
+  if (union_area <= 0.0) {
+    return 0.0;
+  }
+  return std::clamp(intersection_area / union_area, 0.0, 1.0);
+}
+
+std::vector<VehicleDetection2d>
+suppress_duplicate_detections(const std::vector<VehicleDetection2d> &detections,
+                              double length_m, double width_m,
+                              double oriented_iou_threshold,
+                              std::size_t *suppressed_count) {
+  if (!std::isfinite(length_m) || !std::isfinite(width_m) ||
+      !std::isfinite(oriented_iou_threshold) || length_m <= 0.0 ||
+      width_m <= 0.0 || oriented_iou_threshold <= 0.0 ||
+      oriented_iou_threshold > 1.0) {
+    throw std::invalid_argument(
+        "duplicate suppression requires positive dimensions and IoU in (0,1]");
+  }
+  if (suppressed_count != nullptr) {
+    *suppressed_count = 0U;
+  }
+  if (detections.size() < 2U) {
+    return detections;
+  }
+
+  std::vector<std::size_t> quality_order(detections.size());
+  std::iota(quality_order.begin(), quality_order.end(), 0U);
+  const auto higher_quality = [&detections](std::size_t first_index,
+                                            std::size_t second_index) {
+    const auto &first = detections[first_index];
+    const auto &second = detections[second_index];
+    if (first.point_count != second.point_count) {
+      return first.point_count > second.point_count;
+    }
+    const auto first_selected_inliers =
+        std::max(first.reference_inliers, first.variance_inliers);
+    const auto second_selected_inliers =
+        std::max(second.reference_inliers, second.variance_inliers);
+    if (first_selected_inliers != second_selected_inliers) {
+      return first_selected_inliers > second_selected_inliers;
+    }
+    if (first.reference_inliers != second.reference_inliers) {
+      return first.reference_inliers > second.reference_inliers;
+    }
+    if (first.variance_inliers != second.variance_inliers) {
+      return first.variance_inliers > second.variance_inliers;
+    }
+    const double first_variance = finite_or(
+        first.variance_score, -std::numeric_limits<double>::infinity());
+    const double second_variance = finite_or(
+        second.variance_score, -std::numeric_limits<double>::infinity());
+    if (first_variance != second_variance) {
+      return first_variance > second_variance;
+    }
+    if (first.cluster_label != second.cluster_label) {
+      return first.cluster_label < second.cluster_label;
+    }
+    return first_index < second_index;
+  };
+  std::stable_sort(quality_order.begin(), quality_order.end(), higher_quality);
+
+  std::vector<std::size_t> retained_indices;
+  retained_indices.reserve(detections.size());
+  for (const auto candidate_index : quality_order) {
+    bool overlaps_retained = false;
+    for (const auto retained_index : retained_indices) {
+      if (oriented_vehicle_iou(detections[candidate_index].pose_in_base,
+                               detections[retained_index].pose_in_base,
+                               length_m, width_m) >= oriented_iou_threshold) {
+        overlaps_retained = true;
+        break;
+      }
+    }
+    if (!overlaps_retained) {
+      retained_indices.push_back(candidate_index);
+    }
+  }
+  std::sort(retained_indices.begin(), retained_indices.end());
+
+  std::vector<VehicleDetection2d> retained;
+  retained.reserve(retained_indices.size());
+  for (const auto index : retained_indices) {
+    retained.push_back(detections[index]);
+  }
+  if (suppressed_count != nullptr) {
+    *suppressed_count = detections.size() - retained.size();
+  }
+  return retained;
 }
 
 VehiclePoseEstimator::VehiclePoseEstimator(
@@ -746,8 +1051,20 @@ VehiclePoseEstimator::estimate(const std::vector<ClusterObservation> &clusters,
       continue;
     }
     if (observed.length > config_.vehicle_length_m) {
-      ++result.stats.rejected_size;
-      continue;
+      const bool inside_hard_cap =
+          config_.robust_size_gate_enabled &&
+          observed.length <= config_.robust_size_hard_cap_scale *
+                                 config_.vehicle_length_m;
+      const bool robust_span_fits =
+          inside_hard_cap &&
+          trimmed_longest_planar_span(
+              planar_points, observed.yaw,
+              config_.robust_size_trim_fraction) <= config_.vehicle_length_m;
+      if (!robust_span_fits) {
+        ++result.stats.rejected_size;
+        continue;
+      }
+      ++result.stats.accepted_robust_size;
     }
 
     const Point2d centroid_map =
@@ -819,6 +1136,7 @@ VehiclePoseEstimator::estimate(const std::vector<ClusterObservation> &clusters,
     detection.pose_in_map =
         Pose2d{center_map.x, center_map.y,
                wrap_angle(ego_cg_pose_in_map.yaw + selected.yaw)};
+    detection.soft_boundary_center_in_base = selected.soft_boundary_center;
     detection.heading_source =
         select_reference ? HeadingSource::kReference : HeadingSource::kVariance;
     detection.point_count = cluster.points.size();
@@ -838,6 +1156,67 @@ VehiclePoseEstimator::estimate(const std::vector<ClusterObservation> &clusters,
     }
   }
   return result;
+}
+
+std::size_t VehiclePoseEstimator::finalize_retained_detections(
+    std::vector<VehicleDetection2d> &detections,
+    const Pose2d &ego_cg_pose_in_map) const {
+  if (!std::isfinite(ego_cg_pose_in_map.x) ||
+      !std::isfinite(ego_cg_pose_in_map.y) ||
+      !std::isfinite(ego_cg_pose_in_map.yaw)) {
+    throw std::invalid_argument("ego pose must be finite");
+  }
+
+  std::size_t bias_corrections_applied = 0U;
+  if (!config_.soft_boundary_center_enabled) {
+    return bias_corrections_applied;
+  }
+  for (auto &detection : detections) {
+    Point2d center = detection.soft_boundary_center_in_base;
+    if (!finite(center)) {
+      throw std::invalid_argument(
+          "soft boundary center must be finite before finalization");
+    }
+    const double range_m = std::hypot(center.x, center.y);
+    if (config_.offline_reference_bias_correction_enabled &&
+        range_m > kEpsilon) {
+      const double fitted_range_m =
+          std::clamp(range_m, config_.center_bias_min_range_m,
+                     config_.center_bias_max_range_m);
+      double correction_gain = 1.0;
+      if (range_m < config_.center_bias_min_range_m) {
+        const double normalized =
+            range_m / config_.center_bias_min_range_m;
+        correction_gain =
+            normalized * normalized * (3.0 - 2.0 * normalized);
+      }
+      const double radial_bias_m =
+          correction_gain *
+          (config_.radial_bias_intercept_m +
+           config_.radial_bias_slope * fitted_range_m);
+      const double tangential_bias_m =
+          correction_gain *
+          (config_.tangential_bias_intercept_m +
+           config_.tangential_bias_slope * fitted_range_m);
+      const double radial_x = center.x / range_m;
+      const double radial_y = center.y / range_m;
+      const double tangential_x = -radial_y;
+      const double tangential_y = radial_x;
+      center.x -=
+          radial_bias_m * radial_x + tangential_bias_m * tangential_x;
+      center.y -=
+          radial_bias_m * radial_y + tangential_bias_m * tangential_y;
+      ++bias_corrections_applied;
+    }
+
+    const Point2d center_map =
+        base_to_map(center, ego_cg_pose_in_map, config_.ego_rear_to_cg_x_m);
+    detection.pose_in_base.x = center.x;
+    detection.pose_in_base.y = center.y;
+    detection.pose_in_map.x = center_map.x;
+    detection.pose_in_map.y = center_map.y;
+  }
+  return bias_corrections_applied;
 }
 
 } // namespace lidar_detection

@@ -66,8 +66,41 @@ laguna_vehicle_detection:
       fixed_rectangle_inlier_margin_m: 0.0
       variance_search_step_deg: 1.0
 
+      # Laguna side-LiDAR returns sometimes merge a few wall/outlier points
+      # into an otherwise valid car cluster. Preserve the paper's longest-size
+      # rejection as a 1.10*L hard cap, while requiring both MBR-aligned
+      # 2%-98% planar spans to remain within nominal L.
+      robust_size_gate_enabled: true
+      robust_size_trim_fraction: 0.02
+      robust_size_hard_cap_scale: 1.10
+
       # base_link is at the rear axle while the ego odometry pose is at cg.
       ego_rear_to_cg_x_m: 1.248
+
+      # Operational center correction fitted only offline from the 13 Laguna
+      # development windows against /transponder/in. At runtime it consumes
+      # only this frame's point-cloud-derived soft boundary center. REF/VAR
+      # selection and oriented-IoU NMS retain the paper-aligned hard fit. To
+      # avoid artificial velocity spikes, the correction ramps continuously
+      # from zero at the sensor origin to the 12 m fitted-domain boundary and
+      # clamps coefficient evaluation at 100 m instead of switching off.
+      soft_boundary_center_enabled: true
+      offline_reference_bias_correction_enabled: true
+      center_bias_min_range_m: 12.0
+      center_bias_max_range_m: 100.0
+      radial_bias_intercept_m: -0.9048396155951788
+      radial_bias_slope: 0.007439964410256283
+      tangential_bias_intercept_m: -0.11638297193265519
+      tangential_bias_slope: 0.02439289343425735
+
+    postprocess:
+      # Laguna can split one physical vehicle into overlapping Stage A
+      # clusters. Apply deterministic greedy NMS only after every cluster has
+      # completed the paper's planar {x,y,psi,W,L} estimator. IoU uses the
+      # fixed vehicle footprint above; no height, class, transponder, or
+      # ground-truth field enters the online decision.
+      oriented_iou_nms_enabled: true
+      oriented_iou_threshold: 0.10
 
     outputs:
       detections_topic: /lidar_detection/vehicle_detections

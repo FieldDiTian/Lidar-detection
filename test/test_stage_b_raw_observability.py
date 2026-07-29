@@ -3,22 +3,30 @@ from __future__ import annotations
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from audit_stage_b_raw_observability import (
+    DecodedCloudMessage,
     ReferenceFrame,
     RoiConfig,
     SENSORS,
     SensorRoiObservation,
+    StageACloudTiming,
+    _stage_a_cloud_timing,
     build_report,
     group_stamp_windows,
+    iter_stage_a_synchronized_sets,
+    match_stage_a_semantic_stamp,
     nearest_requested_stamp,
     observe_sensor_points,
+    stage_a_semantic_reference_stamp,
     target_roi_mask,
     transform_sensor_xyz_to_base,
 )
@@ -31,6 +39,84 @@ def observation(points: int, stamp_ns: int = 1) -> SensorRoiObservation:
         stamp_delta_ns=0,
         finite_xyz_points=100,
         roi_points=points,
+    )
+
+
+def fake_perception_cloud(
+    rows: list[dict[str, float | int]],
+    *,
+    header_stamp_ns: int = 1_000_000_000,
+):
+    offsets = {
+        "timestamp": 0,
+        "x": 8,
+        "y": 12,
+        "z": 16,
+        "reflectance": 20,
+        "azimuth": 32,
+        "elevation": 36,
+        "depth": 40,
+        "existence_probability_percent": 49,
+    }
+    datatypes = {
+        "timestamp": 8,
+        "x": 7,
+        "y": 7,
+        "z": 7,
+        "reflectance": 7,
+        "azimuth": 7,
+        "elevation": 7,
+        "depth": 7,
+        "existence_probability_percent": 2,
+    }
+    names = list(offsets)
+    array = np.zeros(
+        len(rows),
+        dtype=np.dtype(
+            {
+                "names": names,
+                "formats": ["<f8"] + ["<f4"] * 7 + ["u1"],
+                "offsets": [offsets[name] for name in names],
+                "itemsize": 56,
+            }
+        ),
+    )
+    for index, values in enumerate(rows):
+        defaults = {
+            "timestamp": 0.0,
+            "x": 1.0,
+            "y": 1.0,
+            "z": 1.0,
+            "reflectance": 1.0,
+            "azimuth": 0.0,
+            "elevation": 0.0,
+            "depth": 1.0,
+            "existence_probability_percent": 255,
+        }
+        defaults.update(values)
+        for name, value in defaults.items():
+            array[name][index] = value
+    seconds, nanoseconds = divmod(header_stamp_ns, 1_000_000_000)
+    return SimpleNamespace(
+        header=SimpleNamespace(
+            stamp=SimpleNamespace(sec=seconds, nanosec=nanoseconds)
+        ),
+        fields=[
+            SimpleNamespace(
+                name=name,
+                offset=offsets[name],
+                datatype=datatypes[name],
+                count=1,
+            )
+            for name in names
+        ],
+        width=len(rows),
+        height=1,
+        point_step=56,
+        row_step=56 * len(rows),
+        is_bigendian=False,
+        is_dense=True,
+        data=array.tobytes(),
     )
 
 
@@ -54,6 +140,98 @@ def test_nearest_stamp_is_tolerant_and_deterministic_on_a_tie() -> None:
     assert nearest_requested_stamp(stamps, 150, 50) == 100
     assert nearest_requested_stamp(stamps, 151, 49) == 200
     assert nearest_requested_stamp(stamps, 151, 48) is None
+
+
+def test_stage_a_header_synchronizer_matches_cpp_selection_and_reuses_nothing():
+    messages = [
+        DecodedCloudMessage("front", 100, "f0"),
+        DecodedCloudMessage("front", 200, "f1"),
+        DecodedCloudMessage("left", 101, "l0"),
+        DecodedCloudMessage("left", 199, "l1"),
+        DecodedCloudMessage("right", 102, "r0"),
+        DecodedCloudMessage("right", 200, "r1"),
+    ]
+    synchronized = list(
+        iter_stage_a_synchronized_sets(
+            messages, header_sync_tolerance_ns=3, queue_size=8
+        )
+    )
+    assert [
+        tuple(message.payload for message in group)
+        for group in synchronized
+    ] == [("f0", "l0", "r0"), ("f1", "l1", "r1")]
+
+
+def test_stage_a_semantic_stamp_is_global_integer_capture_midpoint() -> None:
+    timings = [
+        StageACloudTiming(100, 2, 110, 210),
+        StageACloudTiming(101, 2, 109, 209),
+        StageACloudTiming(102, 2, 111, 214),
+    ]
+    assert stage_a_semantic_reference_stamp(timings) == (161, 109, 214)
+
+
+def test_stamp_contract_auto_supports_deskew_and_legacy_no_deskew() -> None:
+    assert match_stage_a_semantic_stamp(
+        [150],
+        front_header_stamp_ns=100,
+        deskew_reference_stamp_ns=150,
+        maximum_delta_ns=1,
+        stamp_mode="auto",
+    ) == (150, 150, "deskew_midpoint")
+    assert match_stage_a_semantic_stamp(
+        [100],
+        front_header_stamp_ns=100,
+        deskew_reference_stamp_ns=150,
+        maximum_delta_ns=1,
+        stamp_mode="auto",
+    ) == (100, 100, "front_header")
+
+
+def test_stamp_contract_auto_fails_closed_if_two_outputs_are_plausible() -> None:
+    with pytest.raises(RuntimeError, match="ambiguous Stage A stamp contract"):
+        match_stage_a_semantic_stamp(
+            [100, 150],
+            front_header_stamp_ns=100,
+            deskew_reference_stamp_ns=150,
+            maximum_delta_ns=1,
+            stamp_mode="auto",
+        )
+
+
+def test_stage_a_timing_replays_adapter_gate_before_capture_extrema() -> None:
+    cloud = fake_perception_cloud(
+        [
+            {"timestamp": 0.010},
+            {"timestamp": 0.099},
+            {
+                "timestamp": 0.120,
+                "existence_probability_percent": 127,
+            },
+            {"timestamp": 0.124, "depth": 0.0},
+        ]
+    )
+    timing = _stage_a_cloud_timing(
+        cloud,
+        minimum_existence_probability_uint8=128,
+        maximum_relative_time_ns=125_000_000,
+    )
+    assert timing.accepted_points == 2
+    assert timing.minimum_capture_stamp_ns == 1_010_000_000
+    assert timing.maximum_capture_stamp_ns == 1_099_000_000
+
+
+@pytest.mark.parametrize("relative_time_s", [-0.001, 0.126])
+def test_stage_a_timing_fails_closed_outside_causal_lag_bound(
+    relative_time_s: float,
+) -> None:
+    cloud = fake_perception_cloud([{"timestamp": relative_time_s}])
+    with pytest.raises(RuntimeError):
+        _stage_a_cloud_timing(
+            cloud,
+            minimum_existence_probability_uint8=128,
+            maximum_relative_time_ns=125_000_000,
+        )
 
 
 def test_race_common_extrinsic_and_rotated_target_roi_are_3d() -> None:

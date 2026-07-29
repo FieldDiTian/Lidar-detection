@@ -7,19 +7,25 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from evaluate_stage_b_dimension_sensitivity import (
+    DEFAULT_FROZEN_BIAS_MODEL,
     DimensionVariant,
     _population_variance,
     analyze_samples,
     analyze_variant,
     build_sample,
     default_variants,
+    frozen_bias_model,
+    minimum_bounding_rectangle_yaw,
+    operational_fixed_rectangle_fit,
     place_fixed_rectangle,
+    trimmed_longest_planar_span,
     variance_vehicle_yaw,
 )
 
@@ -104,8 +110,12 @@ def make_sample(
         x, y, variance_yaw, length_m, width_m
     )
     selected_yaw = yaw if heading_source == 0 else variance_yaw
-    selected_fit = (
-        nominal_fit if heading_source == 0 else variance_fit
+    selected_fit = operational_fixed_rectangle_fit(
+        x,
+        y,
+        selected_yaw,
+        length_m,
+        width_m,
     )
     return build_sample(
         stamp_ns=stamp_ns,
@@ -171,7 +181,7 @@ def test_algorithm5_recovers_all_unique_visible_corners(
 def test_size_gate_and_pose_report_use_no_fitted_reference_offset() -> None:
     retained = make_sample(stamp_ns=1, observed_length_m=4.0)
     rejected_nominal = make_sample(
-        stamp_ns=2, observed_length_m=5.0
+        stamp_ns=2, observed_length_m=5.4
     )
     samples = [retained, rejected_nominal]
     variants = [
@@ -195,11 +205,115 @@ def test_size_gate_and_pose_report_use_no_fitted_reference_offset() -> None:
         nominal["selected_heading_fixed_pose"]["position_error_m"][
             "maximum"
         ]
-        < 1.0e-9
+        == pytest.approx(
+            math.hypot(
+                retained.published_x - retained.target_x,
+                retained.published_y - retained.target_y,
+            )
+        )
     )
     assert report["nominal_online_reproduction"][
         "maximum_center_error_m"
     ] < 1.0e-9
+
+
+def test_nominal_size_gate_reproduces_robust_runtime_acceptance() -> None:
+    sample = make_sample(observed_length_m=5.0)
+    observed_yaw = minimum_bounding_rectangle_yaw(sample.x, sample.y)
+    trimmed_span = trimmed_longest_planar_span(
+        sample.x, sample.y, observed_yaw
+    )
+    assert trimmed_span <= 4.8
+
+    result = analyze_variant(
+        [sample], DimensionVariant("nominal", 4.8, 2.0)
+    )
+    assert result["size_gate"]["retained_samples"] == 1
+    assert result["size_gate"]["rejected_samples"] == 0
+
+
+def test_nominal_reproduction_uses_post_nms_soft_center_and_frozen_bias() -> None:
+    sample = make_sample(target_x=20.0, target_y=-6.0)
+    hard_fit = place_fixed_rectangle(
+        sample.x,
+        sample.y,
+        sample.selected_yaw,
+        4.8,
+        2.0,
+    )
+    operational_fit = operational_fixed_rectangle_fit(
+        sample.x,
+        sample.y,
+        sample.selected_yaw,
+        4.8,
+        2.0,
+    )
+
+    # This fixture deliberately makes the former hard-center reproduction
+    # measurably wrong, while the current post-NMS operational path is exact.
+    assert math.hypot(
+        hard_fit.center_x - sample.published_x,
+        hard_fit.center_y - sample.published_y,
+    ) > 0.1
+    assert operational_fit.center_x == pytest.approx(sample.published_x)
+    assert operational_fit.center_y == pytest.approx(sample.published_y)
+    assert sample.nominal_center_reproduction_error_m < 1.0e-9
+
+    # Per-frame truth is not an input to the center pipeline or model choice.
+    truth_shifted = build_sample(
+        stamp_ns=sample.stamp_ns,
+        cluster_label=sample.cluster_label,
+        x=sample.x,
+        y=sample.y,
+        target_x=999.0,
+        target_y=-999.0,
+        target_yaw=sample.target_yaw,
+        published_x=sample.published_x,
+        published_y=sample.published_y,
+        selected_yaw=sample.selected_yaw,
+        heading_source=0 if sample.original_source == "REF" else 1,
+        observed_length_m=sample.observed_length_m,
+        online_reference_inliers=sample.online_reference_inliers,
+        online_variance_inliers=sample.online_variance_inliers,
+        nominal_length_m=4.8,
+        nominal_width_m=2.0,
+        variance_search_step_rad=math.radians(1.0),
+    )
+    assert truth_shifted.nominal_center_reproduction_error_m == pytest.approx(
+        sample.nominal_center_reproduction_error_m
+    )
+
+
+def test_default_frozen_bias_matches_stage_b_runtime_config() -> None:
+    configuration = yaml.safe_load(
+        (ROOT / "config" / "laguna_vehicle_detection.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    estimator = configuration["laguna_vehicle_detection"][
+        "ros__parameters"
+    ]["estimator"]
+    model = DEFAULT_FROZEN_BIAS_MODEL
+
+    assert estimator["soft_boundary_center_enabled"] is True
+    assert estimator["offline_reference_bias_correction_enabled"] is True
+    assert estimator["robust_size_gate_enabled"] is True
+    assert estimator["robust_size_trim_fraction"] == 0.02
+    assert estimator["robust_size_hard_cap_scale"] == 1.10
+    assert model.minimum_range_m == estimator["center_bias_min_range_m"]
+    assert model.maximum_range_m == estimator["center_bias_max_range_m"]
+    assert model.radial.intercept == estimator["radial_bias_intercept_m"]
+    assert model.radial.slope == estimator["radial_bias_slope"]
+    assert (
+        model.tangential.intercept
+        == estimator["tangential_bias_intercept_m"]
+    )
+    assert model.tangential.slope == estimator["tangential_bias_slope"]
+
+
+def test_frozen_bias_model_rejects_invalid_domain_without_truth_input() -> None:
+    with pytest.raises(ValueError, match="range domain"):
+        frozen_bias_model(minimum_range_m=12.0, maximum_range_m=12.0)
 
 
 def test_equation5_ties_select_ref_and_var_samples_remain_unresolved() -> None:

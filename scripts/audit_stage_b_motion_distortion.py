@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""Audit the paper's no-deskew assumption on the formal Laguna Stage-B scans.
+"""Audit target-motion residuals on the formal deskewed Laguna Stage-B scans.
 
-The paper uses 20 Hz LiDAR scans and leaves motion distortion uncorrected
-because it assumes a small relative vehicle speed.  Laguna is a different
-timing regime: the decoded clouds arrive at about 10 Hz and their per-point
-relative timestamps span about 0.099 s.  This script measures, rather than
-inherits, that assumption for a Stage-B evaluation artifact.
+The paper leaves motion distortion uncorrected because it assumes a small
+relative vehicle speed.  Laguna Stage A is different: it deskews EGO motion
+and publishes every three-LiDAR set at the integer midpoint of the accepted
+points' global capture-time bounds.  This audit binds those exact bounds from
+the raw-observability evidence instead of reconstructing a nominal interval
+from one median scan duration.
 
-For every Stage-B scan header stamp, the script interpolates the raw Laguna
-EGO and target poses at both the first-point time and the measured last-point
-time.  It reports three deliberately separate quantities:
+For every evaluator ``S_ref`` stamp, the script interpolates raw Laguna EGO
+and target poses at the bound minimum and maximum capture instants.  It keeps
+three quantities deliberately separate:
 
 * map-frame relative translational velocity of the target and EGO CGs;
-* apparent target-CG velocity in the moving EGO ``base_link`` coordinates;
-* target-CG planar displacement in those EGO coordinates over one scan,
-  used as the motion-distortion estimate.
+* target-CG map displacement, labelled as the target-motion residual proxy
+  left after EGO-only deskew;
+* target-CG displacement in moving EGO ``base_link`` coordinates, labelled
+  only as a pre-deskew counterfactual.
 
-The target pose is the transponder-derived ``SOURCE_TRANSPONDER,id=10`` race
-stack proxy.  It is not independent perception ground truth.  No result in
-this report is an automatic Stage-B acceptance gate.
+Non-``S_ref`` frames remain in the evidence for exact semantic-stamp binding,
+but have no capture interval, interpolation, or motion sample.  The target
+pose is the transponder-derived ``SOURCE_TRANSPONDER,id=10`` race-stack proxy,
+not independent perception ground truth.  No numerical paper threshold is
+invented and no result is an automatic Stage-B acceptance gate.
 """
 
 from __future__ import annotations
@@ -36,7 +40,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from evaluate_stage_a_opponent_proxy import (
     EGO_ODOM_TOPIC,
@@ -72,6 +76,24 @@ class ScanWindow:
     @property
     def end_ns(self) -> int:
         return self.stamps_ns[-1]
+
+
+@dataclass(frozen=True)
+class ScanCaptureInterval:
+    """Raw-observability capture bounds for one evaluator ``S_ref`` scan."""
+
+    semantic_stamp_ns: int
+    minimum_capture_stamp_ns: int
+    maximum_capture_stamp_ns: int
+    sensors: tuple[str, ...]
+
+    @property
+    def duration_ns(self) -> int:
+        return self.maximum_capture_stamp_ns - self.minimum_capture_stamp_ns
+
+    @property
+    def midpoint_ns(self) -> int:
+        return self.minimum_capture_stamp_ns + self.duration_ns // 2
 
 
 @dataclass(frozen=True)
@@ -225,9 +247,29 @@ def split_scan_windows(
 
 def scan_period_report(
     windows: Sequence[ScanWindow],
-    scan_duration_ns: int,
+    capture_intervals: (
+        Mapping[int, ScanCaptureInterval | None] | int
+    ),
 ) -> dict[str, Any]:
-    """Summarize within-window periods separately from discontinuities."""
+    """Summarize header periods and bound ``S_ref`` capture intervals."""
+
+    if isinstance(capture_intervals, int):
+        if capture_intervals <= 0:
+            raise ValueError("fixed scan duration must be positive")
+        interval_by_stamp: Mapping[
+            int, ScanCaptureInterval | None
+        ] = {
+            stamp: ScanCaptureInterval(
+                semantic_stamp_ns=stamp,
+                minimum_capture_stamp_ns=stamp,
+                maximum_capture_stamp_ns=stamp + capture_intervals,
+                sensors=(),
+            )
+            for window in windows
+            for stamp in window.stamps_ns
+        }
+    else:
+        interval_by_stamp = capture_intervals
 
     within_periods_s: list[float] = []
     discontinuities_s: list[float] = []
@@ -246,18 +288,48 @@ def scan_period_report(
                 (window.start_ns - previous_end_ns) / 1.0e9
             )
         previous_end_ns = window.end_ns
+        intervals = [
+            interval_by_stamp[stamp]
+            for stamp in window.stamps_ns
+            if interval_by_stamp.get(stamp) is not None
+        ]
+        bound_intervals = [
+            interval
+            for interval in intervals
+            if interval is not None
+        ]
         window_reports.append(
             {
                 "index": window.index,
                 "scan_count": len(window.stamps_ns),
-                "first_header_stamp_ns": window.start_ns,
-                "last_header_stamp_ns": window.end_ns,
-                "last_point_stamp_ns": window.end_ns + scan_duration_ns,
+                "S_ref_scan_count": len(bound_intervals),
+                "first_semantic_stamp_ns": window.start_ns,
+                "last_semantic_stamp_ns": window.end_ns,
+                "first_S_ref_minimum_capture_stamp_ns": (
+                    min(
+                        interval.minimum_capture_stamp_ns
+                        for interval in bound_intervals
+                    )
+                    if bound_intervals
+                    else None
+                ),
+                "last_S_ref_maximum_capture_stamp_ns": (
+                    max(
+                        interval.maximum_capture_stamp_ns
+                        for interval in bound_intervals
+                    )
+                    if bound_intervals
+                    else None
+                ),
                 "header_span_s": (
                     window.end_ns - window.start_ns
                 )
                 / 1.0e9,
                 "within_window_period_s": distribution(deltas),
+                "S_ref_capture_span_s": distribution(
+                    interval.duration_ns / 1.0e9
+                    for interval in bound_intervals
+                ),
             }
         )
     return {
@@ -325,27 +397,356 @@ def measured_scan_span(
 
 def load_stage_b_scan_stamps(
     evaluation_path: Path,
-) -> tuple[list[int], dict[str, Any]]:
+) -> tuple[list[int], set[int], dict[str, Any], dict[str, Any]]:
     """Read every S_all stamp from a Stage-B evaluation JSON."""
 
     report = json.loads(evaluation_path.read_text(encoding="utf-8"))
+    if not isinstance(report, dict):
+        raise ValueError("Stage-B evaluation root must be an object")
     frames = report.get("frames")
     if not isinstance(frames, list) or not frames:
         raise ValueError("Stage-B evaluation has no frames")
-    stamps = []
+    stamps: list[int] = []
+    reference_stamps: set[int] = set()
     for index, frame in enumerate(frames):
-        if not bool(frame.get("all_scan", False)):
+        if not isinstance(frame, dict):
+            raise ValueError(f"evaluation frame {index} is not an object")
+        if frame.get("all_scan") is not True:
             raise ValueError(f"frame {index} is not marked all_scan")
-        stamps.append(int(frame["stamp_ns"]))
+        stamp_ns = _required_integer(
+            frame.get("stamp_ns"),
+            f"evaluation frame {index} stamp_ns",
+        )
+        stamps.append(stamp_ns)
+        if frame.get("reference_resolved") is True:
+            reference_stamps.add(stamp_ns)
     unique = sorted(set(stamps))
     if len(unique) != len(stamps):
         raise ValueError("Stage-B evaluation contains duplicate scan stamps")
-    return unique, {
+    scan_sets = report.get("scan_sets")
+    if not isinstance(scan_sets, dict):
+        raise ValueError("Stage-B evaluation has no scan_sets object")
+    reported_all = scan_sets.get("S_all")
+    reported_ref = scan_sets.get("S_ref")
+    if not isinstance(reported_all, dict) or not isinstance(
+        reported_ref, dict
+    ):
+        raise ValueError("Stage-B evaluation lacks S_all/S_ref scan sets")
+    if reported_all.get("scans") != len(unique):
+        raise ValueError("evaluation S_all count differs from frame sequence")
+    if reported_ref.get("scans") != len(reference_stamps):
+        raise ValueError("evaluation S_ref count differs from frame flags")
+    return unique, reference_stamps, {
         "schema_version": report.get("schema_version"),
         "formal_evaluation_verdict": report.get("verdict"),
         "formal_evaluation_accepted": report.get("accepted"),
         "scan_count": len(unique),
-        "scan_set_definition": report.get("scan_sets", {}).get("S_all"),
+        "S_ref_count": len(reference_stamps),
+        "scan_set_definition": reported_all,
+        "reference_set_definition": reported_ref,
+    }, report
+
+
+def _required_integer(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{label} must be an integer")
+    return int(value)
+
+
+def raw_observability_capture_intervals(
+    evaluation_report: Mapping[str, Any],
+    raw_observability: Mapping[str, Any],
+) -> tuple[dict[int, ScanCaptureInterval | None], dict[str, Any]]:
+    """Bind exact raw-observability capture bounds to evaluator ``S_ref``.
+
+    Every evaluator and raw-observability frame must share one semantic stamp
+    and one ``S_ref`` membership decision.  A reference frame fails closed
+    unless all three sensors provide the current Stage A ``deskew_midpoint``
+    contract with zero semantic delta and the frame stamp is the integer
+    midpoint of the global accepted-point capture bounds.
+    """
+
+    evaluation_binding = evaluation_report.get("result_binding")
+    raw_binding = raw_observability.get("result_binding")
+    if not isinstance(evaluation_binding, Mapping):
+        raise ValueError("Stage-B evaluation has no result_binding")
+    if not isinstance(raw_binding, Mapping):
+        raise ValueError("raw observability has no result_binding")
+    if dict(raw_binding) != dict(evaluation_binding):
+        raise ValueError(
+            "raw-observability result_binding differs from evaluation"
+        )
+
+    evaluation_frames = evaluation_report.get("frames")
+    raw_frames = raw_observability.get("frames")
+    if not isinstance(evaluation_frames, list) or not evaluation_frames:
+        raise ValueError("Stage-B evaluation has no frames")
+    if not isinstance(raw_frames, list) or not raw_frames:
+        raise ValueError("raw observability has no frames")
+
+    evaluation_by_stamp: dict[int, Mapping[str, Any]] = {}
+    for index, frame in enumerate(evaluation_frames):
+        if not isinstance(frame, Mapping):
+            raise ValueError(f"evaluation frame {index} is not an object")
+        stamp = _required_integer(
+            frame.get("stamp_ns"),
+            f"evaluation frame {index} stamp_ns",
+        )
+        if stamp in evaluation_by_stamp:
+            raise ValueError(
+                f"duplicate evaluation semantic stamp {stamp}"
+            )
+        evaluation_by_stamp[stamp] = frame
+
+    raw_by_stamp: dict[int, Mapping[str, Any]] = {}
+    for index, frame in enumerate(raw_frames):
+        if not isinstance(frame, Mapping):
+            raise ValueError(
+                f"raw-observability frame {index} is not an object"
+            )
+        stamp = _required_integer(
+            frame.get("stamp_ns"),
+            f"raw-observability frame {index} stamp_ns",
+        )
+        if stamp in raw_by_stamp:
+            raise ValueError(
+                f"duplicate raw-observability semantic stamp {stamp}"
+            )
+        raw_by_stamp[stamp] = frame
+
+    if set(evaluation_by_stamp) != set(raw_by_stamp):
+        raise ValueError(
+            "raw-observability semantic stamps differ from evaluation"
+        )
+
+    required_sensors = ("front", "left", "right")
+    intervals: dict[int, ScanCaptureInterval | None] = {}
+    reference_stamps: list[int] = []
+    capture_spans_s: list[float] = []
+    for stamp in sorted(evaluation_by_stamp):
+        evaluation_frame = evaluation_by_stamp[stamp]
+        raw_frame = raw_by_stamp[stamp]
+        evaluation_is_ref = (
+            evaluation_frame.get("reference_resolved") is True
+        )
+        raw_is_ref = raw_frame.get("S_ref") is True
+        if evaluation_is_ref != raw_is_ref:
+            raise ValueError(
+                f"S_ref membership differs at semantic stamp {stamp}"
+            )
+        if not evaluation_is_ref:
+            intervals[stamp] = None
+            continue
+
+        reference_stamps.append(stamp)
+        if raw_frame.get("S_decoded_complete") is not True:
+            raise ValueError(
+                f"S_ref frame {stamp} is not decoded-complete"
+            )
+        sensors = raw_frame.get("sensors")
+        if not isinstance(sensors, Mapping):
+            raise ValueError(f"S_ref frame {stamp} has no sensors object")
+        if set(sensors) != set(required_sensors):
+            raise ValueError(
+                f"S_ref frame {stamp} does not contain exactly "
+                f"{required_sensors}"
+            )
+
+        minimum_candidates: list[int] = []
+        maximum_candidates: list[int] = []
+        for sensor_name in required_sensors:
+            sensor = sensors.get(sensor_name)
+            if not isinstance(sensor, Mapping):
+                raise ValueError(
+                    f"S_ref frame {stamp} sensor {sensor_name} is invalid"
+                )
+            if sensor.get("timestamp_alignment_mode") != "deskew_midpoint":
+                raise ValueError(
+                    f"S_ref frame {stamp} sensor {sensor_name} does not "
+                    "use deskew_midpoint"
+                )
+            reference_stamp = _required_integer(
+                sensor.get("scan_reference_stamp_ns"),
+                (
+                    f"S_ref frame {stamp} sensor {sensor_name} "
+                    "scan_reference_stamp_ns"
+                ),
+            )
+            reference_delta = _required_integer(
+                sensor.get("scan_reference_delta_ns"),
+                (
+                    f"S_ref frame {stamp} sensor {sensor_name} "
+                    "scan_reference_delta_ns"
+                ),
+            )
+            if reference_stamp != stamp or reference_delta != 0:
+                raise ValueError(
+                    f"S_ref frame {stamp} sensor {sensor_name} has "
+                    "non-zero semantic reference delta"
+                )
+            minimum = _required_integer(
+                sensor.get("minimum_capture_stamp_ns"),
+                (
+                    f"S_ref frame {stamp} sensor {sensor_name} "
+                    "minimum_capture_stamp_ns"
+                ),
+            )
+            maximum = _required_integer(
+                sensor.get("maximum_capture_stamp_ns"),
+                (
+                    f"S_ref frame {stamp} sensor {sensor_name} "
+                    "maximum_capture_stamp_ns"
+                ),
+            )
+            if maximum < minimum:
+                raise ValueError(
+                    f"S_ref frame {stamp} sensor {sensor_name} has "
+                    "inverted capture bounds"
+                )
+            minimum_candidates.append(minimum)
+            maximum_candidates.append(maximum)
+
+        minimum_capture_stamp_ns = min(minimum_candidates)
+        maximum_capture_stamp_ns = max(maximum_candidates)
+        interval = ScanCaptureInterval(
+            semantic_stamp_ns=stamp,
+            minimum_capture_stamp_ns=minimum_capture_stamp_ns,
+            maximum_capture_stamp_ns=maximum_capture_stamp_ns,
+            sensors=required_sensors,
+        )
+        if interval.duration_ns <= 0:
+            raise ValueError(
+                f"S_ref frame {stamp} has a non-positive capture span"
+            )
+        if interval.midpoint_ns != stamp:
+            raise ValueError(
+                f"S_ref frame {stamp} is not the integer midpoint of "
+                "its global capture bounds"
+            )
+        intervals[stamp] = interval
+        capture_spans_s.append(interval.duration_ns / 1.0e9)
+
+    aggregate = raw_observability.get("aggregate")
+    if not isinstance(aggregate, Mapping):
+        raise ValueError("raw observability has no aggregate object")
+    if aggregate.get("S_all") != len(intervals):
+        raise ValueError(
+            "raw-observability aggregate S_all differs from frames"
+        )
+    if aggregate.get("S_ref") != len(reference_stamps):
+        raise ValueError(
+            "raw-observability aggregate S_ref differs from frames"
+        )
+
+    return intervals, {
+        "result_binding_matches_evaluation": True,
+        "semantic_stamps_match_evaluation": True,
+        "S_ref_stamps_match_evaluation": True,
+        "frame_count": len(intervals),
+        "S_ref_count": len(reference_stamps),
+        "non_S_ref_count": len(intervals) - len(reference_stamps),
+        "required_sensors": list(required_sensors),
+        "timestamp_alignment_mode": "deskew_midpoint",
+        "semantic_reference_delta_ns": 0,
+        "all_S_ref_capture_intervals_complete": True,
+        "all_S_ref_semantic_stamps_are_integer_midpoints": True,
+        "S_ref_capture_span_s": distribution(capture_spans_s),
+        "evaluation_result_binding": dict(evaluation_binding),
+        "raw_observability_result_binding": dict(raw_binding),
+    }
+
+
+def ego_deskew_diagnostic_evidence(
+    evaluation_report: Mapping[str, Any],
+    expected_scan_count: int,
+) -> dict[str, Any]:
+    """Fail closed unless evaluator diagnostics prove all-set EGO deskew."""
+
+    diagnostics = evaluation_report.get("diagnostics")
+    if not isinstance(diagnostics, Mapping):
+        raise ValueError("Stage-B evaluation has no diagnostics object")
+    segmentation_final = diagnostics.get("segmentation_final")
+    if not isinstance(segmentation_final, Mapping):
+        raise ValueError(
+            "Stage-B evaluation has no final segmentation diagnostic"
+        )
+    values = segmentation_final.get("values")
+    if not isinstance(values, Mapping):
+        raise ValueError(
+            "final segmentation diagnostic has no values object"
+        )
+
+    def diagnostic_count(name: str) -> int:
+        value = values.get(name)
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"segmentation diagnostic {name} is not an integer"
+            ) from error
+        if str(parsed) != str(value):
+            raise ValueError(
+                f"segmentation diagnostic {name} is not canonical"
+            )
+        return parsed
+
+    sample_count = diagnostics.get("segmentation_samples")
+    all_diagnostic_samples = diagnostics.get("samples")
+    if sample_count != expected_scan_count:
+        raise ValueError(
+            "segmentation diagnostic sample count does not cover S_all"
+        )
+    if all_diagnostic_samples != expected_scan_count:
+        raise ValueError(
+            "Stage-B diagnostic sample count does not cover S_all"
+        )
+    applied_sets = diagnostic_count("motion_compensation_applied_sets")
+    dropped_sets = diagnostic_count("motion_compensation_dropped_sets")
+    processed_sets = diagnostic_count("processed_sets")
+    synchronized_sets = diagnostic_count("synchronized_sets")
+    if values.get("motion_compensation_enabled") != "true":
+        raise ValueError("EGO motion compensation was not enabled")
+    if values.get("motion_compensation_applied") != "true":
+        raise ValueError("EGO motion compensation was not applied")
+    if values.get("motion_compensation_drop") != "false":
+        raise ValueError("final EGO motion compensation set was dropped")
+    if values.get("motion_compensation_failure") != "none":
+        raise ValueError("EGO motion compensation reports a failure")
+    if (
+        segmentation_final.get("message")
+        != "three-LiDAR set segmented and deskewed"
+    ):
+        raise ValueError(
+            "final segmentation diagnostic does not declare deskewed output"
+        )
+    if applied_sets != expected_scan_count:
+        raise ValueError(
+            "EGO deskew applied-set count does not cover S_all"
+        )
+    if processed_sets != expected_scan_count:
+        raise ValueError(
+            "segmentation processed-set count does not cover S_all"
+        )
+    if synchronized_sets != expected_scan_count:
+        raise ValueError(
+            "segmentation synchronized-set count does not cover S_all"
+        )
+    if dropped_sets != 0:
+        raise ValueError("EGO deskew dropped one or more scan sets")
+
+    return {
+        "deskew_applied": True,
+        "scope": "ego_motion_only",
+        "target_motion_compensated": False,
+        "S_all_scans": expected_scan_count,
+        "diagnostic_samples": int(all_diagnostic_samples),
+        "segmentation_diagnostic_samples": int(sample_count),
+        "synchronized_sets": synchronized_sets,
+        "processed_sets": processed_sets,
+        "ego_deskew_applied_sets": applied_sets,
+        "ego_deskew_dropped_sets": dropped_sets,
+        "all_S_all_sets_ego_deskewed": True,
+        "diagnostic_message": segmentation_final.get("message"),
     }
 
 
@@ -359,7 +760,7 @@ def _deduplicate_pose_samples(
 def read_windowed_pose_references(
     reference_bag: Path,
     windows: Sequence[ScanWindow],
-    scan_duration_ns: int,
+    capture_intervals: Mapping[int, ScanCaptureInterval | None],
     target_id: int,
 ) -> tuple[list[PoseSample], list[PoseSample]]:
     """Read only the disjoint raw-bag regions used by the formal replay."""
@@ -367,10 +768,28 @@ def read_windowed_pose_references(
     target_samples: list[PoseSample] = []
     ego_samples: list[PoseSample] = []
     for window in windows:
+        bound_intervals = [
+            capture_intervals[stamp]
+            for stamp in window.stamps_ns
+            if capture_intervals.get(stamp) is not None
+        ]
+        intervals = [
+            interval
+            for interval in bound_intervals
+            if interval is not None
+        ]
+        if not intervals:
+            continue
         target_window, ego_window = read_truth_samples(
             reference_bag,
-            window.start_ns,
-            window.end_ns + scan_duration_ns,
+            min(
+                interval.minimum_capture_stamp_ns
+                for interval in intervals
+            ),
+            max(
+                interval.maximum_capture_stamp_ns
+                for interval in intervals
+            ),
             target_id,
         )
         target_samples.extend(target_window)
@@ -426,16 +845,42 @@ def evaluate_motion_frames(
     windows: Sequence[ScanWindow],
     target_samples: Sequence[PoseSample],
     ego_samples: Sequence[PoseSample],
-    scan_duration_ns: int,
+    capture_intervals: (
+        Mapping[int, ScanCaptureInterval | None] | int
+    ),
     target_max_side_gap_s: float,
     ego_max_side_gap_s: float,
     ego_rear_to_cg_x_m: float,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Evaluate endpoint motion for every scan without extrapolation."""
+    """Evaluate exact ``S_ref`` capture intervals without extrapolation.
 
-    if scan_duration_ns <= 0:
-        raise ValueError("scan_duration_ns must be positive")
-    duration_s = scan_duration_ns / 1.0e9
+    An integer fixed duration is retained only as a unit-helper compatibility
+    path.  Production passes the per-stamp mapping constructed from bound raw
+    observability.
+    """
+
+    ordered_stamps = [int(stamp) for stamp in stamps_ns]
+    if len(set(ordered_stamps)) != len(ordered_stamps):
+        raise ValueError("motion evaluation contains duplicate scan stamps")
+    if isinstance(capture_intervals, int):
+        if capture_intervals <= 0:
+            raise ValueError("fixed scan duration must be positive")
+        interval_by_stamp: dict[int, ScanCaptureInterval | None] = {
+            stamp: ScanCaptureInterval(
+                semantic_stamp_ns=stamp,
+                minimum_capture_stamp_ns=stamp,
+                maximum_capture_stamp_ns=stamp + capture_intervals,
+                sensors=(),
+            )
+            for stamp in ordered_stamps
+        }
+    else:
+        interval_by_stamp = dict(capture_intervals)
+        if set(interval_by_stamp) != set(ordered_stamps):
+            raise ValueError(
+                "capture-interval stamps differ from motion scan stamps"
+            )
+
     target_series = PoseSeries(target_samples)
     ego_series = PoseSeries(ego_samples)
     window_by_stamp = {
@@ -455,20 +900,60 @@ def evaluate_motion_frames(
     rejection_counts: Counter[str] = Counter()
     frame_reports: list[dict[str, Any]] = []
 
-    for stamp_ns in stamps_ns:
-        end_ns = int(stamp_ns) + scan_duration_ns
+    for stamp_ns in ordered_stamps:
+        if stamp_ns not in window_by_stamp:
+            raise ValueError(
+                f"scan stamp {stamp_ns} is not assigned to a window"
+            )
+        interval = interval_by_stamp[stamp_ns]
+        if interval is None:
+            frame_reports.append(
+                {
+                    "stamp_ns": stamp_ns,
+                    "window_index": window_by_stamp[stamp_ns],
+                    "S_ref": False,
+                    "reference_resolved": False,
+                    "motion_distribution_member": False,
+                    "capture_interval": None,
+                    "rejection_reasons": ["not_S_ref"],
+                    "interpolation": None,
+                    "measurements": None,
+                }
+            )
+            continue
+
+        start_ns = interval.minimum_capture_stamp_ns
+        end_ns = interval.maximum_capture_stamp_ns
+        duration_ns = interval.duration_ns
+        if duration_ns <= 0:
+            raise ValueError(
+                f"S_ref frame {stamp_ns} has non-positive capture span"
+            )
+        duration_s = duration_ns / 1.0e9
+        start_offset_s = abs(stamp_ns - start_ns) / 1.0e9
+        end_offset_s = abs(end_ns - stamp_ns) / 1.0e9
+        endpoint_maximum_side_gaps_s = {
+            "target_start": target_max_side_gap_s + start_offset_s,
+            "target_end": target_max_side_gap_s + end_offset_s,
+            "ego_start": ego_max_side_gap_s + start_offset_s,
+            "ego_end": ego_max_side_gap_s + end_offset_s,
+        }
         queries = {
             "target_start": target_series.interpolate(
-                stamp_ns, target_max_side_gap_s
+                start_ns,
+                endpoint_maximum_side_gaps_s["target_start"],
             ),
             "target_end": target_series.interpolate(
-                end_ns, target_max_side_gap_s
+                end_ns,
+                endpoint_maximum_side_gaps_s["target_end"],
             ),
             "ego_start": ego_series.interpolate(
-                stamp_ns, ego_max_side_gap_s
+                start_ns,
+                endpoint_maximum_side_gaps_s["ego_start"],
             ),
             "ego_end": ego_series.interpolate(
-                end_ns, ego_max_side_gap_s
+                end_ns,
+                endpoint_maximum_side_gaps_s["ego_end"],
             ),
         }
         for name, query in queries.items():
@@ -480,21 +965,49 @@ def evaluate_motion_frames(
             if query.pose is None
         ]
         rejection_counts.update(reasons)
+        if reasons:
+            raise ValueError(
+                f"S_ref frame {stamp_ns} has unresolved capture endpoint: "
+                + ", ".join(reasons)
+            )
+
+        semantic_delta_ns = stamp_ns - interval.midpoint_ns
         frame_report: dict[str, Any] = {
-            "stamp_ns": int(stamp_ns),
-            "scan_end_ns": end_ns,
-            "window_index": window_by_stamp[int(stamp_ns)],
-            "reference_resolved": not reasons,
-            "rejection_reasons": reasons,
+            "stamp_ns": stamp_ns,
+            "window_index": window_by_stamp[stamp_ns],
+            "S_ref": True,
+            "reference_resolved": True,
+            "motion_distribution_member": True,
+            "capture_interval": {
+                "minimum_capture_stamp_ns": start_ns,
+                "maximum_capture_stamp_ns": end_ns,
+                "acquisition_span_ns": duration_ns,
+                "acquisition_span_s": duration_s,
+                "semantic_stamp_ns": stamp_ns,
+                "integer_midpoint_ns": interval.midpoint_ns,
+                "semantic_stamp_delta_ns": semantic_delta_ns,
+                "timestamp_alignment_mode": (
+                    "deskew_midpoint"
+                    if interval.sensors
+                    else "fixed_duration_unit_helper"
+                ),
+                "source_sensors": list(interval.sensors),
+                "endpoint_maximum_side_gap_s": (
+                    endpoint_maximum_side_gaps_s
+                ),
+            },
+            "deskew": {
+                "applied": True,
+                "scope": "ego_motion_only",
+                "target_motion_compensated": False,
+            },
+            "rejection_reasons": [],
             "interpolation": {
                 name: _interpolation_json(query)
                 for name, query in queries.items()
             },
             "measurements": None,
         }
-        if reasons:
-            frame_reports.append(frame_report)
-            continue
 
         target_start = queries["target_start"].pose
         target_end = queries["target_end"].pose
@@ -524,37 +1037,60 @@ def evaluate_motion_frames(
         apparent_vy = apparent_dy / duration_s
 
         frame_report["measurements"] = {
-            "target_cg_map_displacement_m": _vector_json(
-                target_map_dx, target_map_dy
-            ),
-            "ego_cg_map_displacement_m": _vector_json(
-                ego_map_dx, ego_map_dy
-            ),
+            (
+                "deskewed_ego_frame_uncompensated_target_motion_"
+                "residual_m"
+            ): {
+                **_vector_json(target_map_dx, target_map_dy),
+                "coordinate_frame": "map",
+                "status": (
+                    "POST_EGO_DESKEW_UNCOMPENSATED_TARGET_MOTION_RESIDUAL"
+                ),
+            },
+            "ego_cg_map_displacement_m": {
+                **_vector_json(ego_map_dx, ego_map_dy),
+                "status": "REMOVED_BY_EGO_DESKEW",
+            },
             "map_relative_velocity_mps": _vector_json(
                 relative_map_vx, relative_map_vy
             ),
-            "target_cg_in_ego_base_at_scan_start_m": {
+            "target_cg_in_ego_base_at_capture_start_m": {
                 "x": target_base_start.x,
                 "y": target_base_start.y,
             },
-            "target_cg_in_ego_base_at_scan_end_m": {
+            "target_cg_in_ego_base_at_capture_end_m": {
                 "x": target_base_end.x,
                 "y": target_base_end.y,
             },
-            "ego_fixed_apparent_velocity_mps": _vector_json(
-                apparent_vx, apparent_vy
-            ),
-            "target_cg_ego_fixed_planar_distortion_m": _vector_json(
-                apparent_dx, apparent_dy
-            ),
+            (
+                "pre_deskew_ego_fixed_apparent_velocity_"
+                "counterfactual_mps"
+            ): {
+                **_vector_json(apparent_vx, apparent_vy),
+                "status": "PRE_DESKEW_COUNTERFACTUAL",
+            },
+            (
+                "pre_deskew_ego_fixed_target_cg_displacement_"
+                "counterfactual_m"
+            ): {
+                **_vector_json(apparent_dx, apparent_dy),
+                "status": "PRE_DESKEW_COUNTERFACTUAL",
+            },
         }
         frame_reports.append(frame_report)
 
     resolved = [
         frame["measurements"]
         for frame in frame_reports
-        if frame["measurements"] is not None
+        if frame["motion_distribution_member"] is True
     ]
+    reference_count = sum(
+        interval is not None for interval in interval_by_stamp.values()
+    )
+    if len(resolved) != reference_count:
+        raise ValueError(
+            "not every S_ref frame contributed one motion measurement"
+        )
 
     def magnitudes(field: str) -> list[float]:
         return [
@@ -593,31 +1129,60 @@ def evaluate_motion_frames(
             "bracket_gap_s": distribution(brackets),
         }
 
+    actual_capture_spans_s = [
+        interval.duration_ns / 1.0e9
+        for interval in interval_by_stamp.values()
+        if interval is not None
+    ]
     summary = {
         "scan_count": len(frame_reports),
+        "S_ref_scans": reference_count,
+        "non_S_ref_scans": len(frame_reports) - reference_count,
         "reference_resolved_scans": len(resolved),
-        "reference_resolved_fraction": (
-            len(resolved) / len(frame_reports) if frame_reports else None
+        "motion_distribution_scans": len(resolved),
+        "reference_resolved_fraction_per_S_ref": (
+            len(resolved) / reference_count
+            if reference_count
+            else None
         ),
-        "scans_with_any_unresolved_endpoint": (
-            len(frame_reports) - len(resolved)
-        ),
+        "scans_with_any_unresolved_endpoint": 0,
+        "all_S_ref_capture_intervals_valid": True,
+        "all_S_ref_endpoint_interpolations_resolved": True,
         "endpoint_rejection_counts": dict(sorted(rejection_counts.items())),
+        "S_ref_capture_span_s": distribution(actual_capture_spans_s),
         "interpolation": interpolation_report,
         "map_relative_speed_mps": distribution(
             magnitudes("map_relative_velocity_mps")
         ),
-        "ego_fixed_apparent_speed_mps": distribution(
-            magnitudes("ego_fixed_apparent_velocity_mps")
+        (
+            "pre_deskew_ego_fixed_apparent_speed_"
+            "counterfactual_mps"
+        ): distribution(
+            magnitudes(
+                "pre_deskew_ego_fixed_apparent_velocity_"
+                "counterfactual_mps"
+            )
         ),
-        "target_cg_map_displacement_m": distribution(
-            magnitudes("target_cg_map_displacement_m")
+        (
+            "deskewed_ego_frame_uncompensated_target_motion_"
+            "residual_m"
+        ): distribution(
+            magnitudes(
+                "deskewed_ego_frame_uncompensated_target_motion_"
+                "residual_m"
+            )
         ),
-        "ego_cg_map_displacement_m": distribution(
+        "ego_cg_map_displacement_removed_by_deskew_m": distribution(
             magnitudes("ego_cg_map_displacement_m")
         ),
-        "target_cg_ego_fixed_planar_distortion_m": distribution(
-            magnitudes("target_cg_ego_fixed_planar_distortion_m")
+        (
+            "pre_deskew_ego_fixed_target_cg_displacement_"
+            "counterfactual_m"
+        ): distribution(
+            magnitudes(
+                "pre_deskew_ego_fixed_target_cg_displacement_"
+                "counterfactual_m"
+            )
         ),
     }
     return frame_reports, summary
@@ -708,6 +1273,10 @@ def build_report(
     *,
     evaluation_path: Path,
     evaluation_metadata: dict[str, Any],
+    raw_observability_path: Path,
+    raw_observability: Mapping[str, Any],
+    capture_interval_evidence: dict[str, Any],
+    ego_deskew_evidence: dict[str, Any],
     reference_bag: Path,
     assumption_audit_path: Path,
     assumption_audit: dict[str, Any],
@@ -778,6 +1347,14 @@ def build_report(
             **file_identity(evaluation_path, include_sha256=True),
             **evaluation_metadata,
         },
+        "raw_observability": {
+            **file_identity(
+                raw_observability_path, include_sha256=True
+            ),
+            "result_binding": raw_observability.get("result_binding"),
+            "frame_count": capture_interval_evidence["frame_count"],
+            "S_ref_count": capture_interval_evidence["S_ref_count"],
+        },
         "stage_b_bag": (
             artifact_identity(
                 stage_b_bag, include_stage_b_bag_sha256
@@ -823,10 +1400,14 @@ def build_report(
         },
     }
 
-    distortion = summary[
-        "target_cg_ego_fixed_planar_distortion_m"
+    target_motion_residual = summary[
+        "deskewed_ego_frame_uncompensated_target_motion_residual_m"
+    ]
+    pre_deskew_counterfactual = summary[
+        "pre_deskew_ego_fixed_target_cg_displacement_counterfactual_m"
     ]
     relative_speed = summary["map_relative_speed_mps"]
+    capture_span = summary["S_ref_capture_span_s"]
     return {
         "schema_version": 1,
         "artifact": "stage_b_motion_distortion_evidence",
@@ -835,34 +1416,48 @@ def build_report(
         "paper_alignment": {
             "paper_frame_period_s": 0.050,
             "paper_scan_frequency_hz": 20.0,
-            "laguna_scan_acquisition_span_s": scan_span[
-                "selected_scan_acquisition_span_s"
-            ],
+            "laguna_scan_acquisition_span_s": capture_span["median"],
+            "laguna_scan_acquisition_span_source": (
+                "per-S_ref raw-observability global accepted-point "
+                "minimum/maximum capture bounds"
+            ),
             "laguna_frame_period_source": (
                 "formal Stage-B S_all header stamps"
             ),
             "important_distinction": (
-                "0.099 s is the Laguna decoded per-point acquisition span; "
+                "about 0.099 s is the Laguna decoded per-point acquisition "
+                "span; "
                 "the paper uses 0.050 s and the Laguna header-to-header "
                 "period is about 0.100 s"
             ),
             "scan_header_semantics": (
-                "decoded cloud header is the first emitted point time; each "
-                "point absolute time is header.stamp + relative timestamp"
+                "Stage A output semantic stamp is the integer midpoint of "
+                "the synchronized set's global accepted-point minimum and "
+                "maximum capture instants"
             ),
-            "deskew_applied": False,
+            "deskew_applied": True,
+            "deskew_scope": "ego_motion_only",
+            "target_motion_compensated": False,
             "paper_assumption_supported": False,
             "assessment": (
-                "the blanket negligible-motion assumption is not supported "
-                "over the reference-resolved bound Stage B result subset"
+                "EGO motion is deskewed, but the blanket negligible target-"
+                "motion assumption is not supported over evaluator S_ref"
             ),
             "assessment_basis": {
                 "map_relative_speed_p95_mps": relative_speed["p95"],
                 "map_relative_speed_maximum_mps": relative_speed["maximum"],
-                "target_cg_planar_distortion_p95_m": distortion["p95"],
-                "target_cg_planar_distortion_maximum_m": distortion[
-                    "maximum"
-                ],
+                (
+                    "deskewed_ego_frame_uncompensated_target_motion_"
+                    "residual_p95_m"
+                ): target_motion_residual["p95"],
+                (
+                    "deskewed_ego_frame_uncompensated_target_motion_"
+                    "residual_maximum_m"
+                ): target_motion_residual["maximum"],
+                (
+                    "pre_deskew_ego_fixed_displacement_"
+                    "counterfactual_p95_m"
+                ): pre_deskew_counterfactual["p95"],
             },
             "qualification": (
                 "the paper defines no numeric negligible-distortion "
@@ -870,12 +1465,22 @@ def build_report(
                 "automatic Stage-B pass/fail gate"
             ),
         },
+        "deskew_evidence": ego_deskew_evidence,
+        "evidence_binding": capture_interval_evidence,
         "timing": {
-            "scan_acquisition_span": scan_span,
+            "scan_acquisition_span": {
+                "source": (
+                    "raw_observability per-S_ref global accepted-point "
+                    "capture bounds"
+                ),
+                "S_ref_count": summary["S_ref_scans"],
+                "S_ref_capture_span_s": capture_span,
+            },
+            "decoded_assumption_audit_context": scan_span,
             **timing,
             "per_frame_interval": (
-                "[scan header stamp, scan header stamp + measured decoded "
-                "per-point acquisition span]"
+                "[minimum_capture_stamp_ns, maximum_capture_stamp_ns] from "
+                "raw-observability for each S_ref; non-S_ref has no interval"
             ),
         },
         "reference": {
@@ -887,11 +1492,18 @@ def build_report(
             "independent_perception_ground_truth": False,
             "coordinate_contract": (
                 "pose interpolation and map relative velocity use the Laguna "
-                "TTL-native map frame; apparent displacement uses EGO "
-                "base_link coordinates at each endpoint"
+                "TTL-native map frame; the target-motion residual proxy is "
+                "target-CG map displacement after EGO-only deskew; moving-EGO "
+                "base_link displacement is counterfactual only"
             ),
             "target_maximum_side_gap_s": target_max_side_gap_s,
             "ego_maximum_side_gap_s": ego_max_side_gap_s,
+            "endpoint_side_gap_policy": (
+                "the configured limits are the evaluator semantic-midpoint "
+                "contract; each capture endpoint adds only its absolute time "
+                "offset from that validated midpoint, preserving the same "
+                "reference cohort without extrapolation"
+            ),
             "ego_rear_to_cg_x_m": ego_rear_to_cg_x_m,
             "extrapolation_allowed": False,
         },
@@ -900,18 +1512,31 @@ def build_report(
                 "(target CG map displacement - ego CG map displacement) / "
                 "scan acquisition span"
             ),
-            "ego_fixed_apparent_velocity_mps": (
+            (
+                "pre_deskew_ego_fixed_apparent_velocity_"
+                "counterfactual_mps"
+            ): (
                 "change of target-CG coordinates in EGO base_link between "
-                "scan endpoints / scan acquisition span; includes apparent "
-                "motion from EGO heading change"
+                "capture endpoints / acquisition span; explicitly a "
+                "pre-deskew counterfactual that includes apparent motion "
+                "from EGO heading change"
             ),
-            "target_cg_map_displacement_m": (
-                "target CG displacement in the fixed map frame over one scan"
+            (
+                "deskewed_ego_frame_uncompensated_target_motion_"
+                "residual_m"
+            ): (
+                "target-CG displacement in the fixed map frame over the "
+                "actual capture interval; target-motion residual proxy after "
+                "EGO-only deskew, not a full pointwise target-body bound"
             ),
-            "target_cg_ego_fixed_planar_distortion_m": (
+            (
+                "pre_deskew_ego_fixed_target_cg_displacement_"
+                "counterfactual_m"
+            ): (
                 "change of target-CG coordinates in EGO base_link over one "
-                "scan; center-motion estimate, not a pointwise body/corner "
-                "deskew residual or a full-cloud bound"
+                "capture interval; retained only as the pre-deskew "
+                "counterfactual and never interpreted as the actual "
+                "post-deskew residual"
             ),
         },
         "summary": summary,
@@ -922,13 +1547,18 @@ def build_report(
                 "independent LiDAR perception ground truth"
             ),
             (
-                "only frames with valid pose interpolation at both scan "
-                "endpoints contribute to motion distributions"
+                "every evaluator S_ref must have a complete deskew-midpoint "
+                "capture interval and four resolved pose endpoint queries; "
+                "the audit fails closed otherwise"
             ),
             (
-                "the distortion metric follows target CG only; target body "
-                "rotation, individual return time, and pointwise range "
-                "geometry are not deskewed or bounded"
+                "the post-EGO-deskew residual proxy follows target CG "
+                "translation only; target body rotation and pointwise return "
+                "geometry are not target-motion compensated or bounded"
+            ),
+            (
+                "non-S_ref semantic frames remain bound in frames but carry "
+                "no capture interval and do not enter motion distributions"
             ),
             (
                 "the bound Stage B replay contains disjoint time windows; "
@@ -940,7 +1570,9 @@ def build_report(
     }
 
 
-def parse_arguments() -> argparse.Namespace:
+def parse_arguments(
+    argv: Sequence[str] | None = None,
+) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage_b_evaluation", type=Path)
     parser.add_argument("reference_bag", type=Path)
@@ -950,6 +1582,15 @@ def parse_arguments() -> argparse.Namespace:
         type=Path,
         required=True,
         help="accepted canonical manifest for the Stage-B evaluation",
+    )
+    parser.add_argument(
+        "--raw-observability",
+        type=Path,
+        required=True,
+        help=(
+            "bound Stage-B raw-observability JSON carrying exact per-sensor "
+            "capture bounds"
+        ),
     )
     parser.add_argument("--paper", type=Path, default=Path("2501.14502v1.pdf"))
     parser.add_argument("--stage-b-bag", type=Path)
@@ -988,13 +1629,16 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="also SHA-256 the large raw pose-reference MCAP",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> int:
     arguments = parse_arguments()
     try:
         evaluation_path = arguments.stage_b_evaluation.resolve(strict=True)
+        raw_observability_path = arguments.raw_observability.resolve(
+            strict=True
+        )
         reference_bag = arguments.reference_bag.resolve(strict=True)
         assumption_audit_path = arguments.assumption_audit.resolve(
             strict=True
@@ -1005,8 +1649,43 @@ def main() -> int:
             if arguments.stage_b_bag is not None
             else None
         )
-        stamps, evaluation_metadata = load_stage_b_scan_stamps(
-            evaluation_path
+        (
+            stamps,
+            reference_stamps,
+            evaluation_metadata,
+            evaluation_report,
+        ) = load_stage_b_scan_stamps(evaluation_path)
+        raw_observability = json.loads(
+            raw_observability_path.read_text(encoding="utf-8")
+        )
+        if not isinstance(raw_observability, dict):
+            raise ValueError("raw-observability root must be an object")
+        canonical_binding = load_canonical_result_binding(
+            arguments.result_manifest,
+            result_bag=stage_b_bag,
+            semantic_stamps=stamps,
+            upstream_reports=(
+                ("evaluation", evaluation_report),
+                ("raw_observability", raw_observability),
+            ),
+        )
+        (
+            capture_intervals,
+            capture_interval_evidence,
+        ) = raw_observability_capture_intervals(
+            evaluation_report, raw_observability
+        )
+        bound_reference_stamps = {
+            stamp
+            for stamp, interval in capture_intervals.items()
+            if interval is not None
+        }
+        if bound_reference_stamps != reference_stamps:
+            raise ValueError(
+                "not every evaluator S_ref has one raw capture interval"
+            )
+        ego_deskew_evidence = ego_deskew_diagnostic_evidence(
+            evaluation_report, len(stamps)
         )
         assumption_audit = json.loads(
             assumption_audit_path.read_text(encoding="utf-8")
@@ -1015,16 +1694,13 @@ def main() -> int:
             assumption_audit,
             arguments.complete_scan_minimum_span_s,
         )
-        scan_duration_ns = int(
-            scan_span["selected_scan_acquisition_span_ns"]
-        )
         windows = split_scan_windows(stamps, arguments.window_gap_s)
-        timing = scan_period_report(windows, scan_duration_ns)
+        timing = scan_period_report(windows, capture_intervals)
         timing["maximum_contiguous_gap_s"] = arguments.window_gap_s
         target_samples, ego_samples = read_windowed_pose_references(
             reference_bag,
             windows,
-            scan_duration_ns,
+            capture_intervals,
             arguments.target_id,
         )
         frames, summary = evaluate_motion_frames(
@@ -1032,7 +1708,7 @@ def main() -> int:
             windows,
             target_samples,
             ego_samples,
-            scan_duration_ns,
+            capture_intervals,
             arguments.target_max_side_gap_s,
             arguments.ego_max_side_gap_s,
             arguments.ego_rear_to_cg_x_m,
@@ -1040,6 +1716,10 @@ def main() -> int:
         report = build_report(
             evaluation_path=evaluation_path,
             evaluation_metadata=evaluation_metadata,
+            raw_observability_path=raw_observability_path,
+            raw_observability=raw_observability,
+            capture_interval_evidence=capture_interval_evidence,
+            ego_deskew_evidence=ego_deskew_evidence,
             reference_bag=reference_bag,
             assumption_audit_path=assumption_audit_path,
             assumption_audit=assumption_audit,
@@ -1058,17 +1738,7 @@ def main() -> int:
             include_stage_b_bag_sha256=arguments.hash_stage_b_bag,
             include_reference_bag_sha256=arguments.hash_reference_bag,
         )
-        evaluation_report = json.loads(
-            evaluation_path.read_text(encoding="utf-8")
-        )
-        if not isinstance(evaluation_report, dict):
-            raise ValueError("Stage-B evaluation root must be an object")
-        report["result_binding"] = load_canonical_result_binding(
-            arguments.result_manifest,
-            result_bag=stage_b_bag,
-            semantic_stamps=stamps,
-            upstream_reports=(("evaluation", evaluation_report),),
-        )
+        report["result_binding"] = canonical_binding
     except Exception as error:
         print(
             f"Stage B motion-distortion audit failed: {error}",

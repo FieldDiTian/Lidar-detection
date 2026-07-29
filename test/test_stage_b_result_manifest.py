@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_stage_b_result_manifest import (
+    ALLOWED_AUXILIARY_TOPICS,
     EXPECTED_FRAMES_PER_WINDOW,
     EXPECTED_TOPICS,
     HEADERLESS_TOPICS,
@@ -22,10 +23,10 @@ from build_stage_b_result_manifest import (
 )
 
 
-def fixture_records():
+def fixture_records(window_count=8):
     records = []
     stamps = []
-    for window in range(8):
+    for window in range(window_count):
         base = 1_000_000_000_000 + window * 20_000_000_000
         stamps.extend(
             base + frame * 100_000_000
@@ -84,6 +85,37 @@ def test_semantic_contract_binds_nine_topics_and_eight_windows() -> None:
     assert "ordinal" in report["headerless_association"]
 
 
+def test_semantic_contract_supports_explicit_five_window_validation_layout():
+    records, types, stamps = fixture_records(window_count=5)
+    report = semantic_contract(
+        records,
+        types,
+        expected_frames=600,
+        expected_windows=5,
+        expected_frames_per_window=120,
+    )
+
+    assert report["accepted"] is True
+    assert report["expected_frame_count"] == 600
+    assert report["expected_window_count"] == 5
+    assert report["expected_frames_per_window"] == 120
+    assert report["frame_count"] == 600
+    assert len(report["windows"]) == 5
+    assert report["semantic_stamp_sha256"] == digest(stamps)
+
+
+def test_semantic_contract_rejects_inconsistent_expected_layout():
+    records, types, _ = fixture_records(window_count=5)
+    with pytest.raises(ValueError, match="must equal"):
+        semantic_contract(
+            records,
+            types,
+            expected_frames=600,
+            expected_windows=4,
+            expected_frames_per_window=120,
+        )
+
+
 def test_semantic_contract_rejects_one_shifted_stamped_topic() -> None:
     records, types, _ = fixture_records()
     topic = "/lidar_detection/vehicle_detections"
@@ -120,6 +152,18 @@ def test_semantic_contract_rejects_unexpected_detection_topic() -> None:
 
     assert report["accepted"] is False
     assert any("unexpected" in failure for failure in report["failures"])
+
+
+def test_semantic_contract_allows_known_decimated_visualization_topics():
+    records, types, _ = fixture_records()
+    types.update(ALLOWED_AUXILIARY_TOPICS)
+
+    report = semantic_contract(records, types)
+
+    assert report["accepted"] is True
+    assert report["observed_auxiliary_topics"] == (
+        ALLOWED_AUXILIARY_TOPICS
+    )
 
 
 def test_directory_identity_is_relative_and_content_addressed(

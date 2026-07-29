@@ -42,12 +42,17 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import statistics
 import struct
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
+from zoneinfo import ZoneInfo
+
+import yaml
 
 from build_stage_b_result_manifest import build_result_manifest
 
@@ -94,8 +99,28 @@ EXPECTED_DIMENSION_VARIANTS = frozenset(
         "length_plus_10pct",
     }
 )
+SEALED_RESULT_LAYOUT = (600, 5, 120)
+LEGACY_RESULT_LAYOUT = (960, 8, 120)
+ALLOWED_RESULT_LAYOUTS = frozenset(
+    {SEALED_RESULT_LAYOUT, LEGACY_RESULT_LAYOUT}
+)
+SEALED_DECODED_OFFSETS_S = (526.0, 702.0, 978.0, 1326.0, 1476.0)
+DEVELOPMENT_WINDOW_KEYS = tuple(
+    [f"formal:{index}" for index in range(8)]
+    + [f"fresh:{index}" for index in range(5)]
+)
+FROZEN_CONFIG_PARAMETER_NAMES = (
+    "soft_boundary_center_enabled",
+    "offline_reference_bias_correction_enabled",
+    "center_bias_min_range_m",
+    "center_bias_max_range_m",
+    "radial_bias_intercept_m",
+    "radial_bias_slope",
+    "tangential_bias_intercept_m",
+    "tangential_bias_slope",
+)
 REQUIRED_STAGE_A_COMMIT = (
-    "f1dbd7f2da19da9a7d1ea2bc4dfec7176b0df528"
+    "dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4"
 )
 STAGE_B_CORE_PATHS = (
     "CMakeLists.txt",
@@ -468,6 +493,88 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def evidence_file_identity(path: Path) -> dict[str, Any]:
+    resolved = path.resolve(strict=True)
+    status = resolved.stat()
+    return {
+        "path": str(resolved),
+        "size_bytes": status.st_size,
+        "mtime_ns": status.st_mtime_ns,
+        "sha256": sha256(resolved),
+    }
+
+
+def _vehicle_detection_config_evidence(
+    repository: Path,
+) -> dict[str, Any]:
+    config_path = repository / "config/laguna_vehicle_detection.yaml"
+    try:
+        root = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        parameters = root["laguna_vehicle_detection"]["ros__parameters"]
+        estimator = parameters["estimator"]
+    except (KeyError, OSError, TypeError, yaml.YAMLError) as error:
+        raise ValueError(
+            f"cannot read Stage B vehicle-detection config: {error}"
+        ) from error
+    frozen = {}
+    for name in FROZEN_CONFIG_PARAMETER_NAMES:
+        if name not in estimator:
+            raise ValueError(
+                f"vehicle-detection config lacks estimator.{name}"
+            )
+        frozen[f"estimator.{name}"] = estimator[name]
+    return {
+        "identity": evidence_file_identity(config_path),
+        "config_parameters": frozen,
+    }
+
+
+def _capture_launch_log_evidence(
+    capture_report: Mapping[str, Any],
+) -> tuple[Path, dict[str, Any]]:
+    output_bag = capture_report.get("output_bag")
+    if not isinstance(output_bag, str) or not output_bag:
+        raise ValueError("capture report output_bag must be a path string")
+    bag_path = Path(output_bag).resolve(strict=True)
+    launch_log = (
+        bag_path.parent / f"{bag_path.name}_run_logs" / "launch.log"
+    ).resolve(strict=True)
+    try:
+        first_line = launch_log.open(
+            "r", encoding="utf-8"
+        ).readline().rstrip("\n")
+    except (OSError, UnicodeError) as error:
+        raise ValueError(f"cannot read capture launch log: {error}") from error
+    match = re.fullmatch(
+        (
+            r"\[INFO\] \[launch\]: All log files can be found below "
+            r".*/(\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})"
+            r"-(\d{6})-[^/\s]+"
+        ),
+        first_line,
+    )
+    if match is None:
+        raise ValueError(
+            "capture launch log first line has no strict wall-start stamp"
+        )
+    local_start = datetime.strptime(
+        f"{match.group(1)}-{match.group(2)}",
+        "%Y-%m-%d-%H-%M-%S-%f",
+    ).replace(tzinfo=ZoneInfo("America/Los_Angeles"))
+    wall_start_ns = (
+        int(local_start.timestamp()) * 1_000_000_000
+        + local_start.microsecond * 1_000
+    )
+    return launch_log, {
+        "identity": evidence_file_identity(launch_log),
+        "first_line": first_line,
+        "wall_start_local": local_start.isoformat(),
+        "wall_start_ns": wall_start_ns,
+        "timezone": "America/Los_Angeles",
+        "evidence_kind": "ros2_launch_log_directory_wall_timestamp",
+    }
 
 
 def _git_head(repository: Path) -> str:
@@ -922,6 +1029,55 @@ def _sequence(value: Any, name: str) -> Sequence[Any]:
     return value
 
 
+def _positive_integer(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+def _result_manifest_layout(
+    result_manifest: Mapping[str, Any],
+) -> tuple[int, int, int]:
+    """Return the explicit, self-consistent result-window layout."""
+
+    semantic_contract = _mapping(
+        result_manifest.get("semantic_contract"),
+        "result_manifest.semantic_contract",
+    )
+    expected_frames = _positive_integer(
+        semantic_contract.get("expected_frame_count"),
+        "result_manifest.semantic_contract.expected_frame_count",
+    )
+    expected_windows = _positive_integer(
+        semantic_contract.get("expected_window_count"),
+        "result_manifest.semantic_contract.expected_window_count",
+    )
+    expected_frames_per_window = _positive_integer(
+        semantic_contract.get("expected_frames_per_window"),
+        (
+            "result_manifest.semantic_contract."
+            "expected_frames_per_window"
+        ),
+    )
+    if expected_frames != expected_windows * expected_frames_per_window:
+        raise ValueError(
+            "result manifest expected layout is inconsistent: "
+            "expected_frame_count must equal expected_window_count * "
+            "expected_frames_per_window"
+        )
+    layout = (
+        expected_frames,
+        expected_windows,
+        expected_frames_per_window,
+    )
+    if layout not in ALLOWED_RESULT_LAYOUTS:
+        raise ValueError(
+            "result manifest layout is not allowlisted: "
+            f"{layout}; allowed={sorted(ALLOWED_RESULT_LAYOUTS)}"
+        )
+    return layout
+
+
 def _finite(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -1202,33 +1358,46 @@ def build_motion_distortion_advisory(
             "evaluation/motion-distortion frame stamps differ"
         )
 
-    resolved: list[
-        tuple[float, Mapping[str, Any]]
-    ] = []
+    resolved: list[tuple[float, Mapping[str, Any]]] = []
     for stamp in sorted(motion_frames):
         motion_frame = motion_frames[stamp]
         evaluation_frame = evaluation_frames[stamp]
-        if motion_frame.get("reference_resolved") is not True:
+        evaluation_is_ref = (
+            evaluation_frame.get("reference_resolved") is True
+        )
+        if not evaluation_is_ref:
             continue
-        if evaluation_frame.get("reference_resolved") is not True:
+        if (
+            motion_frame.get("S_ref") is not True
+            or motion_frame.get("reference_resolved") is not True
+            or motion_frame.get("motion_distribution_member") is not True
+        ):
             raise ValueError(
-                "motion-resolved frame is not in evaluator S_ref: "
+                "evaluator S_ref is missing bound motion evidence: "
                 f"{stamp}"
             )
         measurements = _mapping(
             motion_frame.get("measurements"),
             f"motion frame {stamp} measurements",
         )
-        distortion = _mapping(
+        residual = _mapping(
             measurements.get(
-                "target_cg_ego_fixed_planar_distortion_m"
+                "deskewed_ego_frame_uncompensated_target_motion_"
+                "residual_m"
             ),
-            f"motion frame {stamp} distortion",
-        ).get("magnitude")
-        numeric = _finite(distortion)
+            f"motion frame {stamp} target-motion residual",
+        )
+        if (
+            residual.get("status")
+            != "POST_EGO_DESKEW_UNCOMPENSATED_TARGET_MOTION_RESIDUAL"
+        ):
+            raise ValueError(
+                f"motion frame {stamp} residual is not post-EGO-deskew"
+            )
+        numeric = _finite(residual.get("magnitude"))
         if numeric is None or numeric < 0.0:
             raise ValueError(
-                f"motion frame {stamp} has invalid distortion"
+                f"motion frame {stamp} has invalid target-motion residual"
             )
         resolved.append((numeric, evaluation_frame))
 
@@ -1258,8 +1427,8 @@ def build_motion_distortion_advisory(
             "matched_fraction": (
                 matched_count / len(entries) if entries else None
             ),
-            "distortion_m": _distribution(
-                [distortion for distortion, _ in entries]
+            "target_motion_residual_m": _distribution(
+                [residual for residual, _ in entries]
             ),
             "figure_12_signed_axis_errors_m": {
                 "x_rel": axis("error_x_m"),
@@ -1315,12 +1484,14 @@ def build_motion_distortion_advisory(
         "may_filter_figure_11_denominator": False,
         "online_gate": False,
         "purpose": (
-            "explain how the paper's no-deskew assumption relates to "
-            "Figure 12 signed-axis errors on Laguna"
+            "explain how uncompensated target motion left after EGO-only "
+            "deskew relates to Figure 12 signed-axis errors on Laguna"
         ),
+        "deskew_scope": "ego_motion_only",
+        "target_motion_compensated": False,
         "reference_resolved_frames": len(resolved),
-        "cumulative_maximum_distortion_m": cumulative,
-        "disjoint_distortion_bins_m": disjoint,
+        "cumulative_maximum_target_motion_residual_m": cumulative,
+        "disjoint_target_motion_residual_bins_m": disjoint,
     }
 
 
@@ -1383,6 +1554,8 @@ def _evidence_checks(
     tested_source: Mapping[str, Any],
     result_manifest: Mapping[str, Any],
     stage_a_acceptance: Mapping[str, Any],
+    capture_report: Mapping[str, Any],
+    center_calibration: Mapping[str, Any],
 ) -> dict[str, dict[str, Any]]:
     checks: dict[str, dict[str, Any]] = {}
     _check(
@@ -1425,11 +1598,34 @@ def _evidence_checks(
         result_manifest.get("semantic_contract"),
         "result_manifest.semantic_contract",
     )
+    (
+        expected_frames,
+        expected_windows,
+        expected_frames_per_window,
+    ) = _result_manifest_layout(result_manifest)
+    _check(
+        checks,
+        "result_manifest_expected_frame_count",
+        semantic_contract.get("expected_frame_count"),
+        expected_frames,
+    )
+    _check(
+        checks,
+        "result_manifest_expected_window_count",
+        semantic_contract.get("expected_window_count"),
+        expected_windows,
+    )
+    _check(
+        checks,
+        "result_manifest_expected_frames_per_window",
+        semantic_contract.get("expected_frames_per_window"),
+        expected_frames_per_window,
+    )
     _check(
         checks,
         "result_manifest_frame_count",
         semantic_contract.get("frame_count"),
-        960,
+        expected_frames,
     )
     _check(
         checks,
@@ -1440,7 +1636,7 @@ def _evidence_checks(
                 "result_manifest.semantic_contract.windows",
             )
         ),
-        8,
+        expected_windows,
     )
     _check(
         checks,
@@ -1450,7 +1646,7 @@ def _evidence_checks(
             for item in semantic_contract.get("windows", [])
             if isinstance(item, dict)
         ],
-        [120] * 8,
+        [expected_frames_per_window] * expected_windows,
     )
     topic_counts = _mapping(
         semantic_contract.get("topic_counts"),
@@ -1460,7 +1656,7 @@ def _evidence_checks(
         checks,
         "result_manifest_nine_topic_counts",
         sorted(topic_counts.values()),
-        [960] * 9,
+        [expected_frames] * 9,
     )
     stamp_digests = _mapping(
         semantic_contract.get("topic_semantic_stamp_sha256"),
@@ -1477,6 +1673,482 @@ def _evidence_checks(
         "result_manifest_nine_topic_stamp_binding",
         sorted(stamp_digests.values()),
         [shared_stamp_digest] * 9,
+    )
+
+    layout = (
+        expected_frames,
+        expected_windows,
+        expected_frames_per_window,
+    )
+    sealed_layout = layout == SEALED_RESULT_LAYOUT
+    _check(
+        checks,
+        "result_manifest_layout_allowlisted",
+        layout in ALLOWED_RESULT_LAYOUTS,
+        True,
+    )
+    _check(
+        checks,
+        "capture_report_schema",
+        capture_report.get("schema_version"),
+        1,
+    )
+    _check(
+        checks,
+        "capture_report_artifact_kind",
+        capture_report.get("artifact_kind"),
+        "stage_b_window_replay_capture_report",
+    )
+    _check(
+        checks,
+        "capture_report_accepted",
+        capture_report.get("accepted"),
+        True,
+    )
+    _check(
+        checks,
+        "capture_report_completed",
+        capture_report.get("capture_completed"),
+        True,
+    )
+    _check(
+        checks,
+        "capture_report_execution_status",
+        capture_report.get("execution_status"),
+        "CAPTURE_COMPLETE",
+    )
+    capture_windows = _sequence(
+        capture_report.get("windows"), "capture_report.windows"
+    )
+    capture_offsets = [
+        window.get("decoded_offset_s")
+        for window in capture_windows
+        if isinstance(window, dict)
+    ]
+    _check(
+        checks,
+        "capture_report_window_count",
+        len(capture_windows),
+        expected_windows,
+    )
+    _check(
+        checks,
+        "capture_report_window_durations",
+        [
+            window.get("duration_s")
+            for window in capture_windows
+            if isinstance(window, dict)
+        ],
+        [12.0] * expected_windows,
+    )
+    _check(
+        checks,
+        "sealed_capture_exact_offsets",
+        (
+            capture_offsets == list(SEALED_DECODED_OFFSETS_S)
+            if sealed_layout
+            else True
+        ),
+        True,
+    )
+    _check(
+        checks,
+        "sealed_capture_exact_layout",
+        layout if sealed_layout else LEGACY_RESULT_LAYOUT,
+        SEALED_RESULT_LAYOUT if sealed_layout else LEGACY_RESULT_LAYOUT,
+    )
+    result_bag = _mapping(
+        result_manifest.get("result_bag"),
+        "result_manifest.result_bag",
+    )
+    _check(
+        checks,
+        "capture_report_result_bag_path",
+        str(Path(str(capture_report.get("output_bag", ""))).resolve()),
+        result_bag.get("path"),
+    )
+    capture_topic_counts = _mapping(
+        capture_report.get("topic_counts"), "capture_report.topic_counts"
+    )
+    _check(
+        checks,
+        "capture_report_manifest_topic_counts",
+        {
+            topic: capture_topic_counts.get(topic)
+            for topic in sorted(topic_counts)
+        },
+        {topic: topic_counts[topic] for topic in sorted(topic_counts)},
+    )
+
+    tested_source_entries = _sequence(
+        tested_source.get("files"), "tested_source.files"
+    )
+    tested_source_hashes = {
+        item.get("path"): item.get("sha256")
+        for item in tested_source_entries
+        if isinstance(item, dict)
+    }
+    capture_runtime = _mapping(
+        capture_report.get("runtime_binding"),
+        "capture_report.runtime_binding",
+    )
+    stage_a_config = _mapping(
+        capture_runtime.get("segmentation_config"),
+        "capture_report.runtime_binding.segmentation_config",
+    )
+    stage_b_config = _mapping(
+        capture_runtime.get("vehicle_detection_config"),
+        "capture_report.runtime_binding.vehicle_detection_config",
+    )
+    _check(
+        checks,
+        "capture_stage_a_config_matches_tested_source",
+        stage_a_config.get("sha256"),
+        tested_source_hashes.get("config/laguna_segmentation.yaml"),
+    )
+    _check(
+        checks,
+        "capture_stage_a_config_matches_acceptance",
+        stage_a_config.get("sha256"),
+        stage_a_acceptance.get("artifact_sha256", {}).get(
+            "laguna_segmentation_config"
+        ),
+    )
+    _check(
+        checks,
+        "capture_stage_b_config_matches_tested_source",
+        stage_b_config.get("sha256"),
+        tested_source_hashes.get("config/laguna_vehicle_detection.yaml"),
+    )
+
+    _check(
+        checks,
+        "center_calibration_schema",
+        center_calibration.get("schema_version"),
+        1,
+    )
+    _check(
+        checks,
+        "center_calibration_artifact_kind",
+        center_calibration.get("artifact_kind"),
+        "stage_b_center_calibration_development_cv",
+    )
+    calibration_inputs = _mapping(
+        center_calibration.get("inputs"), "center_calibration.inputs"
+    )
+    _check(
+        checks,
+        "center_calibration_development_whitelist",
+        calibration_inputs.get("development_whitelist_verified"),
+        True,
+    )
+    calibration_scenarios = _mapping(
+        calibration_inputs.get("scenarios"),
+        "center_calibration.inputs.scenarios",
+    )
+    _check(
+        checks,
+        "center_calibration_scenarios",
+        sorted(calibration_scenarios),
+        ["formal", "fresh"],
+    )
+    for scenario_name in ("formal", "fresh"):
+        scenario = _mapping(
+            calibration_scenarios.get(scenario_name),
+            f"center_calibration.inputs.scenarios.{scenario_name}",
+        )
+        _check(
+            checks,
+            f"center_calibration_{scenario_name}_whitelist",
+            scenario.get("development_whitelist_verified"),
+            True,
+        )
+        _check(
+            checks,
+            f"center_calibration_{scenario_name}_post_nms",
+            scenario.get("pre_nms_input"),
+            False,
+        )
+
+    calibration_method = _mapping(
+        center_calibration.get("method"), "center_calibration.method"
+    )
+    truth_policy = _mapping(
+        calibration_method.get("ground_truth_policy"),
+        "center_calibration.method.ground_truth_policy",
+    )
+    _check(
+        checks,
+        "center_calibration_sealed_offsets_unread",
+        truth_policy.get("sealed_offsets_read"),
+        [],
+    )
+    _check(
+        checks,
+        "center_calibration_did_not_read_raw_or_decoded_bag",
+        truth_policy.get("raw_or_decoded_bag_read"),
+        False,
+    )
+
+    fold_definition = _mapping(
+        center_calibration.get("fold_definition"),
+        "center_calibration.fold_definition",
+    )
+    ordered_window_keys = list(DEVELOPMENT_WINDOW_KEYS)
+    _check(
+        checks,
+        "center_calibration_whole_window_strategy",
+        (
+            fold_definition.get("strategy"),
+            fold_definition.get("whole_window_only"),
+        ),
+        ("leave_one_contiguous_window_out", True),
+    )
+    _check(
+        checks,
+        "center_calibration_ordered_window_keys",
+        fold_definition.get("ordered_window_keys"),
+        ordered_window_keys,
+    )
+    calibration_windows = _sequence(
+        fold_definition.get("windows"),
+        "center_calibration.fold_definition.windows",
+    )
+    _check(
+        checks,
+        "center_calibration_development_window_count",
+        len(calibration_windows),
+        13,
+    )
+    _check(
+        checks,
+        "center_calibration_window_keys",
+        [
+            window.get("key")
+            for window in calibration_windows
+            if isinstance(window, dict)
+        ],
+        ordered_window_keys,
+    )
+    _check(
+        checks,
+        "center_calibration_window_frame_counts",
+        [
+            window.get("all_frames")
+            for window in calibration_windows
+            if isinstance(window, dict)
+        ],
+        [120] * 13,
+    )
+    leave_one_window_out = _mapping(
+        center_calibration.get("leave_one_window_out"),
+        "center_calibration.leave_one_window_out",
+    )
+    oof_folds = _sequence(
+        leave_one_window_out.get("folds"),
+        "center_calibration.leave_one_window_out.folds",
+    )
+    _check(
+        checks,
+        "center_calibration_oof_fold_count",
+        len(oof_folds),
+        13,
+    )
+    fold_contracts = []
+    for raw_fold in oof_folds:
+        if not isinstance(raw_fold, dict):
+            fold_contracts.append(False)
+            continue
+        held_out = raw_fold.get("held_out_window")
+        held_out_key = (
+            held_out.get("key") if isinstance(held_out, dict) else None
+        )
+        training_keys = raw_fold.get("training_window_keys")
+        fold_contracts.append(
+            held_out_key in ordered_window_keys
+            and isinstance(training_keys, list)
+            and training_keys
+            == [
+                key
+                for key in ordered_window_keys
+                if key != held_out_key
+            ]
+        )
+    _check(
+        checks,
+        "center_calibration_oof_whole_window_partitions",
+        fold_contracts,
+        [True] * 13,
+    )
+
+    live_config = _mapping(
+        center_calibration.get("_live_vehicle_detection_config"),
+        "center_calibration._live_vehicle_detection_config",
+    )
+    live_config_identity = _mapping(
+        live_config.get("identity"),
+        "center_calibration._live_vehicle_detection_config.identity",
+    )
+    live_config_parameters = _mapping(
+        live_config.get("config_parameters"),
+        (
+            "center_calibration._live_vehicle_detection_config."
+            "config_parameters"
+        ),
+    )
+    _check(
+        checks,
+        "capture_stage_b_config_matches_live_yaml",
+        stage_b_config.get("sha256"),
+        live_config_identity.get("sha256"),
+    )
+    frozen_model = _mapping(
+        center_calibration.get("frozen_model"),
+        "center_calibration.frozen_model",
+    )
+    frozen_config_parameters = _mapping(
+        frozen_model.get("config_parameters"),
+        "center_calibration.frozen_model.config_parameters",
+    )
+    _check(
+        checks,
+        "center_calibration_frozen_config_matches_live_yaml",
+        frozen_config_parameters,
+        live_config_parameters,
+    )
+    model = _mapping(
+        frozen_model.get("model"), "center_calibration.frozen_model.model"
+    )
+    radial = _mapping(
+        model.get("radial_detector_minus_reference_m"),
+        "center_calibration.frozen_model.model.radial",
+    )
+    tangential = _mapping(
+        model.get("tangential_detector_minus_reference_m"),
+        "center_calibration.frozen_model.model.tangential",
+    )
+    range_domain = _mapping(
+        model.get("range_domain_m"),
+        "center_calibration.frozen_model.model.range_domain_m",
+    )
+    _check(
+        checks,
+        "center_calibration_model_coefficients_match_live_yaml",
+        {
+            "estimator.center_bias_min_range_m": range_domain.get(
+                "minimum"
+            ),
+            "estimator.center_bias_max_range_m": range_domain.get(
+                "maximum"
+            ),
+            "estimator.radial_bias_intercept_m": radial.get("intercept"),
+            "estimator.radial_bias_slope": radial.get("slope_per_m"),
+            "estimator.tangential_bias_intercept_m": tangential.get(
+                "intercept"
+            ),
+            "estimator.tangential_bias_slope": tangential.get(
+                "slope_per_m"
+            ),
+        },
+        {
+            key: live_config_parameters.get(key)
+            for key in (
+                "estimator.center_bias_min_range_m",
+                "estimator.center_bias_max_range_m",
+                "estimator.radial_bias_intercept_m",
+                "estimator.radial_bias_slope",
+                "estimator.tangential_bias_intercept_m",
+                "estimator.tangential_bias_slope",
+            )
+        },
+    )
+
+    capture_identity = _mapping(
+        capture_report.get("_file_identity"),
+        "capture_report._file_identity",
+    )
+    calibration_identity = _mapping(
+        center_calibration.get("_file_identity"),
+        "center_calibration._file_identity",
+    )
+    launch_log = _mapping(
+        capture_report.get("_launch_log_evidence"),
+        "capture_report._launch_log_evidence",
+    )
+    launch_identity = _mapping(
+        launch_log.get("identity"),
+        "capture_report._launch_log_evidence.identity",
+    )
+    expected_launch_log = (
+        Path(str(capture_report.get("output_bag", ""))).resolve().parent
+        / (
+            f"{Path(str(capture_report.get('output_bag', ''))).name}"
+            "_run_logs"
+        )
+        / "launch.log"
+    )
+    _check(
+        checks,
+        "capture_launch_log_path",
+        launch_identity.get("path"),
+        str(expected_launch_log),
+    )
+    for name, identity in (
+        ("capture_report", capture_identity),
+        ("center_calibration", calibration_identity),
+        ("capture_launch_log", launch_identity),
+        ("vehicle_detection_config", live_config_identity),
+    ):
+        _check(
+            checks,
+            f"{name}_file_identity_complete",
+            (
+                isinstance(identity.get("mtime_ns"), int)
+                and not isinstance(identity.get("mtime_ns"), bool)
+                and identity.get("mtime_ns", 0) > 0
+                and isinstance(identity.get("size_bytes"), int)
+                and identity.get("size_bytes", 0) > 0
+                and len(str(identity.get("sha256", ""))) == 64
+                and Path(str(identity.get("path", ""))).is_absolute()
+            ),
+            True,
+        )
+    chronology_values = (
+        live_config_identity.get("mtime_ns"),
+        calibration_identity.get("mtime_ns"),
+        launch_log.get("wall_start_ns"),
+        launch_identity.get("mtime_ns"),
+        capture_identity.get("mtime_ns"),
+    )
+    chronology_valid = (
+        all(
+            isinstance(value, int) and not isinstance(value, bool)
+            for value in chronology_values
+        )
+        and chronology_values[0] < chronology_values[1]
+        and chronology_values[1] < chronology_values[2]
+        and chronology_values[2] <= chronology_values[3]
+        and chronology_values[3] <= chronology_values[4]
+    )
+    _check(
+        checks,
+        "sealed_calibration_frozen_before_capture",
+        chronology_valid if sealed_layout else True,
+        True,
+    )
+    _check(
+        checks,
+        "sealed_chronology_evidence_kind",
+        (
+            launch_log.get("evidence_kind")
+            if sealed_layout
+            else "legacy_not_applicable"
+        ),
+        (
+            "ros2_launch_log_directory_wall_timestamp"
+            if sealed_layout
+            else "legacy_not_applicable"
+        ),
     )
 
     canonical_binding = _mapping(
@@ -1922,9 +2594,307 @@ def _evidence_checks(
     motion_summary = _mapping(
         motion_distortion.get("summary"), "motion_distortion.summary"
     )
+    evaluation_motion_frames = _frames_by_stamp(
+        evaluation, "evaluation"
+    )
+    raw_motion_frames = _frames_by_stamp(
+        raw_observability, "raw_observability"
+    )
     motion_frames = _frames_by_stamp(
         motion_distortion, "motion_distortion"
     )
+    _check(
+        checks,
+        "motion_semantic_stamps_match_evaluation",
+        sorted(motion_frames),
+        sorted(evaluation_motion_frames),
+    )
+    _check(
+        checks,
+        "motion_raw_semantic_stamps_match_evaluation",
+        sorted(raw_motion_frames),
+        sorted(evaluation_motion_frames),
+    )
+    evaluation_S_ref = {
+        stamp
+        for stamp, frame in evaluation_motion_frames.items()
+        if frame.get("reference_resolved") is True
+    }
+    raw_S_ref = {
+        stamp
+        for stamp, frame in raw_motion_frames.items()
+        if frame.get("S_ref") is True
+    }
+    motion_S_ref = {
+        stamp
+        for stamp, frame in motion_frames.items()
+        if frame.get("S_ref") is True
+    }
+    _check(
+        checks,
+        "motion_raw_S_ref_stamps_match_evaluation",
+        sorted(raw_S_ref),
+        sorted(evaluation_S_ref),
+    )
+    _check(
+        checks,
+        "motion_S_ref_stamps_match_evaluation",
+        sorted(motion_S_ref),
+        sorted(evaluation_S_ref),
+    )
+
+    evidence_binding = _mapping(
+        motion_distortion.get("evidence_binding"),
+        "motion_distortion.evidence_binding",
+    )
+    _check(
+        checks,
+        "motion_evidence_evaluation_result_binding",
+        evidence_binding.get("evaluation_result_binding"),
+        evaluation.get("result_binding"),
+    )
+    _check(
+        checks,
+        "motion_evidence_raw_result_binding",
+        evidence_binding.get("raw_observability_result_binding"),
+        raw_observability.get("result_binding"),
+    )
+    for field in (
+        "result_binding_matches_evaluation",
+        "semantic_stamps_match_evaluation",
+        "S_ref_stamps_match_evaluation",
+        "all_S_ref_capture_intervals_complete",
+        "all_S_ref_semantic_stamps_are_integer_midpoints",
+    ):
+        _check(
+            checks,
+            f"motion_evidence_{field}",
+            evidence_binding.get(field),
+            True,
+        )
+    _check(
+        checks,
+        "motion_evidence_frame_count",
+        evidence_binding.get("frame_count"),
+        all_scans,
+    )
+    _check(
+        checks,
+        "motion_evidence_S_ref_count",
+        evidence_binding.get("S_ref_count"),
+        reference_scans,
+    )
+    _check(
+        checks,
+        "motion_evidence_non_S_ref_count",
+        evidence_binding.get("non_S_ref_count"),
+        (
+            all_scans - reference_scans
+            if isinstance(all_scans, int)
+            and isinstance(reference_scans, int)
+            else None
+        ),
+    )
+    _check(
+        checks,
+        "motion_evidence_alignment_mode",
+        evidence_binding.get("timestamp_alignment_mode"),
+        "deskew_midpoint",
+    )
+    _check(
+        checks,
+        "motion_evidence_semantic_delta",
+        evidence_binding.get("semantic_reference_delta_ns"),
+        0,
+    )
+    _check(
+        checks,
+        "motion_evidence_required_sensors",
+        sorted(evidence_binding.get("required_sensors", [])),
+        ["front", "left", "right"],
+    )
+    evidence_capture_spans = _mapping(
+        evidence_binding.get("S_ref_capture_span_s"),
+        "motion_distortion.evidence_binding.S_ref_capture_span_s",
+    )
+    _check(
+        checks,
+        "motion_evidence_capture_span_samples",
+        evidence_capture_spans.get("n"),
+        reference_scans,
+    )
+
+    required_sensors = {"front", "left", "right"}
+    raw_interval_contracts: list[bool] = []
+    motion_interval_contracts: list[bool] = []
+    motion_label_contracts: list[bool] = []
+    non_reference_contracts: list[bool] = []
+    for stamp in sorted(set(evaluation_motion_frames) & set(raw_motion_frames)):
+        evaluation_frame = evaluation_motion_frames[stamp]
+        raw_frame = raw_motion_frames[stamp]
+        motion_frame = motion_frames.get(stamp, {})
+        if evaluation_frame.get("reference_resolved") is not True:
+            non_reference_contracts.append(
+                raw_frame.get("S_ref") is not True
+                and motion_frame.get("S_ref") is not True
+                and motion_frame.get("reference_resolved") is not True
+                and motion_frame.get("motion_distribution_member") is False
+                and motion_frame.get("capture_interval") is None
+                and motion_frame.get("interpolation") is None
+                and motion_frame.get("measurements") is None
+            )
+            continue
+
+        sensors = raw_frame.get("sensors")
+        sensor_contract = (
+            raw_frame.get("S_ref") is True
+            and raw_frame.get("S_decoded_complete") is True
+            and isinstance(sensors, dict)
+            and set(sensors) == required_sensors
+        )
+        minimum_candidates: list[int] = []
+        maximum_candidates: list[int] = []
+        if sensor_contract:
+            for sensor_name in sorted(required_sensors):
+                sensor = sensors[sensor_name]
+                if not isinstance(sensor, dict):
+                    sensor_contract = False
+                    break
+                minimum = sensor.get("minimum_capture_stamp_ns")
+                maximum = sensor.get("maximum_capture_stamp_ns")
+                sensor_contract = sensor_contract and (
+                    sensor.get("timestamp_alignment_mode")
+                    == "deskew_midpoint"
+                    and sensor.get("scan_reference_stamp_ns") == stamp
+                    and sensor.get("scan_reference_delta_ns") == 0
+                    and isinstance(minimum, int)
+                    and not isinstance(minimum, bool)
+                    and isinstance(maximum, int)
+                    and not isinstance(maximum, bool)
+                    and maximum >= minimum
+                )
+                if not sensor_contract:
+                    break
+                minimum_candidates.append(minimum)
+                maximum_candidates.append(maximum)
+        if sensor_contract:
+            minimum_capture_stamp_ns = min(minimum_candidates)
+            maximum_capture_stamp_ns = max(maximum_candidates)
+            midpoint_ns = minimum_capture_stamp_ns + (
+                maximum_capture_stamp_ns - minimum_capture_stamp_ns
+            ) // 2
+            sensor_contract = (
+                maximum_capture_stamp_ns
+                > minimum_capture_stamp_ns
+                and midpoint_ns == stamp
+            )
+        else:
+            minimum_capture_stamp_ns = None
+            maximum_capture_stamp_ns = None
+            midpoint_ns = None
+        raw_interval_contracts.append(sensor_contract)
+
+        capture_interval = motion_frame.get("capture_interval")
+        deskew = motion_frame.get("deskew")
+        source_sensors = (
+            capture_interval.get("source_sensors")
+            if isinstance(capture_interval, dict)
+            else None
+        )
+        source_sensor_contract = (
+            isinstance(source_sensors, list)
+            and all(
+                isinstance(sensor_name, str)
+                for sensor_name in source_sensors
+            )
+            and set(source_sensors) == required_sensors
+        )
+        capture_span_ns = (
+            maximum_capture_stamp_ns - minimum_capture_stamp_ns
+            if sensor_contract
+            else None
+        )
+        motion_interval_contracts.append(
+            sensor_contract
+            and motion_frame.get("S_ref") is True
+            and motion_frame.get("reference_resolved") is True
+            and motion_frame.get("motion_distribution_member") is True
+            and isinstance(capture_interval, dict)
+            and capture_interval.get("minimum_capture_stamp_ns")
+            == minimum_capture_stamp_ns
+            and capture_interval.get("maximum_capture_stamp_ns")
+            == maximum_capture_stamp_ns
+            and capture_interval.get("semantic_stamp_ns") == stamp
+            and capture_interval.get("integer_midpoint_ns") == midpoint_ns
+            and capture_interval.get("semantic_stamp_delta_ns") == 0
+            and capture_interval.get("acquisition_span_ns")
+            == capture_span_ns
+            and capture_interval.get("acquisition_span_s")
+            == (
+                capture_span_ns / 1.0e9
+                if capture_span_ns is not None
+                else None
+            )
+            and capture_interval.get("timestamp_alignment_mode")
+            == "deskew_midpoint"
+            and source_sensor_contract
+            and isinstance(deskew, dict)
+            and deskew.get("applied") is True
+            and deskew.get("scope") == "ego_motion_only"
+            and deskew.get("target_motion_compensated") is False
+        )
+
+        measurements = motion_frame.get("measurements")
+        if isinstance(measurements, dict):
+            residual = measurements.get(
+                "deskewed_ego_frame_uncompensated_target_motion_"
+                "residual_m"
+            )
+            counterfactual = measurements.get(
+                "pre_deskew_ego_fixed_target_cg_displacement_"
+                "counterfactual_m"
+            )
+        else:
+            residual = None
+            counterfactual = None
+        motion_label_contracts.append(
+            isinstance(residual, dict)
+            and residual.get("status")
+            == "POST_EGO_DESKEW_UNCOMPENSATED_TARGET_MOTION_RESIDUAL"
+            and _finite(residual.get("magnitude")) is not None
+            and isinstance(counterfactual, dict)
+            and counterfactual.get("status")
+            == "PRE_DESKEW_COUNTERFACTUAL"
+            and _finite(counterfactual.get("magnitude")) is not None
+            and "target_cg_ego_fixed_planar_distortion_m"
+            not in measurements
+        )
+    _check(
+        checks,
+        "motion_all_raw_S_ref_intervals_are_exact_deskew_midpoints",
+        bool(raw_interval_contracts) and all(raw_interval_contracts),
+        True,
+    )
+    _check(
+        checks,
+        "motion_all_S_ref_intervals_match_raw_observability",
+        bool(motion_interval_contracts)
+        and all(motion_interval_contracts),
+        True,
+    )
+    _check(
+        checks,
+        "motion_all_S_ref_measurements_have_post_deskew_labels",
+        bool(motion_label_contracts) and all(motion_label_contracts),
+        True,
+    )
+    _check(
+        checks,
+        "motion_non_S_ref_frames_are_retained_without_motion",
+        all(non_reference_contracts),
+        True,
+    )
+
     motion_resolved = sum(
         frame.get("reference_resolved") is True
         for frame in motion_frames.values()
@@ -1945,14 +2915,46 @@ def _evidence_checks(
         checks,
         "motion_reference_resolved_count",
         motion_resolved,
+        reference_scans,
+    )
+    _check(
+        checks,
+        "motion_summary_reference_resolved_count",
         motion_summary.get("reference_resolved_scans"),
+        reference_scans,
     )
     _check(
         checks,
         "motion_reference_cohort_partition",
-        motion_summary.get("reference_resolved_scans", 0)
-        + motion_summary.get("scans_with_any_unresolved_endpoint", 0),
+        motion_summary.get("S_ref_scans", 0)
+        + motion_summary.get("non_S_ref_scans", 0),
         all_scans,
+    )
+    _check(
+        checks,
+        "motion_distribution_is_exactly_S_ref",
+        motion_summary.get("motion_distribution_scans"),
+        reference_scans,
+    )
+    _check(
+        checks,
+        "motion_has_no_unresolved_S_ref_endpoint",
+        motion_summary.get("scans_with_any_unresolved_endpoint"),
+        0,
+    )
+    _check(
+        checks,
+        "motion_all_S_ref_capture_intervals_valid",
+        motion_summary.get("all_S_ref_capture_intervals_valid"),
+        True,
+    )
+    _check(
+        checks,
+        "motion_all_S_ref_interpolations_resolved",
+        motion_summary.get(
+            "all_S_ref_endpoint_interpolations_resolved"
+        ),
+        True,
     )
     motion_timing = _mapping(
         motion_distortion.get("timing"), "motion_distortion.timing"
@@ -1980,8 +2982,28 @@ def _evidence_checks(
         motion_timing.get("scan_acquisition_span"),
         "motion_distortion.timing.scan_acquisition_span",
     )
-    selected_span = _finite(
-        scan_acquisition.get("selected_scan_acquisition_span_s")
+    capture_span_distribution = _mapping(
+        scan_acquisition.get("S_ref_capture_span_s"),
+        "motion_distortion.timing.scan_acquisition_span.S_ref_capture_span_s",
+    )
+    selected_span = _finite(capture_span_distribution.get("median"))
+    _check(
+        checks,
+        "motion_capture_span_distribution_is_exactly_S_ref",
+        capture_span_distribution.get("n"),
+        reference_scans,
+    )
+    motion_residual_distribution = _mapping(
+        motion_summary.get(
+            "deskewed_ego_frame_uncompensated_target_motion_residual_m"
+        ),
+        "motion_distortion.summary target-motion residual",
+    )
+    _check(
+        checks,
+        "motion_residual_distribution_is_exactly_S_ref",
+        motion_residual_distribution.get("n"),
+        reference_scans,
     )
     _check(
         checks,
@@ -2007,7 +3029,7 @@ def _evidence_checks(
             checks,
             f"motion_{endpoint}_queries",
             endpoint_report.get("queries"),
-            all_scans,
+            reference_scans,
         )
         bracket_gap = _mapping(
             endpoint_report.get("bracket_gap_s"),
@@ -2017,8 +3039,147 @@ def _evidence_checks(
             checks,
             f"motion_{endpoint}_gap_samples",
             bracket_gap.get("n"),
+            reference_scans,
+        )
+
+    deskew_evidence = _mapping(
+        motion_distortion.get("deskew_evidence"),
+        "motion_distortion.deskew_evidence",
+    )
+    _check(
+        checks,
+        "motion_deskew_evidence_true",
+        deskew_evidence.get("deskew_applied"),
+        True,
+    )
+    _check(
+        checks,
+        "motion_deskew_evidence_scope",
+        deskew_evidence.get("scope"),
+        "ego_motion_only",
+    )
+    _check(
+        checks,
+        "motion_target_motion_not_compensated",
+        deskew_evidence.get("target_motion_compensated"),
+        False,
+    )
+    for field in (
+        "S_all_scans",
+        "diagnostic_samples",
+        "segmentation_diagnostic_samples",
+        "synchronized_sets",
+        "processed_sets",
+        "ego_deskew_applied_sets",
+    ):
+        _check(
+            checks,
+            f"motion_deskew_evidence_{field}",
+            deskew_evidence.get(field),
             all_scans,
         )
+    _check(
+        checks,
+        "motion_deskew_evidence_dropped_sets",
+        deskew_evidence.get("ego_deskew_dropped_sets"),
+        0,
+    )
+    _check(
+        checks,
+        "motion_deskew_evidence_all_sets",
+        deskew_evidence.get("all_S_all_sets_ego_deskewed"),
+        True,
+    )
+    _check(
+        checks,
+        "motion_deskew_evidence_diagnostic_message",
+        deskew_evidence.get("diagnostic_message"),
+        "three-LiDAR set segmented and deskewed",
+    )
+
+    segmentation_final = _mapping(
+        diagnostics.get("segmentation_final"),
+        "evaluation.diagnostics.segmentation_final",
+    )
+    segmentation_values = _mapping(
+        segmentation_final.get("values"),
+        "evaluation.diagnostics.segmentation_final.values",
+    )
+
+    def diagnostic_integer(name: str) -> int | None:
+        value = segmentation_values.get(name)
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if str(parsed) == str(value) else None
+
+    _check(
+        checks,
+        "motion_evaluation_segmentation_samples_cover_S_all",
+        diagnostics.get("segmentation_samples"),
+        all_scans,
+    )
+    _check(
+        checks,
+        "motion_evaluation_diagnostic_samples_cover_S_all",
+        diagnostics.get("samples"),
+        all_scans,
+    )
+    _check(
+        checks,
+        "motion_evaluation_deskew_enabled",
+        segmentation_values.get("motion_compensation_enabled"),
+        "true",
+    )
+    _check(
+        checks,
+        "motion_evaluation_deskew_applied",
+        segmentation_values.get("motion_compensation_applied"),
+        "true",
+    )
+    _check(
+        checks,
+        "motion_evaluation_deskew_applied_sets",
+        diagnostic_integer("motion_compensation_applied_sets"),
+        all_scans,
+    )
+    _check(
+        checks,
+        "motion_evaluation_deskew_dropped_sets",
+        diagnostic_integer("motion_compensation_dropped_sets"),
+        0,
+    )
+    _check(
+        checks,
+        "motion_evaluation_deskew_drop_false",
+        segmentation_values.get("motion_compensation_drop"),
+        "false",
+    )
+    _check(
+        checks,
+        "motion_evaluation_deskew_failure_none",
+        segmentation_values.get("motion_compensation_failure"),
+        "none",
+    )
+    _check(
+        checks,
+        "motion_evaluation_deskew_processed_sets",
+        diagnostic_integer("processed_sets"),
+        all_scans,
+    )
+    _check(
+        checks,
+        "motion_evaluation_deskew_synchronized_sets",
+        diagnostic_integer("synchronized_sets"),
+        all_scans,
+    )
+    _check(
+        checks,
+        "motion_evaluation_diagnostic_message",
+        segmentation_final.get("message"),
+        "three-LiDAR set segmented and deskewed",
+    )
     paper_alignment = _mapping(
         motion_distortion.get("paper_alignment"),
         "motion_distortion.paper_alignment",
@@ -2033,8 +3194,20 @@ def _evidence_checks(
     )
     _check(
         checks,
-        "motion_deskew_not_silently_claimed",
+        "motion_deskew_is_proven",
         paper_alignment.get("deskew_applied"),
+        True,
+    )
+    _check(
+        checks,
+        "motion_paper_alignment_deskew_scope",
+        paper_alignment.get("deskew_scope"),
+        "ego_motion_only",
+    )
+    _check(
+        checks,
+        "motion_paper_alignment_target_motion_uncompensated",
+        paper_alignment.get("target_motion_compensated"),
         False,
     )
     _check(
@@ -4587,6 +5760,8 @@ def assess(
     tested_source: Mapping[str, Any],
     result_manifest: Mapping[str, Any],
     stage_a_acceptance: Mapping[str, Any],
+    capture_report: Mapping[str, Any],
+    center_calibration: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Create a combined, two-layer Stage B verdict."""
 
@@ -4644,6 +5819,8 @@ def assess(
         tested_source,
         result_manifest,
         stage_a_acceptance,
+        capture_report,
+        center_calibration,
     )
     for check in evidence_checks.values():
         check["status"] = "PASS" if check["passed"] else "FAIL"
@@ -4905,6 +6082,12 @@ def assess(
             "paper_alignment": motion_distortion.get(
                 "paper_alignment"
             ),
+            "deskew_evidence": motion_distortion.get(
+                "deskew_evidence"
+            ),
+            "evidence_binding": motion_distortion.get(
+                "evidence_binding"
+            ),
             "reference": motion_distortion.get("reference"),
             "provenance": motion_distortion.get("provenance"),
             "limitations": motion_distortion.get("limitations"),
@@ -4915,6 +6098,8 @@ def assess(
         "tested_source": tested_source,
         "result_manifest": result_manifest,
         "stage_a_acceptance": stage_a_acceptance,
+        "capture_report": capture_report,
+        "center_calibration": center_calibration,
         "latency_ms": evaluation.get("latency_ms"),
         "total_latency_ms": evaluation.get("total_latency_ms"),
         "reference": evaluation.get("reference"),
@@ -4962,6 +6147,8 @@ def argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--replay-time", type=Path, required=True)
     parser.add_argument("--track-reference", type=Path, required=True)
     parser.add_argument("--test-evidence", type=Path, required=True)
+    parser.add_argument("--capture-report", type=Path, required=True)
+    parser.add_argument("--center-calibration", type=Path, required=True)
     parser.add_argument("--result-bag", type=Path, required=True)
     parser.add_argument("--result-manifest", type=Path, required=True)
     parser.add_argument("--stage-a-acceptance", type=Path, required=True)
@@ -4991,6 +6178,8 @@ def _input_paths(arguments: argparse.Namespace) -> Iterable[Path]:
     yield arguments.replay_time
     yield arguments.track_reference
     yield arguments.test_evidence
+    yield arguments.capture_report
+    yield arguments.center_calibration
     yield arguments.result_manifest
     yield arguments.stage_a_acceptance
     yield arguments.external_provenance
@@ -5004,13 +6193,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         loaded = {path: load_report(path) for path in paths}
         repository = Path(__file__).resolve().parents[1]
         supplied_result_manifest = dict(loaded[arguments.result_manifest])
-        live_result_manifest = build_result_manifest(arguments.result_bag)
+        (
+            expected_frames,
+            expected_windows,
+            expected_frames_per_window,
+        ) = _result_manifest_layout(supplied_result_manifest)
+        live_result_manifest = build_result_manifest(
+            arguments.result_bag,
+            expected_frames=expected_frames,
+            expected_windows=expected_windows,
+            expected_frames_per_window=expected_frames_per_window,
+        )
         supplied_result_manifest["_live_recomputed_match"] = (
             loaded[arguments.result_manifest] == live_result_manifest
         )
         supplied_result_manifest["_requested_result_bag_path"] = str(
             arguments.result_bag.resolve()
         )
+
+        supplied_capture_report = dict(loaded[arguments.capture_report])
+        supplied_center_calibration = dict(
+            loaded[arguments.center_calibration]
+        )
+        supplied_capture_report["_file_identity"] = evidence_file_identity(
+            arguments.capture_report
+        )
+        launch_log_path, launch_log_evidence = (
+            _capture_launch_log_evidence(supplied_capture_report)
+        )
+        supplied_capture_report["_launch_log_evidence"] = (
+            launch_log_evidence
+        )
+        supplied_center_calibration["_file_identity"] = (
+            evidence_file_identity(arguments.center_calibration)
+        )
+        supplied_center_calibration[
+            "_live_vehicle_detection_config"
+        ] = _vehicle_detection_config_evidence(repository)
 
         supplied_tested_source = dict(loaded[arguments.tested_source])
         live_tested_source = audit_tested_source(repository)
@@ -5039,14 +6258,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             supplied_tested_source,
             supplied_result_manifest,
             supplied_stage_a,
+            supplied_capture_report,
+            supplied_center_calibration,
         )
+        evidence_paths = [*paths, launch_log_path]
         report["evidence_files"] = [
             {
                 "path": str(path.resolve()),
                 "size_bytes": path.stat().st_size,
+                "mtime_ns": path.stat().st_mtime_ns,
                 "sha256": sha256(path),
             }
-            for path in paths
+            for path in evidence_paths
         ]
         rendered = json.dumps(report, indent=2, sort_keys=True)
         if arguments.output is not None:

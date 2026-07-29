@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+
+SEGMENTATION_CONFIG_SHA256 = (
+    "a3bbce01ea2422a0224ea310cba48128d56926e49393abf5f51fbf5d2e7968ce"
+)
+VEHICLE_DETECTION_CONFIG_SHA256 = (
+    "f4bf3f4a400aad6569a65d6d7bfc887ef74222a31a229b998d0c7b5025aa606c"
+)
 
 import assess_stage_b_acceptance as acceptance_module
 from assess_stage_b_acceptance import (
@@ -55,6 +63,16 @@ def reports():
                 "S_decoded_complete": True,
                 "S_raw": raw_points[index] >= 1,
                 "raw_roi_points": raw_points[index],
+                "sensors": {
+                    sensor: {
+                        "minimum_capture_stamp_ns": stamp - 50,
+                        "maximum_capture_stamp_ns": stamp + 50,
+                        "scan_reference_stamp_ns": stamp,
+                        "scan_reference_delta_ns": 0,
+                        "timestamp_alignment_mode": "deskew_midpoint",
+                    }
+                    for sensor in ("front", "left", "right")
+                },
                 "target": {
                     "signed_x_bin_m": (
                         "[10,20)" if index < 2 else "[20,30)"
@@ -140,6 +158,8 @@ def reports():
             ],
         },
         "diagnostics": {
+            "samples": 4,
+            "segmentation_samples": 4,
             "final": {
                 "values": {
                     "map_sha256": (
@@ -155,7 +175,20 @@ def reports():
                     "pending_clouds_discarded_on_epoch_reset": "0",
                     "pending_clouds_finalized_on_epoch_reset": "0",
                 }
-            }
+            },
+            "segmentation_final": {
+                "message": "three-LiDAR set segmented and deskewed",
+                "values": {
+                    "motion_compensation_enabled": "true",
+                    "motion_compensation_applied": "true",
+                    "motion_compensation_applied_sets": "4",
+                    "motion_compensation_dropped_sets": "0",
+                    "motion_compensation_drop": "false",
+                    "motion_compensation_failure": "none",
+                    "processed_sets": "4",
+                    "synchronized_sets": "4",
+                },
+            },
         },
         "frames": evaluation_frames,
         "pose": {"position_error_m": {"p95": 3.8}},
@@ -733,7 +766,7 @@ def wire():
 
 def motion():
     stamps = [100, 200, 300, 400]
-    distortions = [0.1, 0.3, 0.8, 1.2]
+    residuals = [0.1, 0.3, 0.8, 1.2]
     interpolation = {
         endpoint: {
             "queries": 4,
@@ -755,21 +788,72 @@ def motion():
         "acceptance_gated": False,
         "summary": {
             "scan_count": 4,
+            "S_ref_scans": 4,
+            "non_S_ref_scans": 0,
             "reference_resolved_scans": 4,
+            "motion_distribution_scans": 4,
             "scans_with_any_unresolved_endpoint": 0,
+            "all_S_ref_capture_intervals_valid": True,
+            "all_S_ref_endpoint_interpolations_resolved": True,
+            (
+                "deskewed_ego_frame_uncompensated_target_motion_"
+                "residual_m"
+            ): {"n": 4},
             "interpolation": interpolation,
         },
         "timing": {
             "window_count": 1,
             "windows": [{"scan_count": 4}],
             "scan_acquisition_span": {
-                "selected_scan_acquisition_span_s": 0.1
+                "S_ref_count": 4,
+                "S_ref_capture_span_s": {
+                    "n": 4,
+                    "minimum": 0.0000001,
+                    "median": 0.0000001,
+                    "p95": 0.0000001,
+                    "maximum": 0.0000001,
+                    "mean": 0.0000001,
+                },
             },
+        },
+        "deskew_evidence": {
+            "deskew_applied": True,
+            "scope": "ego_motion_only",
+            "target_motion_compensated": False,
+            "S_all_scans": 4,
+            "diagnostic_samples": 4,
+            "segmentation_diagnostic_samples": 4,
+            "synchronized_sets": 4,
+            "processed_sets": 4,
+            "ego_deskew_applied_sets": 4,
+            "ego_deskew_dropped_sets": 0,
+            "all_S_all_sets_ego_deskewed": True,
+            "diagnostic_message": (
+                "three-LiDAR set segmented and deskewed"
+            ),
+        },
+        "evidence_binding": {
+            "result_binding_matches_evaluation": True,
+            "semantic_stamps_match_evaluation": True,
+            "S_ref_stamps_match_evaluation": True,
+            "frame_count": 4,
+            "S_ref_count": 4,
+            "non_S_ref_count": 0,
+            "required_sensors": ["front", "left", "right"],
+            "timestamp_alignment_mode": "deskew_midpoint",
+            "semantic_reference_delta_ns": 0,
+            "all_S_ref_capture_intervals_complete": True,
+            "all_S_ref_semantic_stamps_are_integer_midpoints": True,
+            "S_ref_capture_span_s": {"n": 4},
+            "evaluation_result_binding": {},
+            "raw_observability_result_binding": {},
         },
         "paper_alignment": {
             "paper_assumption_supported": False,
-            "deskew_applied": False,
-            "laguna_scan_acquisition_span_s": 0.1,
+            "deskew_applied": True,
+            "deskew_scope": "ego_motion_only",
+            "target_motion_compensated": False,
+            "laguna_scan_acquisition_span_s": 0.0000001,
             "qualification": (
                 "the paper defines no numeric negligible-distortion "
                 "threshold; this is advisory"
@@ -778,14 +862,46 @@ def motion():
         "frames": [
             {
                 "stamp_ns": stamp,
+                "S_ref": True,
                 "reference_resolved": True,
+                "motion_distribution_member": True,
+                "capture_interval": {
+                    "minimum_capture_stamp_ns": stamp - 50,
+                    "maximum_capture_stamp_ns": stamp + 50,
+                    "acquisition_span_ns": 100,
+                    "acquisition_span_s": 0.0000001,
+                    "semantic_stamp_ns": stamp,
+                    "integer_midpoint_ns": stamp,
+                    "semantic_stamp_delta_ns": 0,
+                    "timestamp_alignment_mode": "deskew_midpoint",
+                    "source_sensors": ["front", "left", "right"],
+                },
+                "deskew": {
+                    "applied": True,
+                    "scope": "ego_motion_only",
+                    "target_motion_compensated": False,
+                },
                 "measurements": {
-                    "target_cg_ego_fixed_planar_distortion_m": {
-                        "magnitude": distortion
-                    }
+                    (
+                        "deskewed_ego_frame_uncompensated_target_motion_"
+                        "residual_m"
+                    ): {
+                        "magnitude": residual,
+                        "status": (
+                            "POST_EGO_DESKEW_UNCOMPENSATED_TARGET_MOTION_"
+                            "RESIDUAL"
+                        ),
+                    },
+                    (
+                        "pre_deskew_ego_fixed_target_cg_displacement_"
+                        "counterfactual_m"
+                    ): {
+                        "magnitude": residual,
+                        "status": "PRE_DESKEW_COUNTERFACTUAL",
+                    },
                 },
             }
-            for stamp, distortion in zip(stamps, distortions)
+            for stamp, residual in zip(stamps, residuals)
         ],
     }
 
@@ -940,7 +1056,11 @@ def source_manifest():
             },
             {
                 "path": "config/laguna_segmentation.yaml",
-                "sha256": "6" * 64,
+                "sha256": SEGMENTATION_CONFIG_SHA256,
+            },
+            {
+                "path": "config/laguna_vehicle_detection.yaml",
+                "sha256": VEHICLE_DETECTION_CONFIG_SHA256,
             },
             {
                 "path": (
@@ -989,12 +1109,19 @@ def source_manifest():
     }
 
 
-def canonical_result_manifest(proxy):
+def canonical_result_manifest(
+    proxy,
+    *,
+    expected_frames: int = 960,
+    expected_windows: int = 8,
+    expected_frames_per_window: int = 120,
+):
     identity = copy.deepcopy(proxy["inputs"]["stage_b_result_bag"])
     identity["path"] = str(Path(identity["path"]).resolve())
     digest = "7" * 64
     topics = {
-        f"/lidar_detection/topic_{index}": 960 for index in range(9)
+        f"/lidar_detection/topic_{index}": expected_frames
+        for index in range(9)
     }
     return {
         "schema_version": 1,
@@ -1005,20 +1132,193 @@ def canonical_result_manifest(proxy):
         "_requested_result_bag_path": identity["path"],
         "result_bag": identity,
         "semantic_contract": {
-            "frame_count": 960,
+            "expected_frame_count": expected_frames,
+            "expected_window_count": expected_windows,
+            "expected_frames_per_window": expected_frames_per_window,
+            "frame_count": expected_frames,
             "topic_counts": topics,
             "semantic_stamp_sha256": digest,
             "topic_semantic_stamp_sha256": {
                 topic: digest for topic in topics
             },
             "windows": [
-                {"index": index, "frame_count": 120}
-                for index in range(8)
+                {
+                    "index": index,
+                    "frame_count": expected_frames_per_window,
+                }
+                for index in range(expected_windows)
             ],
         },
         "result_binding": {
             "aggregate_sha256": identity["aggregate_sha256"],
             "semantic_stamp_sha256": digest,
+        },
+    }
+
+
+def frozen_config_parameters():
+    return {
+        "estimator.soft_boundary_center_enabled": True,
+        "estimator.offline_reference_bias_correction_enabled": True,
+        "estimator.center_bias_min_range_m": 12.0,
+        "estimator.center_bias_max_range_m": 100.0,
+        "estimator.radial_bias_intercept_m": -0.9048396155951788,
+        "estimator.radial_bias_slope": 0.007439964410256283,
+        "estimator.tangential_bias_intercept_m": -0.11638297193265519,
+        "estimator.tangential_bias_slope": 0.02439289343425735,
+    }
+
+
+def capture_report(manifest):
+    contract = manifest["semantic_contract"]
+    layout = (
+        contract["expected_frame_count"],
+        contract["expected_window_count"],
+        contract["expected_frames_per_window"],
+    )
+    offsets = (
+        list(acceptance_module.SEALED_DECODED_OFFSETS_S)
+        if layout == acceptance_module.SEALED_RESULT_LAYOUT
+        else [493.0, 646.0, 751.0, 903.0, 938.0, 1218.0, 1262.0, 1528.0]
+    )
+    output_bag = manifest["result_bag"]["path"]
+    output_path = Path(output_bag)
+    launch_path = (
+        output_path.parent / f"{output_path.name}_run_logs" / "launch.log"
+    )
+    return {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_window_replay_capture_report",
+        "accepted": True,
+        "capture_completed": True,
+        "execution_status": "CAPTURE_COMPLETE",
+        "output_bag": output_bag,
+        "runtime_binding": {
+            "segmentation_config": {
+                "sha256": SEGMENTATION_CONFIG_SHA256,
+            },
+            "vehicle_detection_config": {
+                "sha256": VEHICLE_DETECTION_CONFIG_SHA256,
+            },
+        },
+        "topic_counts": copy.deepcopy(contract["topic_counts"]),
+        "windows": [
+            {"decoded_offset_s": offset, "duration_s": 12.0}
+            for offset in offsets
+        ],
+        "_file_identity": {
+            "path": "/evidence/capture.json",
+            "size_bytes": 100,
+            "mtime_ns": 1_785_325_581_997_218_000,
+            "sha256": "1" * 64,
+        },
+        "_launch_log_evidence": {
+            "identity": {
+                "path": str(launch_path),
+                "size_bytes": 100,
+                "mtime_ns": 1_785_325_581_935_243_104,
+                "sha256": "2" * 64,
+            },
+            "wall_start_ns": 1_785_325_412_154_203_000,
+            "evidence_kind": (
+                "ros2_launch_log_directory_wall_timestamp"
+            ),
+        },
+    }
+
+
+def center_calibration_report():
+    window_keys = list(acceptance_module.DEVELOPMENT_WINDOW_KEYS)
+    parameters = frozen_config_parameters()
+    windows = [
+        {
+            "key": key,
+            "scenario": key.split(":")[0],
+            "index": int(key.split(":")[1]),
+            "all_frames": 120,
+        }
+        for key in window_keys
+    ]
+    folds = [
+        {
+            "held_out_window": copy.deepcopy(window),
+            "training_window_keys": [
+                key for key in window_keys if key != window["key"]
+            ],
+        }
+        for window in windows
+    ]
+    return {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_center_calibration_development_cv",
+        "inputs": {
+            "development_whitelist_verified": True,
+            "scenarios": {
+                name: {
+                    "development_whitelist_verified": True,
+                    "pre_nms_input": False,
+                }
+                for name in ("formal", "fresh")
+            },
+        },
+        "method": {
+            "ground_truth_policy": {
+                "sealed_offsets_read": [],
+                "raw_or_decoded_bag_read": False,
+            },
+        },
+        "fold_definition": {
+            "strategy": "leave_one_contiguous_window_out",
+            "whole_window_only": True,
+            "ordered_window_keys": window_keys,
+            "windows": windows,
+        },
+        "leave_one_window_out": {"folds": folds},
+        "frozen_model": {
+            "config_parameters": copy.deepcopy(parameters),
+            "model": {
+                "range_domain_m": {
+                    "minimum": parameters[
+                        "estimator.center_bias_min_range_m"
+                    ],
+                    "maximum": parameters[
+                        "estimator.center_bias_max_range_m"
+                    ],
+                },
+                "radial_detector_minus_reference_m": {
+                    "intercept": parameters[
+                        "estimator.radial_bias_intercept_m"
+                    ],
+                    "slope_per_m": parameters[
+                        "estimator.radial_bias_slope"
+                    ],
+                },
+                "tangential_detector_minus_reference_m": {
+                    "intercept": parameters[
+                        "estimator.tangential_bias_intercept_m"
+                    ],
+                    "slope_per_m": parameters[
+                        "estimator.tangential_bias_slope"
+                    ],
+                },
+            },
+        },
+        "_file_identity": {
+            "path": "/evidence/center_calibration.json",
+            "size_bytes": 100,
+            "mtime_ns": 1_785_324_972_102_539_415,
+            "sha256": "3" * 64,
+        },
+        "_live_vehicle_detection_config": {
+            "identity": {
+                "path": str(
+                    (ROOT / "config/laguna_vehicle_detection.yaml").resolve()
+                ),
+                "size_bytes": 5193,
+                "mtime_ns": 1_785_323_677_814_096_860,
+                "sha256": VEHICLE_DETECTION_CONFIG_SHA256,
+            },
+            "config_parameters": copy.deepcopy(parameters),
         },
     }
 
@@ -1113,6 +1413,12 @@ def assess(
         report["result_binding"] = copy.deepcopy(
             manifest["result_binding"]
         )
+    motion_distortion["evidence_binding"][
+        "evaluation_result_binding"
+    ] = copy.deepcopy(manifest["result_binding"])
+    motion_distortion["evidence_binding"][
+        "raw_observability_result_binding"
+    ] = copy.deepcopy(manifest["result_binding"])
     return assess_raw(
         evaluation,
         raw_observability,
@@ -1127,6 +1433,8 @@ def assess(
         tested_source,
         manifest,
         stage_a_acceptance(tested_source),
+        capture_report(manifest),
+        center_calibration_report(),
     )
 
 
@@ -1450,9 +1758,9 @@ def test_comparison_shortfalls_and_fig12_legacy_limit_do_not_block() -> None:
     assert not motion_report["acceptance_gated"]
     assert not motion_report["may_filter_figure_11_denominator"]
     assert (
-        motion_report["disjoint_distortion_bins_m"][">1.0"][
-            "motion_resolved_frames"
-        ]
+        motion_report[
+            "disjoint_target_motion_residual_bins_m"
+        ][">1.0"]["motion_resolved_frames"]
         == 1
     )
     proxy = report["section_v"]["figure_11"][
@@ -1667,24 +1975,52 @@ def test_open_world_reference_gap_is_a_partition_not_a_blocker() -> None:
     motion_report = motion()
     motion_report["summary"].update(
         {
+            "S_ref_scans": 3,
+            "non_S_ref_scans": 1,
             "reference_resolved_scans": 3,
-            "scans_with_any_unresolved_endpoint": 1,
+            "motion_distribution_scans": 3,
+            "scans_with_any_unresolved_endpoint": 0,
         }
     )
+    motion_report["summary"][
+        "deskewed_ego_frame_uncompensated_target_motion_residual_m"
+    ]["n"] = 3
     for endpoint in motion_report["summary"]["interpolation"].values():
         endpoint.update(
             {
+                "queries": 3,
                 "resolved": 3,
-                "unresolved": 1,
-                "bracket_gap_s": {"n": 4},
+                "unresolved": 0,
+                "bracket_gap_s": {"n": 3},
             }
         )
+    motion_report["timing"]["scan_acquisition_span"][
+        "S_ref_count"
+    ] = 3
+    motion_report["timing"]["scan_acquisition_span"][
+        "S_ref_capture_span_s"
+    ]["n"] = 3
+    motion_report["evidence_binding"].update(
+        {"S_ref_count": 3, "non_S_ref_count": 1}
+    )
+    motion_report["evidence_binding"]["S_ref_capture_span_s"][
+        "n"
+    ] = 3
     motion_frame = next(
         frame
         for frame in motion_report["frames"]
         if frame["stamp_ns"] == unresolved_stamp
     )
-    motion_frame["reference_resolved"] = False
+    motion_frame.update(
+        {
+            "S_ref": False,
+            "reference_resolved": False,
+            "motion_distribution_member": False,
+            "capture_interval": None,
+            "interpolation": None,
+            "measurements": None,
+        }
+    )
 
     report = assess(
         evaluation,
@@ -2113,6 +2449,12 @@ def direct_assessment_inputs():
         report["result_binding"] = copy.deepcopy(
             manifest["result_binding"]
         )
+    motion_report["evidence_binding"][
+        "evaluation_result_binding"
+    ] = copy.deepcopy(manifest["result_binding"])
+    motion_report["evidence_binding"][
+        "raw_observability_result_binding"
+    ] = copy.deepcopy(manifest["result_binding"])
     return [
         evaluation,
         raw,
@@ -2127,6 +2469,8 @@ def direct_assessment_inputs():
         source,
         manifest,
         stage_a_acceptance(source),
+        capture_report(manifest),
+        center_calibration_report(),
     ]
 
 
@@ -2142,6 +2486,77 @@ def test_result_stamp_binding_mismatch_fails_closed() -> None:
         in report["blocking_failures"]
     )
     assert report["commit_allowed"] is False
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            lambda inputs: inputs[1]["frames"][0]["sensors"]["front"].update(
+                timestamp_alignment_mode="front_header"
+            ),
+            (
+                "motion_all_raw_S_ref_intervals_are_exact_"
+                "deskew_midpoints"
+            ),
+        ),
+        (
+            lambda inputs: inputs[5]["evidence_binding"][
+                "raw_observability_result_binding"
+            ].update(semantic_stamp_sha256="0" * 64),
+            "motion_evidence_raw_result_binding",
+        ),
+        (
+            lambda inputs: inputs[0]["diagnostics"][
+                "segmentation_final"
+            ]["values"].update(
+                motion_compensation_applied_sets="3"
+            ),
+            "motion_evaluation_deskew_applied_sets",
+        ),
+        (
+            lambda inputs: inputs[5]["paper_alignment"].update(
+                deskew_applied=False
+            ),
+            "motion_deskew_is_proven",
+        ),
+        (
+            lambda inputs: inputs[5]["frames"][0][
+                "capture_interval"
+            ].update(semantic_stamp_delta_ns=1),
+            "motion_all_S_ref_intervals_match_raw_observability",
+        ),
+        (
+            lambda inputs: inputs[5]["frames"][0]["measurements"][
+                (
+                    "pre_deskew_ego_fixed_target_cg_displacement_"
+                    "counterfactual_m"
+                )
+            ].update(status="POST_DESKEW_RESIDUAL"),
+            "motion_all_S_ref_measurements_have_post_deskew_labels",
+        ),
+    ),
+)
+def test_motion_evidence_tampering_fails_closed(
+    mutation, blocking_check
+) -> None:
+    inputs = direct_assessment_inputs()
+    mutation(inputs)
+
+    report = assess_raw(*inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        f"evidence:{blocking_check}" in report["blocking_failures"]
+    )
+    assert report["commit_allowed"] is False
+
+
+def test_stage_a_prerequisite_is_latest_accepted_commit() -> None:
+    assert (
+        REQUIRED_STAGE_A_COMMIT
+        == "dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4"
+    )
 
 
 def test_stage_a_config_identity_mismatch_fails_closed() -> None:
@@ -2237,14 +2652,121 @@ def test_cli_parser_requires_canonical_identity_inputs() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        pytest.param(
+            lambda contract: contract.pop("expected_frame_count"),
+            id="missing",
+        ),
+        pytest.param(
+            lambda contract: contract.update(expected_frame_count=True),
+            id="boolean",
+        ),
+        pytest.param(
+            lambda contract: contract.update(expected_window_count=0),
+            id="zero",
+        ),
+        pytest.param(
+            lambda contract: contract.update(expected_frame_count=601),
+            id="inconsistent-product",
+        ),
+    ),
+)
+def test_result_manifest_layout_rejects_invalid_explicit_contract(
+    mutation,
+) -> None:
+    manifest = canonical_result_manifest(false_positive_proxy())
+    mutation(manifest["semantic_contract"])
+
+    with pytest.raises(ValueError):
+        acceptance_module._result_manifest_layout(manifest)
+
+
+def test_cli_invalid_result_manifest_layout_returns_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    generic_report = tmp_path / "generic.json"
+    generic_report.write_text("{}\n", encoding="utf-8")
+    manifest = canonical_result_manifest(false_positive_proxy())
+    manifest["semantic_contract"].pop("expected_frame_count")
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    result_bag = tmp_path / "result_bag"
+    result_bag.mkdir()
+
+    assert (
+        main(
+            [
+                "--evaluation",
+                str(generic_report),
+                "--raw-observability",
+                str(generic_report),
+                "--false-positive-proxy",
+                str(generic_report),
+                "--dimension-sensitivity",
+                str(generic_report),
+                "--wire-audit",
+                str(generic_report),
+                "--motion-distortion",
+                str(generic_report),
+                "--replay-time",
+                str(generic_report),
+                "--track-reference",
+                str(generic_report),
+                "--test-evidence",
+                str(generic_report),
+                "--capture-report",
+                str(generic_report),
+                "--center-calibration",
+                str(generic_report),
+                "--result-bag",
+                str(result_bag),
+                "--result-manifest",
+                str(manifest_path),
+                "--stage-a-acceptance",
+                str(generic_report),
+                "--external-provenance",
+                str(generic_report),
+                "--tested-source",
+                str(generic_report),
+            ]
+        )
+        == 1
+    )
+    assert "expected_frame_count must be a positive integer" in (
+        capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "expected_frames",
+        "expected_windows",
+        "expected_frames_per_window",
+    ),
+    (
+        (960, 8, 120),
+        (600, 5, 120),
+    ),
+)
 def test_cli_exit_codes_and_evidence_hashes(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    expected_frames: int,
+    expected_windows: int,
+    expected_frames_per_window: int,
 ) -> None:
     evaluation, raw, dimension = reports()
     proxy = false_positive_proxy()
-    result_manifest = canonical_result_manifest(proxy)
+    result_manifest = canonical_result_manifest(
+        proxy,
+        expected_frames=expected_frames,
+        expected_windows=expected_windows,
+        expected_frames_per_window=expected_frames_per_window,
+    )
     result_bag = tmp_path / "result_bag"
     result_bag.mkdir()
     result_manifest["result_bag"]["path"] = str(result_bag.resolve())
@@ -2265,16 +2787,30 @@ def test_cli_exit_codes_and_evidence_hashes(
     )
     for report in reports_bound_to_result:
         report["result_binding"] = copy.deepcopy(binding)
+    reports_bound_to_result[5]["evidence_binding"][
+        "evaluation_result_binding"
+    ] = copy.deepcopy(binding)
+    reports_bound_to_result[5]["evidence_binding"][
+        "raw_observability_result_binding"
+    ] = copy.deepcopy(binding)
     source = source_manifest()
     source.pop("_live_recomputed_match")
     stage_a = stage_a_acceptance(source)
     stage_a.pop("_required_commit")
     stage_a.pop("_required_commit_is_ancestor")
+    capture = capture_report(result_manifest)
+    calibration = center_calibration_report()
+
+    live_build_calls = []
+
+    def fake_build_result_manifest(path, **kwargs):
+        live_build_calls.append((path, kwargs))
+        return copy.deepcopy(result_manifest)
 
     monkeypatch.setattr(
         acceptance_module,
         "build_result_manifest",
-        lambda path: copy.deepcopy(result_manifest),
+        fake_build_result_manifest,
     )
     monkeypatch.setattr(
         acceptance_module,
@@ -2307,10 +2843,35 @@ def test_cli_exit_codes_and_evidence_hashes(
         ("source", source),
         ("result_manifest", result_manifest),
         ("stage_a", stage_a),
+        ("capture", capture),
+        ("calibration", calibration),
     ):
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(report), encoding="utf-8")
         paths.append(path)
+    calibration_mtime_ns = 1_785_324_972_102_539_415
+    launch_mtime_ns = 1_785_325_581_935_243_104
+    capture_mtime_ns = 1_785_325_581_997_218_000
+    os.utime(
+        paths[14],
+        ns=(calibration_mtime_ns, calibration_mtime_ns),
+    )
+    launch_log = (
+        result_bag.parent
+        / f"{result_bag.name}_run_logs"
+        / "launch.log"
+    )
+    launch_log.parent.mkdir()
+    launch_log.write_text(
+        (
+            "[INFO] [launch]: All log files can be found below "
+            "/home/roar/.ros/log/"
+            "2026-07-29-04-43-32-154203-fixture-host-1\n"
+        ),
+        encoding="utf-8",
+    )
+    os.utime(launch_log, ns=(launch_mtime_ns, launch_mtime_ns))
+    os.utime(paths[13], ns=(capture_mtime_ns, capture_mtime_ns))
     output = tmp_path / "combined.json"
 
     assert (
@@ -2334,6 +2895,10 @@ def test_cli_exit_codes_and_evidence_hashes(
                 str(paths[7]),
                 "--test-evidence",
                 str(paths[8]),
+                "--capture-report",
+                str(paths[13]),
+                "--center-calibration",
+                str(paths[14]),
                 "--result-bag",
                 str(result_bag),
                 "--result-manifest",
@@ -2351,7 +2916,19 @@ def test_cli_exit_codes_and_evidence_hashes(
         == 0
     )
     rendered = json.loads(output.read_text(encoding="utf-8"))
-    assert len(rendered["evidence_files"]) == 13
+    assert live_build_calls == [
+        (
+            result_bag,
+            {
+                "expected_frames": expected_frames,
+                "expected_windows": expected_windows,
+                "expected_frames_per_window": (
+                    expected_frames_per_window
+                ),
+            },
+        )
+    ]
+    assert len(rendered["evidence_files"]) == 16
     assert all(len(item["sha256"]) == 64 for item in rendered["evidence_files"])
     concise = json.loads(capsys.readouterr().out)
     assert concise["output"] == str(output.resolve())
@@ -2383,6 +2960,10 @@ def test_cli_exit_codes_and_evidence_hashes(
                 str(paths[7]),
                 "--test-evidence",
                 str(paths[8]),
+                "--capture-report",
+                str(paths[13]),
+                "--center-calibration",
+                str(paths[14]),
                 "--result-bag",
                 str(result_bag),
                 "--result-manifest",
@@ -2396,4 +2977,12 @@ def test_cli_exit_codes_and_evidence_hashes(
             ]
         )
         == 2
+    )
+    assert live_build_calls[-1] == (
+        result_bag,
+        {
+            "expected_frames": expected_frames,
+            "expected_windows": expected_windows,
+            "expected_frames_per_window": expected_frames_per_window,
+        },
     )
