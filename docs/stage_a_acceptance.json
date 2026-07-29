@@ -3,7 +3,7 @@
   "stage": "A - Point Cloud Segmentation",
   "accepted": true,
   "failures": [],
-  "acceptance_date": "2026-07-28",
+  "acceptance_date": "2026-07-29",
   "acceptance_scope": {
     "dataset": "Laguna",
     "engineering_acceptance_not_human_labelled_accuracy": true,
@@ -108,6 +108,42 @@
     "latency_outputs": 500,
     "each_visualization_output": 100
   },
+  "latest_optimization_validation": {
+    "accepted": true,
+    "commit": "dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4",
+    "sealed_before_stage_b_tuning": true,
+    "frames": 600,
+    "windows": 5,
+    "processed_sets": 600,
+    "processing_queue_drops": 0,
+    "processing_errors": 0,
+    "motion_compensation": {
+      "enabled": true,
+      "scope": "ego motion only; target motion is not compensated",
+      "reference": "integer midpoint of the three-LiDAR accepted-point capture interval",
+      "bucket_width_s": 0.005,
+      "maximum_time_quantization_error_s": 0.0025,
+      "applied_sets": 600,
+      "dropped_sets": 0
+    },
+    "algorithm_latency_ms": {
+      "samples": 600,
+      "mean": 18.80032957166667,
+      "median": 18.667124,
+      "p95": 23.04975719999999,
+      "maximum": 40.006678
+    },
+    "config_sha256": "a3bbce01ea2422a0224ea310cba48128d56926e49393abf5f51fbf5d2e7968ce",
+    "capture_report_sha256": "a476fedec5dfef5c87b05dc09a930b19415d03c326a3af6b2d40dd7eaba4c68f",
+    "summary_sha256": "c6d1f5270a54258393c150bff3a1d04d80734793bb8c05282835775cbb59fb3b",
+    "result_manifest_sha256": "7351a5edea42c427d599e86adf03f95a02536b004d2f67e1fa11bb35e1be3894",
+    "tests": {
+      "total": 509,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 1
+    }
+  },
   "zero_threshold_compatibility_and_ab": {
     "accepted": true,
     "paired_frames": 40,
@@ -176,13 +212,13 @@
     "artifact_sha256": "77a6baaad880cdcbc59027e2060238dd349db01b38a26f11bd2df906ab4c5cbe"
   },
   "artifact_sha256": {
-    "segmentation_types_source": "4839976f08acad0a862eb0a4d1dd70360ce6289c3aead9277c341d3563c61742",
-    "range_image_segmenter_source": "4f5d849d10e0d5a3b060d64c5a78c3b975eb34b20f60690a2475719935358b6d",
-    "segmentation_node_source": "98b7b6ab4e8f6c57eacd4109c570483ddbd92b6639667a8c2b2f050b033be071",
-    "laguna_segmentation_config": "d3d44b23799247b4a755019930b1e82ceac38209f4d1e0aeaec435f78b070066",
+    "segmentation_types_source": "944af630b1cdc8492a24f9808a95b5026442185773bb8093c226c67337af5a9a",
+    "range_image_segmenter_source": "041a913bc85d0c998134f7764e5c6ee8a522e3f4b6e239b75b75558c8cd05d0a",
+    "segmentation_node_source": "7113060ee7ccc035891a08188288abad0dfbabc70556ce6282e9e5f5445772e4",
+    "laguna_segmentation_config": "a3bbce01ea2422a0224ea310cba48128d56926e49393abf5f51fbf5d2e7968ce",
     "perception_ws_adapter_header": "b0a67eefca945f8b7eda170d187c503c47e671871f24c1e6e9436b320d514b7e",
-    "perception_ws_adapter_source": "93b5ceb12b493736f341c55f89f1f205a7919b871677dccf6aa8d59aa0dd1c9d",
-    "replay_summary_source": "a82f09323b15c7eda23d1b3351a2f6d798c38523896d71d4c699b497a82dd7ae",
+    "perception_ws_adapter_source": "3c4e7fe695178a722ca68dd753d1d0ea29e524607b199cc78188565ab04e22ab",
+    "replay_summary_source": "4884ddad033333c40ed57c456b005c5fef921aeb4a4514a02e6eb77ad949047e",
     "acceptance_source": "7b7f2a44043cbde49f7c5c959850bbb73fd9b1c22533e115fbdbc50eb5294177",
     "ground_pair_audit_source": "52197def8df8d82de74d17c2c9f6d23a9fa7f02d929be48fbbfeb8954cb64968"
   },

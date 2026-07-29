@@ -137,6 +137,32 @@ overrides:
   `42.061 / 73.345 / 78.243 ms`;
 - all values remain below the measured Laguna `100 ms` frame period.
 
+### Final optimization validation
+
+After the original corrective acceptance, Stage A was optimized and
+revalidated before any Stage B sealed-window result was read. The accepted
+implementation is commit
+`dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4`.
+
+The final five-window replay produced `600/600` synchronized and processed
+sets with no processing error, queue drop, or motion-compensation drop.
+Algorithm latency was `18.800 ms` mean, `18.667 ms` median,
+`23.050 ms` p95, and `40.007 ms` maximum.
+
+Laguna does not satisfy the paper's blanket negligible-motion assumption, so
+the accepted runtime applies EGO-only deskew as a disclosed dataset adapter.
+Every accepted point is transformed to the integer midpoint of the global
+three-LiDAR accepted-point capture interval. The odometry bucket is `5 ms`,
+the maximum time quantization error is `2.5 ms`, and missing brackets fail
+closed. Target motion is not compensated.
+
+The replay used
+`config/laguna_segmentation.yaml` SHA-256
+`a3bbce01ea2422a0224ea310cba48128d56926e49393abf5f51fbf5d2e7968ce`.
+Its capture report, summary, and canonical result manifest are retained under
+`stage_b_artifacts/stage_a_fresh_validation5_v2*` and are bound in the
+machine-readable acceptance record.
+
 ## Quality evidence
 
 The paper-aligned normal/PCA plus KNN proxy passed:
@@ -173,10 +199,11 @@ The failure remains recorded to prevent cherry-picking.
 
 ## Tests and combined verdict
 
-The final source/configuration built successfully. `colcon test` reported:
+The final optimized source/configuration built successfully. `colcon test`
+reported:
 
 ```text
-325 tests, 0 errors, 0 failures, 1 skipped
+509 tests, 0 errors, 0 failures, 1 skipped
 ```
 
 The single skipped test is the opt-in exact `32.5M`-point map runtime audit,
@@ -184,6 +211,6 @@ which belongs to Stage B and later. The combined fail-closed Stage A assessor
 checked 11 source-bound reports and returned `accepted=true` with no failed
 checks.
 
-This PASS authorizes one corrective Stage A commit. Stage B may resume only
-after that commit exists and its acceptance record hashes match the tested
-Stage A files.
+This PASS is bound to Stage A optimization commit `dc8ba5c`. Stage B may
+resume only when that commit is an ancestor and this record's source/config
+hashes match the tested Stage A files.
