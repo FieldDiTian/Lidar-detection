@@ -18,6 +18,8 @@ and footers are finalized.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import signal
 import subprocess
@@ -25,7 +27,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Sequence
+from typing import IO, Any, Mapping, Sequence
 
 import rclpy
 import yaml
@@ -43,7 +45,12 @@ from rosgraph_msgs.msg import Clock
 RAW_START_NS = 1_785_083_352_701_183_774
 DECODED_START_NS = 1_785_083_375_421_596_000
 RAW_OFFSET_DELTA_S = 9.92
-PREFILL_CLOCK_HEADROOM_S = 0.498404
+PREFILL_CLOCK_HEADROOM_S = 0.125
+# The decoded bag schedules each cloud at its scan-start stamp even though the
+# cloud contains about 99.2 ms of relative point time. Keep the raw clock only
+# far enough ahead to emulate a causal complete-scan arrival and provide the
+# measured <=11.5 ms future odometry bracket, plus margin. The previous
+# 0.498404 s prefill appeared in Foxglove as an artificial half-second lag.
 # Together with the verified 12.800412 s raw/decoded lead, this yields the
 # audited 31.0 s raw span for the 16 s ready window (27.0 s for a 12 s window).
 RAW_POSTROLL_S = 2.199588
@@ -76,6 +83,13 @@ OUTPUT_TOPICS = (
     "/lidar_detection/vehicle_detection_latency_ms",
     "/lidar_detection/vehicle_detection_total_latency_ms",
 )
+VISUALIZATION_TOPICS = (
+    "/lidar_detection/segmented_points",
+    "/lidar_detection/non_ground_points",
+    "/lidar_detection/cluster_markers",
+)
+REPORT_SCHEMA_VERSION = 1
+REPORT_ARTIFACT_KIND = "stage_b_window_replay_capture_report"
 
 
 @dataclass(frozen=True)
@@ -395,8 +409,146 @@ def _start_recorder(
         "--topics",
         "/clock",
         *OUTPUT_TOPICS,
+        *VISUALIZATION_TOPICS,
     ]
     return ManagedProcess(command, log_path, environment)
+
+
+def _file_sha256(path: Path) -> str:
+    """Return a full-file digest for one replay runtime dependency."""
+
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _segmentation_config_provenance(
+    path: Path | None,
+) -> dict[str, Any]:
+    """Resolve and hash an optional Stage-A parameter-file override."""
+
+    if path is None:
+        return {
+            "selection": "installed_launch_default",
+            "original_path": None,
+            "resolved_path": None,
+            "size_bytes": None,
+            "sha256": None,
+            "hash_kind": None,
+        }
+    original_path = str(path)
+    resolved_path = path.resolve(strict=True)
+    if not resolved_path.is_file():
+        raise FileNotFoundError(
+            f"segmentation config is not a regular file: {resolved_path}"
+        )
+    return {
+        "selection": "explicit_override",
+        "original_path": original_path,
+        "resolved_path": str(resolved_path),
+        "size_bytes": resolved_path.stat().st_size,
+        "sha256": _file_sha256(resolved_path),
+        "hash_kind": "full-file SHA-256",
+    }
+
+
+def _stage_b_launch_command(
+    segmentation_config: Mapping[str, Any],
+) -> tuple[str, ...]:
+    """Build the exact integrated Stage-A/Stage-B launch invocation."""
+
+    command = [
+        "ros2",
+        "launch",
+        "lidar_detection",
+        "laguna_detection.launch.py",
+        "use_sim_time:=true",
+    ]
+    if segmentation_config["selection"] == "explicit_override":
+        command.append(
+            "stage_a_params_file:="
+            + str(segmentation_config["resolved_path"])
+        )
+    return tuple(command)
+
+
+def _window_provenance(window: Window) -> dict[str, Any]:
+    return {
+        "decoded_offset_s": window.decoded_offset_s,
+        "duration_s": window.duration_s,
+        "raw_offset_s": window.raw_offset_s,
+        "decoded_nominal_start_ns": window.decoded_nominal_start_ns,
+        "pause_clock_ns": window.pause_clock_ns,
+        "raw_duration_s": window.raw_duration_s,
+    }
+
+
+def _capture_report(
+    arguments: argparse.Namespace,
+    segmentation_config: Mapping[str, Any],
+) -> dict[str, Any]:
+    repository = arguments.repository.resolve()
+    return {
+        "schema_version": REPORT_SCHEMA_VERSION,
+        "artifact_kind": REPORT_ARTIFACT_KIND,
+        "execution_status": "NOT_RUN",
+        "capture_completed": False,
+        "accepted": False,
+        "output_bag": str(arguments.output.resolve()),
+        "inputs": {
+            "raw_bag": str(arguments.raw_bag.resolve()),
+            "decoded_bag": str(arguments.decoded_bag.resolve()),
+            "reliable_qos": str(
+                (
+                    repository
+                    / "config/laguna_replay_reliable_qos.yaml"
+                ).resolve()
+            ),
+        },
+        "runtime_binding": {
+            "segmentation_config": dict(segmentation_config),
+            "launch_command": list(
+                _stage_b_launch_command(segmentation_config)
+            ),
+            "parameter_transport": (
+                "laguna_detection.launch.py stage_a_params_file -> "
+                "laguna_segmentation.launch.py params_file -> "
+                "segmentation_node --ros-args --params-file"
+            ),
+            "replay_clock_headroom_s": PREFILL_CLOCK_HEADROOM_S,
+            "replay_clock_headroom_contract": (
+                "decoded scan-start stamp + complete 99.2 ms scan + future "
+                "odometry bracket; offline replay adapter only"
+            ),
+            "recorded_visualization_topics": list(VISUALIZATION_TOPICS),
+        },
+        "windows": [
+            _window_provenance(window) for window in arguments.window
+        ],
+    }
+
+
+def _write_json_atomic(path: Path, document: Mapping[str, Any]) -> None:
+    """Create one report atomically without overwriting prior evidence."""
+
+    output = path.resolve()
+    if output.exists():
+        raise FileExistsError(f"refusing to overwrite report: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(
+        f".{output.name}.{os.getpid()}.tmp"
+    )
+    try:
+        temporary.write_text(
+            json.dumps(document, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, output)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def _verify_result_counts(
@@ -476,16 +628,40 @@ def argument_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(__file__).resolve().parents[1],
     )
+    parser.add_argument(
+        "--segmentation-config",
+        type=Path,
+        help=(
+            "optional Stage-A parameter file; resolved and passed through "
+            "laguna_detection.launch.py as stage_a_params_file"
+        ),
+    )
+    parser.add_argument(
+        "--output-report",
+        type=Path,
+        help=(
+            "optional JSON capture report with the resolved Stage-A config "
+            "path, SHA-256, exact launch command, and replay windows"
+        ),
+    )
     parser.add_argument("--ready-timeout-s", type=float, default=60.0)
     return parser
 
 
-def run(arguments: argparse.Namespace) -> dict[str, int]:
+def run(
+    arguments: argparse.Namespace,
+    *,
+    segmentation_config: Mapping[str, Any] | None = None,
+) -> dict[str, int]:
     repository = arguments.repository.resolve()
     output = arguments.output.resolve()
     raw_bag = arguments.raw_bag.resolve()
     decoded_bag = arguments.decoded_bag.resolve()
     qos_path = repository / "config/laguna_replay_reliable_qos.yaml"
+    if segmentation_config is None:
+        segmentation_config = _segmentation_config_provenance(
+            getattr(arguments, "segmentation_config", None)
+        )
     if output.exists():
         raise FileExistsError(f"refusing to overwrite result: {output}")
     log_directory = output.parent / f"{output.name}_run_logs"
@@ -526,13 +702,7 @@ def run(arguments: argparse.Namespace) -> dict[str, int]:
 
         launch_log = log_directory / "launch.log"
         launch = ManagedProcess(
-            [
-                "ros2",
-                "launch",
-                "lidar_detection",
-                "laguna_detection.launch.py",
-                "use_sim_time:=true",
-            ],
+            _stage_b_launch_command(segmentation_config),
             launch_log,
             environment,
         )
@@ -643,11 +813,63 @@ def run(arguments: argparse.Namespace) -> dict[str, int]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = argument_parser().parse_args(argv)
+    report: dict[str, Any] | None = None
     try:
-        counts = run(arguments)
+        if (
+            arguments.output_report is not None
+            and arguments.output_report.resolve().exists()
+        ):
+            raise FileExistsError(
+                "refusing to overwrite report: "
+                f"{arguments.output_report.resolve()}"
+            )
+        segmentation_config = _segmentation_config_provenance(
+            arguments.segmentation_config
+        )
+        report = _capture_report(arguments, segmentation_config)
+        counts = run(
+            arguments,
+            segmentation_config=segmentation_config,
+        )
     except Exception as error:
+        if arguments.output_report is not None:
+            if report is None:
+                report = {
+                    "schema_version": REPORT_SCHEMA_VERSION,
+                    "artifact_kind": REPORT_ARTIFACT_KIND,
+                    "execution_status": "PREFLIGHT_FAILED",
+                    "capture_completed": False,
+                    "accepted": False,
+                    "output_bag": str(arguments.output.resolve()),
+                    "segmentation_config_original_path": (
+                        str(arguments.segmentation_config)
+                        if arguments.segmentation_config is not None
+                        else None
+                    ),
+                }
+            else:
+                report["execution_status"] = "CAPTURE_FAILED"
+            report["failure"] = {
+                "type": type(error).__name__,
+                "message": str(error),
+            }
+            try:
+                _write_json_atomic(arguments.output_report, report)
+            except FileExistsError:
+                pass
         print(f"Stage B replay failed: {error}", file=sys.stderr)
         return 1
+    if report is not None:
+        report.update(
+            {
+                "execution_status": "CAPTURE_COMPLETE",
+                "capture_completed": True,
+                "accepted": True,
+                "topic_counts": dict(sorted(counts.items())),
+            }
+        )
+        if arguments.output_report is not None:
+            _write_json_atomic(arguments.output_report, report)
     print(yaml.safe_dump({"accepted": True, "topic_counts": counts}, sort_keys=True))
     return 0
 

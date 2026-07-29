@@ -19,7 +19,7 @@ import json
 import math
 import statistics
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -29,6 +29,7 @@ import yaml
 DIAGNOSTIC_NAME = "lidar_detection/point_cloud_segmentation"
 DIAGNOSTICS_TOPIC = "/lidar_detection/segmentation_diagnostics"
 LATENCY_TOPIC = "/lidar_detection/segmentation_latency_ms"
+CLOCK_TOPIC = "/clock"
 PIXEL_COLLISION_POLICY = "highest_reflectance_unique_return"
 COLUMN_HOLE_FILL_POLICY = (
     "nearest_same_column_non_empty_arithmetic_mean"
@@ -57,6 +58,7 @@ VISUALIZATION_TOPICS = (
 EXPECTED_TOPIC_TYPES = {
     DIAGNOSTICS_TOPIC: "diagnostic_msgs/msg/DiagnosticArray",
     LATENCY_TOPIC: "std_msgs/msg/Float64",
+    CLOCK_TOPIC: "rosgraph_msgs/msg/Clock",
 }
 
 
@@ -107,6 +109,7 @@ class DiagnosticObservation:
 class BagObservations:
     latencies_ms: list[float]
     diagnostics: list[DiagnosticObservation]
+    replay_clock_age_ms: list[float] = field(default_factory=list)
 
 
 def _non_negative_int(value: str) -> int:
@@ -266,6 +269,8 @@ def read_observations(metadata: BagMetadata) -> BagObservations:
 
     latencies_ms: list[float] = []
     diagnostics: list[DiagnosticObservation] = []
+    replay_clock_age_ms: list[float] = []
+    current_clock_ns: int | None = None
     try:
         while reader.has_next():
             topic, serialized, timestamp_ns = reader.read_next()
@@ -273,6 +278,12 @@ def read_observations(metadata: BagMetadata) -> BagObservations:
             if message_class is None:
                 continue
             message = deserialize_message(serialized, message_class)
+            if topic == CLOCK_TOPIC:
+                current_clock_ns = (
+                    int(message.clock.sec) * 1_000_000_000
+                    + int(message.clock.nanosec)
+                )
+                continue
             if topic == LATENCY_TOPIC:
                 latency_ms = float(message.data)
                 if not math.isfinite(latency_ms) or latency_ms < 0.0:
@@ -286,6 +297,14 @@ def read_observations(metadata: BagMetadata) -> BagObservations:
             for status in message.status:
                 if status.name != DIAGNOSTIC_NAME:
                     continue
+                if current_clock_ns is not None:
+                    header_ns = (
+                        int(message.header.stamp.sec) * 1_000_000_000
+                        + int(message.header.stamp.nanosec)
+                    )
+                    replay_clock_age_ms.append(
+                        (current_clock_ns - header_ns) / 1.0e6
+                    )
                 diagnostics.append(
                     DiagnosticObservation(
                         timestamp_ns=int(timestamp_ns),
@@ -307,6 +326,7 @@ def read_observations(metadata: BagMetadata) -> BagObservations:
     return BagObservations(
         latencies_ms=latencies_ms,
         diagnostics=diagnostics,
+        replay_clock_age_ms=replay_clock_age_ms,
     )
 
 
@@ -325,6 +345,51 @@ def percentile(values: Sequence[float], quantile: float) -> float | None:
         return ordered[lower]
     fraction = position - lower
     return ordered[lower] * (1.0 - fraction) + ordered[upper] * fraction
+
+
+def latency_statistics(values: Sequence[float]) -> dict[str, Any]:
+    """Return one consistent latency-statistics object."""
+
+    return {
+        "samples": len(values),
+        "mean_ms": statistics.fmean(values) if values else None,
+        "median_ms": statistics.median(values) if values else None,
+        "p95_ms": percentile(values, 0.95),
+        "maximum_ms": max(values) if values else None,
+    }
+
+
+def _phase_latency_statistics(
+    diagnostics: Sequence[DiagnosticObservation],
+) -> dict[str, Any]:
+    keys = (
+        "adapter_latency_ms",
+        "segmentation_latency_ms",
+        "sensor_processing_latency_ms",
+        "motion_compensation_latency_ms",
+        "merge_latency_ms",
+        "unattributed_algorithm_latency_ms",
+    )
+    output: dict[str, Any] = {}
+    for key in keys:
+        samples = [
+            value
+            for diagnostic in diagnostics
+            if (value := _parse_float(diagnostic.values, key)) is not None
+        ]
+        if samples:
+            output[key.removesuffix("_latency_ms")] = latency_statistics(
+                samples
+            )
+    contracts = sorted(
+        {
+            diagnostic.values["phase_timing_contract"]
+            for diagnostic in diagnostics
+            if "phase_timing_contract" in diagnostic.values
+        }
+    )
+    output["contract"] = contracts[0] if len(contracts) == 1 else contracts
+    return output
 
 
 def _parse_counter(values: Mapping[str, str], key: str) -> int | None:
@@ -767,13 +832,11 @@ def build_summary(
     )
 
     latencies = observations.latencies_ms
-    latency_statistics = {
-        "samples": len(latencies),
-        "mean_ms": statistics.fmean(latencies) if latencies else None,
-        "median_ms": statistics.median(latencies) if latencies else None,
-        "p95_ms": percentile(latencies, 0.95),
-        "maximum_ms": max(latencies) if latencies else None,
-    }
+    algorithm_latency_statistics = latency_statistics(latencies)
+    phase_latency_statistics = _phase_latency_statistics(diagnostics)
+    replay_clock_age_statistics = latency_statistics(
+        observations.replay_clock_age_ms
+    )
 
     checks: dict[str, dict[str, Any]] = {}
     failures: list[str] = []
@@ -889,7 +952,7 @@ def build_summary(
         f"processing errors are missing or exceed "
         f"{thresholds.max_processing_errors}: {processing_errors}",
     )
-    latency_p95_ms = latency_statistics["p95_ms"]
+    latency_p95_ms = algorithm_latency_statistics["p95_ms"]
     _check(
         checks,
         failures,
@@ -1036,7 +1099,15 @@ def build_summary(
             "diagnostic_observations_deserialized": len(diagnostics),
             "error_diagnostic_messages": error_diagnostic_count,
         },
-        "algorithm_latency": latency_statistics,
+        "algorithm_latency": algorithm_latency_statistics,
+        "phase_latency": phase_latency_statistics,
+        "replay_clock_to_output_stamp_age": {
+            **replay_clock_age_statistics,
+            "scope": (
+                "offline replay only; diagnostic header is the common "
+                "deskew reference stamp"
+            ),
+        },
         "input_adapter": input_adapter,
         "paper_semantics": paper_semantics,
         "thresholds": asdict(thresholds),

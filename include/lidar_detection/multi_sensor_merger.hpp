@@ -74,6 +74,8 @@ struct MergedCluster {
 struct MultiSensorMergeStats {
   std::size_t input_sensors{0U};
   std::size_t input_clusters{0U};
+  std::size_t valid_input_points{0U};
+  std::size_t retained_points{0U};
   std::size_t seam_candidate_points{0U};
   std::size_t seam_distance_matches{0U};
   std::size_t cluster_unions{0U};
@@ -90,8 +92,12 @@ class MultiSensorMerger {
 public:
   explicit MultiSensorMerger(MultiSensorMergeConfig config);
 
+  /// `retain_visualization_data=false` emits only labelled points and omits
+  /// per-cluster geometry. The label remap, seam unions, point order and
+  /// `stats.output_clusters` remain identical for the Stage B input cloud.
   [[nodiscard]] MultiSensorMergeResult
-  merge(const std::vector<SensorSegmentation> &sensors) const;
+  merge(const std::vector<SensorSegmentation> &sensors,
+        bool retain_visualization_data = true) const;
 
 private:
   MultiSensorMergeConfig config_;

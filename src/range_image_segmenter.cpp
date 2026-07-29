@@ -128,6 +128,32 @@ double localSavitzkyGolay(const std::vector<Cell> &cells,
 
   const std::size_t angle_rows = rows - 1U;
   const std::size_t half_window = window / 2U;
+
+  // Laguna uses the paper's five-sample quadratic SG window.  The generic
+  // least-squares solver below is still required at image borders and across
+  // missing slope samples, but a complete interior window has the fixed
+  // closed-form coefficients [-3, 12, 17, 12, -3] / 35.
+  if (window == 5U && target_row >= 2U &&
+      target_row + 2U < angle_rows) {
+    const double minus_two =
+        cells[flatIndex(target_row - 2U, column, columns)].raw_slope;
+    const double minus_one =
+        cells[flatIndex(target_row - 1U, column, columns)].raw_slope;
+    const double center =
+        cells[flatIndex(target_row, column, columns)].raw_slope;
+    const double plus_one =
+        cells[flatIndex(target_row + 1U, column, columns)].raw_slope;
+    const double plus_two =
+        cells[flatIndex(target_row + 2U, column, columns)].raw_slope;
+    if (finite(minus_two) && finite(minus_one) && finite(center) &&
+        finite(plus_one) && finite(plus_two)) {
+      return clampSlope((-3.0 * minus_two + 12.0 * minus_one +
+                         17.0 * center + 12.0 * plus_one -
+                         3.0 * plus_two) /
+                        35.0);
+    }
+  }
+
   const std::size_t begin =
       target_row > half_window ? target_row - half_window : 0U;
   const std::size_t end = std::min(angle_rows - 1U, target_row + half_window);
@@ -237,6 +263,7 @@ bool localWindowContainsGuardedPair(const std::vector<Cell> &cells,
 
 bool betaConnects(const Cell &first, const Cell &second,
                   bool horizontal_neighbors, double horizontal_resolution,
+                  double horizontal_sin, double horizontal_cos,
                   double threshold) {
   if (!finite(first.range) || !finite(second.range) || first.range <= 0.0 ||
       second.range <= 0.0) {
@@ -262,8 +289,12 @@ bool betaConnects(const Cell &first, const Cell &second,
   // large beta, while a depth discontinuity yields a small beta.
   const double d1 = std::max(first.range, second.range);
   const double d2 = std::min(first.range, second.range);
+  const double sin_alpha =
+      horizontal_neighbors ? horizontal_sin : std::sin(alpha);
+  const double cos_alpha =
+      horizontal_neighbors ? horizontal_cos : std::cos(alpha);
   const double beta =
-      std::atan2(d2 * std::sin(alpha), d1 - d2 * std::cos(alpha));
+      std::atan2(d2 * sin_alpha, d1 - d2 * cos_alpha);
   return finite(beta) && beta > threshold;
 }
 
@@ -294,6 +325,14 @@ SegmentationResult RangeImageSegmenter::segment(
   result.stats.input_points = points.size();
 
   const double azimuth_span = config_.max_azimuth_rad - config_.min_azimuth_rad;
+  std::vector<double> column_azimuth(config_.columns);
+  std::vector<double> column_cos_azimuth(config_.columns);
+  std::vector<double> column_sin_azimuth(config_.columns);
+  for (std::size_t column = 0U; column < config_.columns; ++column) {
+    column_azimuth[column] = columnAzimuth(column, config_);
+    column_cos_azimuth[column] = std::cos(column_azimuth[column]);
+    column_sin_azimuth[column] = std::sin(column_azimuth[column]);
+  }
   std::vector<ResolvedPoint> resolved(points.size());
   std::vector<std::vector<double>> elevations_by_ring(config_.max_rows);
 
@@ -304,11 +343,11 @@ SegmentationResult RangeImageSegmenter::segment(
       continue;
     }
 
-    const double geometric_range =
-        std::sqrt(point.x * point.x + point.y * point.y + point.z * point.z);
-    const double range = finite(point.range) && point.range > 0.0
-                             ? point.range
-                             : geometric_range;
+    double range = point.range;
+    if (!finite(range) || range <= 0.0) {
+      range =
+          std::sqrt(point.x * point.x + point.y * point.y + point.z * point.z);
+    }
     if (!finite(range) || range <= 0.0) {
       ++result.stats.rejected_invalid_range;
       continue;
@@ -334,10 +373,10 @@ SegmentationResult RangeImageSegmenter::segment(
       continue;
     }
 
-    const double horizontal_range = std::hypot(point.x, point.y);
-    const double elevation = finite(point.elevation)
-                                 ? point.elevation
-                                 : std::atan2(point.z, horizontal_range);
+    double elevation = point.elevation;
+    if (!finite(elevation)) {
+      elevation = std::atan2(point.z, std::hypot(point.x, point.y));
+    }
     if (!finite(elevation)) {
       ++result.stats.rejected_invalid_range;
       continue;
@@ -360,7 +399,13 @@ SegmentationResult RangeImageSegmenter::segment(
     output.elevation = elevation;
     output.row = static_cast<std::size_t>(point.ring);
     output.column = column;
-    elevations_by_ring[output.row].push_back(elevation);
+    // perception-ws already provides a robust median for every emitted
+    // Luminar layer.  Retain the generic per-point fallback only for layers
+    // whose metadata is absent or non-finite.
+    if (output.row >= layer_median_elevation_rad.size() ||
+        !finite(layer_median_elevation_rad[output.row])) {
+      elevations_by_ring[output.row].push_back(elevation);
+    }
     ++result.stats.valid_points;
   }
 
@@ -512,10 +557,10 @@ SegmentationResult RangeImageSegmenter::segment(
         cell.range = source.range;
         cell.elevation = source.elevation;
       }
-      cell.azimuth = columnAzimuth(column, config_);
+      cell.azimuth = column_azimuth[column];
       const double cos_elevation = std::cos(cell.elevation);
-      cell.x = cell.range * cos_elevation * std::cos(cell.azimuth);
-      cell.y = cell.range * cos_elevation * std::sin(cell.azimuth);
+      cell.x = cell.range * cos_elevation * column_cos_azimuth[column];
+      cell.y = cell.range * cos_elevation * column_sin_azimuth[column];
       cell.z = cell.range * std::sin(cell.elevation);
       cell.column_supported = true;
       ++result.stats.column_hole_fills;
@@ -526,6 +571,9 @@ SegmentationResult RangeImageSegmenter::segment(
   // fraction appears inverted for a slope angle; atan2(|dz|, horizontal)
   // correctly maps horizontal ground to 0 and a wall to pi/2.
   if (rows >= 2U) {
+    const double minimum_ground_pair_distance_squared =
+        config_.minimum_ground_pair_distance_m *
+        config_.minimum_ground_pair_distance_m;
     for (std::size_t column = 0U; column < config_.columns; ++column) {
       for (std::size_t row = 0U; row + 1U < rows; ++row) {
         Cell &first = cells[flatIndex(row, column, config_.columns)];
@@ -538,7 +586,8 @@ SegmentationResult RangeImageSegmenter::segment(
         const double dy = first.y - second.y;
         const double dz = first.z - second.z;
         const double horizontal = std::hypot(dx, dy);
-        const double pair_distance = std::hypot(horizontal, dz);
+        const double pair_distance_squared =
+            horizontal * horizontal + dz * dz;
         // Equation (1) estimates the direction of the vector connecting two
         // adjacent-layer returns.  When that vector is shorter than the
         // sensor's spatial precision, its direction is not observable: tiny
@@ -551,7 +600,8 @@ SegmentationResult RangeImageSegmenter::segment(
         // paper's hole-fill step and must continue through Equation (1)
         // unchanged.
         if (first.observed && second.observed &&
-            pair_distance < config_.minimum_ground_pair_distance_m) {
+            pair_distance_squared <
+                minimum_ground_pair_distance_squared) {
           first.ground_pair_below_minimum_distance = true;
           ++result.stats.observed_ground_pairs_below_minimum_distance;
           continue;
@@ -662,10 +712,10 @@ SegmentationResult RangeImageSegmenter::segment(
         if (!finite(cell.elevation)) {
           continue;
         }
-        cell.azimuth = columnAzimuth(column, config_);
+        cell.azimuth = column_azimuth[column];
         const double cos_elevation = std::cos(cell.elevation);
-        cell.x = cell.range * cos_elevation * std::cos(cell.azimuth);
-        cell.y = cell.range * cos_elevation * std::sin(cell.azimuth);
+        cell.x = cell.range * cos_elevation * column_cos_azimuth[column];
+        cell.y = cell.range * cos_elevation * column_sin_azimuth[column];
         cell.z = cell.range * std::sin(cell.elevation);
         cell.column_supported = true;
         cell.ngrir_repaired = true;
@@ -681,6 +731,16 @@ SegmentationResult RangeImageSegmenter::segment(
 
   const double horizontal_resolution =
       azimuth_span / static_cast<double>(config_.columns);
+  double normalized_horizontal_resolution =
+      std::fmod(horizontal_resolution, 2.0 * kPi);
+  if (normalized_horizontal_resolution > kPi) {
+    normalized_horizontal_resolution =
+        2.0 * kPi - normalized_horizontal_resolution;
+  }
+  const double horizontal_sin =
+      std::sin(normalized_horizontal_resolution);
+  const double horizontal_cos =
+      std::cos(normalized_horizontal_resolution);
   const std::array<std::array<int, 2>, 4> neighbor_offsets{{
       {{-1, 0}},
       {{1, 0}},
@@ -711,7 +771,9 @@ SegmentationResult RangeImageSegmenter::segment(
       queue.push_back(PixelCoordinate{start_row, start_column});
       while (queue_head < queue.size()) {
         const PixelCoordinate current = queue[queue_head++];
-        cluster.pixels.push_back(current);
+        if (config_.collect_debug_images) {
+          cluster.pixels.push_back(current);
+        }
         ++result.stats.clustered_pixels;
 
         const Cell &current_cell =
@@ -749,6 +811,7 @@ SegmentationResult RangeImageSegmenter::segment(
           const bool horizontal_neighbors = offset[1U] != 0;
           if (!betaConnects(current_cell, neighbor, horizontal_neighbors,
                             horizontal_resolution,
+                            horizontal_sin, horizontal_cos,
                             config_.segment_beta_threshold_rad)) {
             continue;
           }
@@ -782,10 +845,12 @@ SegmentationResult RangeImageSegmenter::segment(
     if (cell.original_non_ground && cell.label >= 0) {
       result.labels_by_input[offset] = cell.label;
       result.classes_by_input[offset] = InputPointClass::kNonGround;
-      SegmentationCluster &cluster =
-          result.clusters[static_cast<std::size_t>(cell.label)];
-      cluster.input_offsets.push_back(offset);
-      cluster.input_indices.push_back(points[offset].input_index);
+      if (config_.collect_debug_images) {
+        SegmentationCluster &cluster =
+            result.clusters[static_cast<std::size_t>(cell.label)];
+        cluster.input_offsets.push_back(offset);
+        cluster.input_indices.push_back(points[offset].input_index);
+      }
       ++result.stats.clustered_input_points;
     } else {
       result.labels_by_input[offset] = kGroundLabel;

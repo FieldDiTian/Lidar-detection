@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -22,6 +23,7 @@
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <diagnostic_msgs/msg/key_value.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/point_field.hpp>
@@ -29,6 +31,7 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
+#include "lidar_detection/ego_motion_deskewer.hpp"
 #include "lidar_detection/multi_sensor_merger.hpp"
 #include "lidar_detection/perception_ws_luminar_adapter.hpp"
 #include "lidar_detection/range_image_segmenter.hpp"
@@ -51,10 +54,12 @@ struct SensorConfig {
   std::string frame_id;
   std::uint16_t sensor_id{0U};
   RigidTransform3d transform_to_base;
+  Eigen::Isometry3d transform_base_sensor{Eigen::Isometry3d::Identity()};
 };
 
 struct SynchronizedClouds {
   std::array<CloudConstPtr, kSensorCount> clouds;
+  std::int64_t received_ros_ns{0};
   double skew_ms{0.0};
 };
 
@@ -69,6 +74,11 @@ struct RuntimeCounters {
   std::uint64_t processing_queue_drops{0U};
   std::uint64_t maximum_processing_queue_depth{0U};
   std::uint64_t published_visualization_sets{0U};
+  std::uint64_t odometry_messages{0U};
+  std::uint64_t odometry_frame_errors{0U};
+  std::uint64_t motion_compensation_applied_sets{0U};
+  std::uint64_t motion_compensation_dropped_sets{0U};
+  std::uint64_t odometry_wait_timeouts{0U};
   double last_sync_skew_ms{0.0};
   double maximum_sync_skew_ms{0.0};
   double last_latency_ms{0.0};
@@ -77,11 +87,59 @@ struct RuntimeCounters {
   double maximum_output_latency_ms{0.0};
   double last_total_latency_ms{0.0};
   double maximum_total_latency_ms{0.0};
+  double maximum_odometry_wait_ms{0.0};
 };
 
+struct MotionCompensationFrame {
+  bool enabled{false};
+  bool applied{false};
+  bool dropped{false};
+  bool odometry_wait_timed_out{false};
+  EgoMotionDeskewFailure failure{EgoMotionDeskewFailure::kNone};
+  std::int64_t reference_stamp_ns{0};
+  std::int64_t minimum_capture_stamp_ns{0};
+  std::int64_t maximum_capture_stamp_ns{0};
+  double reference_offset_s{0.0};
+  double maximum_before_gap_s{0.0};
+  double maximum_after_gap_s{0.0};
+  double maximum_odometry_sample_gap_s{0.0};
+  double maximum_time_quantization_error_s{0.0};
+  double odometry_wait_ms{0.0};
+  std::size_t deskewed_points{0U};
+  std::size_t bucket_count{0U};
+};
+
+struct ProcessingPhaseTimings {
+  double adapter_latency_ms{0.0};
+  double segmentation_latency_ms{0.0};
+  double sensor_processing_latency_ms{0.0};
+  double motion_compensation_latency_ms{0.0};
+  double merge_latency_ms{0.0};
+};
+
+struct SensorProcessingResult {
+  PerceptionWsLuminarResult adapted;
+  std::vector<PointXYZIR> points;
+  SegmentationResult segmentation;
+  double adapter_latency_ms{0.0};
+  double segmentation_latency_ms{0.0};
+  double total_latency_ms{0.0};
+};
+
+struct DeskewWaitResult {
+  EgoMotionDeskewResult deskew;
+  bool timed_out{false};
+  double wait_ms{0.0};
+};
+
+std::int64_t
+stamp_nanoseconds(const builtin_interfaces::msg::Time &stamp) {
+  return static_cast<std::int64_t>(stamp.sec) * 1000000000LL +
+         static_cast<std::int64_t>(stamp.nanosec);
+}
+
 std::int64_t stamp_nanoseconds(const Cloud &cloud) {
-  return static_cast<std::int64_t>(cloud.header.stamp.sec) * 1000000000LL +
-         static_cast<std::int64_t>(cloud.header.stamp.nanosec);
+  return stamp_nanoseconds(cloud.header.stamp);
 }
 
 std::string normalized_frame_id(std::string frame_id) {
@@ -128,6 +186,34 @@ RigidTransform3d transform_from_parameter(const std::vector<double> &xyz_rpy,
   }
   return RigidTransform3d::from_xyz_rpy(xyz_rpy[0U], xyz_rpy[1U], xyz_rpy[2U],
                                         xyz_rpy[3U], xyz_rpy[4U], xyz_rpy[5U]);
+}
+
+Eigen::Isometry3d eigen_transform(const RigidTransform3d &transform) {
+  Eigen::Isometry3d output = Eigen::Isometry3d::Identity();
+  output.linear() << transform.rotation[0U], transform.rotation[1U],
+      transform.rotation[2U], transform.rotation[3U], transform.rotation[4U],
+      transform.rotation[5U], transform.rotation[6U], transform.rotation[7U],
+      transform.rotation[8U];
+  output.translation() =
+      Eigen::Vector3d(transform.translation[0U], transform.translation[1U],
+                      transform.translation[2U]);
+  return output;
+}
+
+builtin_interfaces::msg::Time ros_stamp(std::int64_t stamp_ns) {
+  if (stamp_ns < 0) {
+    throw std::invalid_argument("ROS timestamp must be non-negative");
+  }
+  const auto seconds = stamp_ns / 1000000000LL;
+  if (seconds >
+      static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max())) {
+    throw std::overflow_error("ROS timestamp seconds exceed int32");
+  }
+  builtin_interfaces::msg::Time stamp;
+  stamp.sec = static_cast<std::int32_t>(seconds);
+  stamp.nanosec =
+      static_cast<std::uint32_t>(stamp_ns % 1000000000LL);
+  return stamp;
 }
 
 AzimuthSeamSide seam_side(const std::string &value,
@@ -184,17 +270,17 @@ public:
 
     RCLCPP_INFO(
         get_logger(),
-        "Stage A ready: sync tolerance %.3f ms, queue %zu, output frame '%s'",
+        "Stage A ready: sync tolerance %.3f ms, queue %zu, output frame '%s', "
+        "ego motion compensation %s",
         static_cast<double>(sync_tolerance_ns_) / 1.0e6, sync_queue_size_,
-        output_frame_.c_str());
+        output_frame_.c_str(),
+        motion_compensation_enabled_ ? "enabled" : "disabled");
   }
 
   ~LagunaSegmentationNode() override {
-    {
-      std::lock_guard<std::mutex> lock(processing_queue_mutex_);
-      stop_processing_ = true;
-    }
+    stop_processing_.store(true);
     processing_queue_condition_.notify_one();
+    odometry_condition_.notify_all();
     if (processing_thread_.joinable()) {
       processing_thread_.join();
     }
@@ -206,6 +292,52 @@ private:
     if (output_frame_.empty()) {
       throw std::invalid_argument("output_frame must not be empty");
     }
+
+    motion_compensation_enabled_ =
+        declare_parameter<bool>("motion_compensation.enabled", true);
+    odometry_topic_ = declare_parameter<std::string>(
+        "motion_compensation.ego_odometry_topic",
+        "/localization/global/odom");
+    map_frame_ =
+        declare_parameter<std::string>("motion_compensation.map_frame", "map");
+    ego_child_frame_ = declare_parameter<std::string>(
+        "motion_compensation.ego_child_frame", "cg");
+    odometry_maximum_side_gap_s_ = declare_parameter<double>(
+        "motion_compensation.odom_maximum_side_gap_s", 0.020);
+    motion_compensation_bucket_width_s_ = declare_parameter<double>(
+        "motion_compensation.bucket_width_s", 0.005);
+    odometry_buffer_s_ = declare_parameter<double>(
+        "motion_compensation.odom_buffer_s", 5.0);
+    odometry_wait_timeout_s_ = declare_parameter<double>(
+        "motion_compensation.odom_wait_timeout_s", 0.100);
+    ego_rear_to_cg_x_m_ = declare_parameter<double>(
+        "motion_compensation.ego_rear_to_cg_x_m", 1.248);
+    if (odometry_topic_.empty() || map_frame_.empty() ||
+        ego_child_frame_.empty()) {
+      throw std::invalid_argument(
+          "motion-compensation topic and frame parameters must not be empty");
+    }
+    if (!std::isfinite(odometry_maximum_side_gap_s_) ||
+        odometry_maximum_side_gap_s_ <= 0.0 ||
+        !std::isfinite(motion_compensation_bucket_width_s_) ||
+        motion_compensation_bucket_width_s_ <= 0.0 ||
+        !std::isfinite(odometry_buffer_s_) || odometry_buffer_s_ <= 0.0 ||
+        !std::isfinite(odometry_wait_timeout_s_) ||
+        odometry_wait_timeout_s_ <= 0.0 ||
+        !std::isfinite(ego_rear_to_cg_x_m_)) {
+      throw std::invalid_argument(
+          "motion-compensation timing and cg lever must be finite; timing "
+          "parameters must be positive");
+    }
+    EgoMotionDeskewConfig deskew_config;
+    deskew_config.maximum_pose_side_gap_s =
+        odometry_maximum_side_gap_s_;
+    deskew_config.bucket_width_s = motion_compensation_bucket_width_s_;
+    deskew_config.transform_base_cg = Eigen::Isometry3d::Identity();
+    deskew_config.transform_base_cg.translation() =
+        Eigen::Vector3d(ego_rear_to_cg_x_m_, 0.0, 0.0);
+    deskewer_ =
+        std::make_unique<EgoMotionDeskewer>(std::move(deskew_config));
 
     const auto sync_tolerance_ms =
         declare_parameter<double>("synchronization.tolerance_ms", 1.0);
@@ -302,6 +434,8 @@ private:
           declare_parameter<std::vector<double>>(prefix + "extrinsic_xyz_rpy",
                                                  default_extrinsics[index]),
           prefix + "extrinsic_xyz_rpy");
+      sensors_[index].transform_base_sensor =
+          eigen_transform(sensors_[index].transform_to_base);
       if (sensors_[index].topic.empty() || sensors_[index].frame_id.empty()) {
         throw std::invalid_argument(prefix +
                                     "topic and frame_id must not be empty");
@@ -450,6 +584,71 @@ private:
             receive_cloud(index, std::move(cloud));
           });
     }
+    if (motion_compensation_enabled_) {
+      odometry_subscription_ = create_subscription<nav_msgs::msg::Odometry>(
+          odometry_topic_, rclcpp::SensorDataQoS().keep_last(1000U),
+          [this](nav_msgs::msg::Odometry::ConstSharedPtr odometry) {
+            receive_odometry(*odometry);
+          });
+    }
+  }
+
+  void receive_odometry(const nav_msgs::msg::Odometry &message) {
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      ++counters_.odometry_messages;
+    }
+    if (normalized_frame_id(message.header.frame_id) !=
+            normalized_frame_id(map_frame_) ||
+        normalized_frame_id(message.child_frame_id) !=
+            normalized_frame_id(ego_child_frame_)) {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      ++counters_.odometry_frame_errors;
+      return;
+    }
+
+    const auto &position = message.pose.pose.position;
+    const auto &orientation = message.pose.pose.orientation;
+    TimedPose3d sample;
+    sample.stamp_ns = stamp_nanoseconds(message.header.stamp);
+    sample.pose.translation =
+        Eigen::Vector3d(position.x, position.y, position.z);
+    sample.pose.orientation = Eigen::Quaterniond(
+        orientation.w, orientation.x, orientation.y, orientation.z);
+    const double quaternion_norm = sample.pose.orientation.norm();
+    if (sample.stamp_ns < 0 ||
+        !sample.pose.translation.array().isFinite().all() ||
+        !sample.pose.orientation.coeffs().array().isFinite().all() ||
+        !std::isfinite(quaternion_norm) || quaternion_norm <= 1.0e-12) {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      ++counters_.odometry_frame_errors;
+      return;
+    }
+    sample.pose.orientation.normalize();
+
+    {
+      std::lock_guard<std::mutex> lock(odometry_mutex_);
+      if (!odometry_buffer_.empty() &&
+          sample.stamp_ns < odometry_buffer_.back().stamp_ns) {
+        const auto insertion = std::upper_bound(
+            odometry_buffer_.begin(), odometry_buffer_.end(), sample.stamp_ns,
+            [](std::int64_t stamp, const TimedPose3d &candidate) {
+              return stamp < candidate.stamp_ns;
+            });
+        odometry_buffer_.insert(insertion, std::move(sample));
+      } else {
+        odometry_buffer_.push_back(std::move(sample));
+      }
+      const auto horizon_ns = static_cast<std::int64_t>(
+          std::llround(odometry_buffer_s_ * 1.0e9));
+      while (!odometry_buffer_.empty() &&
+             odometry_buffer_.back().stamp_ns -
+                     odometry_buffer_.front().stamp_ns >
+                 horizon_ns) {
+        odometry_buffer_.pop_front();
+      }
+    }
+    odometry_condition_.notify_all();
   }
 
   void receive_cloud(std::size_t sensor_index, CloudConstPtr cloud) {
@@ -523,9 +722,9 @@ private:
       {
         std::unique_lock<std::mutex> lock(processing_queue_mutex_);
         processing_queue_condition_.wait(lock, [this]() {
-          return stop_processing_ || !processing_queue_.empty();
+          return stop_processing_.load() || !processing_queue_.empty();
         });
-        if (stop_processing_ && processing_queue_.empty()) {
+        if (stop_processing_.load() && processing_queue_.empty()) {
           return;
         }
         synchronized = std::move(processing_queue_.front());
@@ -587,6 +786,7 @@ private:
               queues_[sensor].begin() +
                   static_cast<std::ptrdiff_t>(best_indices[sensor] + 1U));
         }
+        synchronized.received_ros_ns = now().nanoseconds();
         synchronized.skew_ms = static_cast<double>(best_span) / 1.0e6;
         ++counters_.synchronized_sets;
         counters_.last_sync_skew_ms = synchronized.skew_ms;
@@ -617,33 +817,258 @@ private:
     return std::nullopt;
   }
 
+  DeskewWaitResult
+  deskew_with_odometry_wait(const std::vector<DeskewSensorCloud> &inputs,
+                            std::int64_t received_ros_ns) {
+    DeskewWaitResult output;
+    std::chrono::duration<double, std::milli> blocked_duration{0.0};
+    const auto timeout_ns = static_cast<std::int64_t>(
+        std::llround(odometry_wait_timeout_s_ * 1.0e9));
+
+    while (!stop_processing_.load()) {
+      std::vector<TimedPose3d> samples;
+      {
+        std::lock_guard<std::mutex> lock(odometry_mutex_);
+        samples.assign(odometry_buffer_.begin(), odometry_buffer_.end());
+      }
+      output.deskew = deskewer_->deskew(inputs, samples);
+      if (output.deskew.valid) {
+        break;
+      }
+      if (output.deskew.failure !=
+              EgoMotionDeskewFailure::kNoPoseSamples &&
+          output.deskew.failure !=
+              EgoMotionDeskewFailure::kUnbracketedPose) {
+        break;
+      }
+
+      const bool lost_older_bracket =
+          !samples.empty() &&
+          samples.front().stamp_ns >
+              output.deskew.minimum_capture_stamp_ns;
+      const bool reached_complete_scan =
+          !samples.empty() &&
+          samples.back().stamp_ns >=
+              output.deskew.maximum_capture_stamp_ns;
+      if (lost_older_bracket || reached_complete_scan) {
+        break;
+      }
+
+      const auto current_ros_ns = now().nanoseconds();
+      if (current_ros_ns < received_ros_ns ||
+          current_ros_ns - received_ros_ns >= timeout_ns) {
+        output.timed_out = true;
+        break;
+      }
+      std::unique_lock<std::mutex> lock(odometry_mutex_);
+      const auto blocked_start = std::chrono::steady_clock::now();
+      odometry_condition_.wait_for(lock, std::chrono::milliseconds(2));
+      blocked_duration += std::chrono::steady_clock::now() - blocked_start;
+    }
+    output.wait_ms = blocked_duration.count();
+    return output;
+  }
+
   void process_synchronized_set(const SynchronizedClouds &synchronized) {
     const auto start = std::chrono::steady_clock::now();
     std::array<PerceptionWsLuminarResult, kSensorCount> adapted;
     std::array<std::vector<PointXYZIR>, kSensorCount> points;
     std::array<SegmentationResult, kSensorCount> segmentations;
+    MotionCompensationFrame motion;
+    ProcessingPhaseTimings phase_timings;
+    motion.enabled = motion_compensation_enabled_;
 
     try {
+      // Adaptation and range-image segmentation are independent for all three
+      // sensors. Keep the two operations in the same task so the wall clock is
+      // max(adapter + segment) instead of sum(adapter) + max(segment).
+      const auto sensor_processing_start =
+          std::chrono::steady_clock::now();
+      std::array<std::future<SensorProcessingResult>, kSensorCount> futures;
       for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
-        adapted[sensor] = cloud_adapter_.adapt(*synchronized.clouds[sensor],
-                                               sensors_[sensor].sensor_id);
-        points[sensor] = std::move(adapted[sensor].points);
-      }
-
-      // The three range images are independent. Explicit async launch ensures
-      // each one is segmented concurrently before the seam merge.
-      std::array<std::future<SegmentationResult>, kSensorCount> futures;
-      for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
-        futures[sensor] =
-            std::async(std::launch::async, [this, &adapted, &points, sensor]() {
-              return segmenter_->segment(
-                  points[sensor], adapted[sensor].layer_median_elevation_rad);
+        const auto cloud = synchronized.clouds[sensor];
+        const auto sensor_id = sensors_[sensor].sensor_id;
+        futures[sensor] = std::async(
+            std::launch::async, [this, cloud, sensor_id]() {
+              SensorProcessingResult result;
+              const auto task_start = std::chrono::steady_clock::now();
+              result.adapted = cloud_adapter_.adapt(*cloud, sensor_id);
+              const auto adapter_finish =
+                  std::chrono::steady_clock::now();
+              result.points = std::move(result.adapted.points);
+              result.segmentation = segmenter_->segment(
+                  result.points,
+                  result.adapted.layer_median_elevation_rad);
+              const auto segmentation_finish =
+                  std::chrono::steady_clock::now();
+              result.adapter_latency_ms =
+                  std::chrono::duration<double, std::milli>(
+                      adapter_finish - task_start)
+                      .count();
+              result.segmentation_latency_ms =
+                  std::chrono::duration<double, std::milli>(
+                      segmentation_finish - adapter_finish)
+                      .count();
+              result.total_latency_ms =
+                  std::chrono::duration<double, std::milli>(
+                      segmentation_finish - task_start)
+                      .count();
+              return result;
             });
       }
+      std::size_t critical_sensor = 0U;
+      std::array<SensorProcessingResult, kSensorCount> sensor_processing;
       for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
-        segmentations[sensor] = futures[sensor].get();
+        sensor_processing[sensor] = futures[sensor].get();
+        if (sensor_processing[sensor].total_latency_ms >
+            sensor_processing[critical_sensor].total_latency_ms) {
+          critical_sensor = sensor;
+        }
+      }
+      for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
+        adapted[sensor] = std::move(sensor_processing[sensor].adapted);
+        points[sensor] = std::move(sensor_processing[sensor].points);
+        segmentations[sensor] =
+            std::move(sensor_processing[sensor].segmentation);
+      }
+      const auto segmentation_finish = std::chrono::steady_clock::now();
+      phase_timings.adapter_latency_ms =
+          sensor_processing[critical_sensor].adapter_latency_ms;
+      phase_timings.segmentation_latency_ms =
+          sensor_processing[critical_sensor].segmentation_latency_ms;
+      phase_timings.sensor_processing_latency_ms =
+          std::chrono::duration<double, std::milli>(
+              segmentation_finish - sensor_processing_start)
+              .count();
+
+      auto header = synchronized.clouds[kFront]->header;
+      header.frame_id = output_frame_;
+      if (motion_compensation_enabled_) {
+        const auto motion_compensation_start =
+            std::chrono::steady_clock::now();
+        std::vector<DeskewSensorCloud> deskew_inputs;
+        deskew_inputs.reserve(kSensorCount);
+        for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
+          deskew_inputs.push_back(DeskewSensorCloud{
+              stamp_nanoseconds(*synchronized.clouds[sensor]),
+              sensors_[sensor].transform_base_sensor, &points[sensor]});
+        }
+        auto waited = deskew_with_odometry_wait(
+            deskew_inputs, synchronized.received_ros_ns);
+        motion.failure = waited.deskew.failure;
+        motion.reference_stamp_ns = waited.deskew.reference_stamp_ns;
+        motion.minimum_capture_stamp_ns =
+            waited.deskew.minimum_capture_stamp_ns;
+        motion.maximum_capture_stamp_ns =
+            waited.deskew.maximum_capture_stamp_ns;
+        motion.reference_offset_s =
+            static_cast<double>(motion.reference_stamp_ns -
+                                stamp_nanoseconds(
+                                    *synchronized.clouds[kFront])) /
+            1.0e9;
+        motion.maximum_before_gap_s =
+            waited.deskew.maximum_before_gap_s;
+        motion.maximum_after_gap_s = waited.deskew.maximum_after_gap_s;
+        motion.maximum_odometry_sample_gap_s =
+            waited.deskew.maximum_odometry_sample_gap_s;
+        motion.maximum_time_quantization_error_s =
+            waited.deskew.maximum_time_quantization_error_s;
+        motion.odometry_wait_ms = waited.wait_ms;
+        motion.odometry_wait_timed_out = waited.timed_out;
+        motion.deskewed_points = waited.deskew.deskewed_points;
+        motion.bucket_count = waited.deskew.bucket_count;
+        phase_timings.motion_compensation_latency_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() -
+                motion_compensation_start)
+                .count();
+
+        if (stop_processing_.load()) {
+          return;
+        }
+        if (!waited.deskew.valid) {
+          motion.dropped = true;
+          if (waited.deskew.input_points > 0U) {
+            header.stamp = ros_stamp(waited.deskew.reference_stamp_ns);
+          }
+          const auto algorithm_finish = std::chrono::steady_clock::now();
+          const auto latency_ms =
+              std::chrono::duration<double, std::milli>(algorithm_finish -
+                                                        start)
+                  .count();
+          std::uint64_t sequence = 0U;
+          {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            sequence = ++counters_.processed_sets;
+            ++counters_.motion_compensation_dropped_sets;
+            counters_.odometry_wait_timeouts += waited.timed_out ? 1U : 0U;
+            counters_.last_latency_ms = latency_ms;
+            counters_.maximum_latency_ms =
+                std::max(counters_.maximum_latency_ms, latency_ms);
+            counters_.maximum_odometry_wait_ms =
+                std::max(counters_.maximum_odometry_wait_ms, waited.wait_ms);
+          }
+          const std::string reason =
+              std::string("motion compensation dropped synchronized set: ") +
+              ego_motion_deskew_failure_name(waited.deskew.failure);
+
+          const bool publish_visualization =
+              (sequence - 1U) % visualization_publish_every_n_sets_ == 0U;
+          const MultiSensorMergeResult empty;
+          const auto output_start = std::chrono::steady_clock::now();
+          clustered_non_ground_publisher_->publish(
+              make_cluster_input_cloud(empty, header));
+          if (publish_visualization) {
+            segmented_publisher_->publish(make_cloud(empty, header, false));
+            non_ground_publisher_->publish(make_cloud(empty, header, true));
+            marker_publisher_->publish(make_markers(empty, header));
+          }
+          const auto output_finish = std::chrono::steady_clock::now();
+          const auto output_latency_ms =
+              std::chrono::duration<double, std::milli>(output_finish -
+                                                        output_start)
+                  .count();
+          const auto total_latency_ms =
+              std::chrono::duration<double, std::milli>(output_finish - start)
+                  .count();
+          {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            counters_.published_visualization_sets +=
+                publish_visualization ? 1U : 0U;
+            counters_.last_output_latency_ms = output_latency_ms;
+            counters_.maximum_output_latency_ms =
+                std::max(counters_.maximum_output_latency_ms,
+                         output_latency_ms);
+            counters_.last_total_latency_ms = total_latency_ms;
+            counters_.maximum_total_latency_ms =
+                std::max(counters_.maximum_total_latency_ms,
+                         total_latency_ms);
+          }
+          std_msgs::msg::Float64 latency_message;
+          latency_message.data = latency_ms;
+          latency_publisher_->publish(latency_message);
+          publish_motion_compensation_drop_diagnostic(
+              header, synchronized.skew_ms, reason, motion, latency_ms,
+              output_latency_ms, total_latency_ms, publish_visualization,
+              phase_timings);
+          RCLCPP_WARN(get_logger(), "%s", reason.c_str());
+          return;
+        }
+        motion.applied = true;
+        header.stamp = ros_stamp(waited.deskew.reference_stamp_ns);
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          ++counters_.motion_compensation_applied_sets;
+          counters_.maximum_odometry_wait_ms =
+              std::max(counters_.maximum_odometry_wait_ms, waited.wait_ms);
+        }
       }
 
+      const auto next_sequence =
+          counter_snapshot().processed_sets + 1U;
+      const bool publish_visualization =
+          (next_sequence - 1U) % visualization_publish_every_n_sets_ == 0U;
+      const auto merge_start = std::chrono::steady_clock::now();
       std::vector<SensorSegmentation> sensor_results;
       sensor_results.reserve(kSensorCount);
       for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
@@ -651,30 +1076,32 @@ private:
         result.sensor_id = sensors_[sensor].sensor_id;
         result.min_azimuth_rad = segmenter_->config().min_azimuth_rad;
         result.max_azimuth_rad = segmenter_->config().max_azimuth_rad;
-        result.transform_to_output = sensors_[sensor].transform_to_base;
+        result.transform_to_output =
+            motion.applied ? RigidTransform3d{}
+                           : sensors_[sensor].transform_to_base;
         result.points = std::move(points[sensor]);
         result.segmentation = std::move(segmentations[sensor]);
         sensor_results.push_back(std::move(result));
       }
-      const auto merged = merger_->merge(sensor_results);
+      const auto merged =
+          merger_->merge(sensor_results, publish_visualization);
+      phase_timings.merge_latency_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - merge_start)
+              .count();
 
       const auto algorithm_finish = std::chrono::steady_clock::now();
       const auto latency_ms =
           std::chrono::duration<double, std::milli>(algorithm_finish - start)
               .count();
-      std::uint64_t sequence = 0U;
       {
         std::lock_guard<std::mutex> lock(queue_mutex_);
-        sequence = ++counters_.processed_sets;
+        ++counters_.processed_sets;
         counters_.last_latency_ms = latency_ms;
         counters_.maximum_latency_ms =
             std::max(counters_.maximum_latency_ms, latency_ms);
       }
 
-      auto header = synchronized.clouds[kFront]->header;
-      header.frame_id = output_frame_;
-      const bool publish_visualization =
-          (sequence - 1U) % visualization_publish_every_n_sets_ == 0U;
       const auto output_start = std::chrono::steady_clock::now();
       const auto clustered_non_ground_cloud =
           make_cluster_input_cloud(merged, header);
@@ -708,7 +1135,8 @@ private:
       latency_publisher_->publish(latency_message);
       publish_diagnostics(header, adapted, sensor_results, merged,
                           synchronized.skew_ms, latency_ms, output_latency_ms,
-                          total_latency_ms, publish_visualization);
+                          total_latency_ms, publish_visualization, motion,
+                          phase_timings);
     } catch (const std::exception &error) {
       {
         std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -716,7 +1144,8 @@ private:
       }
       auto header = synchronized.clouds[kFront]->header;
       header.frame_id = output_frame_;
-      publish_error_diagnostic(header, synchronized.skew_ms, error.what());
+      publish_error_diagnostic(header, synchronized.skew_ms, error.what(),
+                               motion);
       RCLCPP_ERROR(get_logger(), "Stage A set failed: %s", error.what());
     }
   }
@@ -875,13 +1304,72 @@ private:
     return counters_;
   }
 
+  void add_motion_compensation_values(
+      DiagnosticStatus &status, const RuntimeCounters &counters,
+      const MotionCompensationFrame &motion) const {
+    add_value(status, "motion_compensation_enabled",
+              motion.enabled ? "true" : "false");
+    add_value(status, "motion_compensation_applied",
+              motion.applied ? "true" : "false");
+    add_value(status, "motion_compensation_drop",
+              motion.dropped ? "true" : "false");
+    add_value(status, "motion_compensation_failure",
+              ego_motion_deskew_failure_name(motion.failure));
+    add_value(status, "motion_compensation_applied_sets",
+              count_string(counters.motion_compensation_applied_sets));
+    add_value(status, "motion_compensation_dropped_sets",
+              count_string(counters.motion_compensation_dropped_sets));
+    add_value(status, "motion_compensation_reference_stamp_ns",
+              count_string(motion.reference_stamp_ns));
+    add_value(status, "motion_compensation_reference_offset_s",
+              number_string(motion.reference_offset_s));
+    add_value(
+        status, "motion_compensation_capture_span_s",
+        number_string(
+            static_cast<double>(motion.maximum_capture_stamp_ns -
+                                motion.minimum_capture_stamp_ns) /
+            1.0e9));
+    add_value(status, "motion_compensation_bucket_width_s",
+              number_string(motion_compensation_bucket_width_s_));
+    add_value(status, "motion_compensation_bucket_count",
+              count_string(motion.bucket_count));
+    add_value(status, "motion_compensation_maximum_time_quantization_error_s",
+              number_string(motion.maximum_time_quantization_error_s));
+    add_value(status, "motion_compensation_deskewed_points",
+              count_string(motion.deskewed_points));
+    add_value(status, "odometry_messages",
+              count_string(counters.odometry_messages));
+    add_value(status, "odometry_frame_errors",
+              count_string(counters.odometry_frame_errors));
+    add_value(status, "odom_maximum_side_gap_limit_s",
+              number_string(odometry_maximum_side_gap_s_));
+    add_value(status, "odom_before_gap_s",
+              number_string(motion.maximum_before_gap_s));
+    add_value(status, "odom_after_gap_s",
+              number_string(motion.maximum_after_gap_s));
+    add_value(status, "odom_maximum_sample_gap_s",
+              number_string(motion.maximum_odometry_sample_gap_s));
+    add_value(status, "odometry_wait_ms",
+              number_string(motion.odometry_wait_ms));
+    add_value(status, "maximum_odometry_wait_ms",
+              number_string(counters.maximum_odometry_wait_ms));
+    add_value(status, "odometry_wait_timed_out",
+              motion.odometry_wait_timed_out ? "true" : "false");
+    add_value(status, "odometry_wait_timeouts",
+              count_string(counters.odometry_wait_timeouts));
+    add_value(status, "motion_compensation_output_policy",
+              "fail_closed_empty_algorithm_cloud");
+  }
+
   void publish_diagnostics(
       const std_msgs::msg::Header &header,
       const std::array<PerceptionWsLuminarResult, kSensorCount> &adapted,
       const std::vector<SensorSegmentation> &sensor_results,
       const MultiSensorMergeResult &merged, double skew_ms, double latency_ms,
       double output_latency_ms, double total_latency_ms,
-      bool visualization_published) {
+      bool visualization_published,
+      const MotionCompensationFrame &motion,
+      const ProcessingPhaseTimings &phase_timings) {
     const auto counters = counter_snapshot();
     diagnostic_msgs::msg::DiagnosticArray message;
     message.header = header;
@@ -892,7 +1380,8 @@ private:
                                                     : DiagnosticStatus::WARN;
     status.message =
         latency_ms < latency_warning_ms_
-            ? "three-LiDAR set segmented"
+            ? (motion.applied ? "three-LiDAR set segmented and deskewed"
+                              : "three-LiDAR set segmented")
             : "segmentation exceeded the 100 ms Laguna frame period";
     add_value(status, "pixel_collision_policy",
               "highest_reflectance_unique_return");
@@ -908,6 +1397,7 @@ private:
     add_value(
         status, "minimum_ground_pair_distance_m",
         number_string(segmenter_->config().minimum_ground_pair_distance_m));
+    add_motion_compensation_values(status, counters, motion);
 
     for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
       const auto prefix = sensors_[sensor].name + ".";
@@ -993,6 +1483,25 @@ private:
     add_value(status, "latency_ms", number_string(latency_ms));
     add_value(status, "maximum_latency_ms",
               number_string(counters.maximum_latency_ms));
+    add_value(
+        status, "phase_timing_contract",
+        "sensor_processing_wall_with_critical_sensor_adapter_and_segment");
+    add_value(status, "adapter_latency_ms",
+              number_string(phase_timings.adapter_latency_ms));
+    add_value(status, "segmentation_latency_ms",
+              number_string(phase_timings.segmentation_latency_ms));
+    add_value(status, "sensor_processing_latency_ms",
+              number_string(phase_timings.sensor_processing_latency_ms));
+    add_value(status, "motion_compensation_latency_ms",
+              number_string(phase_timings.motion_compensation_latency_ms));
+    add_value(status, "merge_latency_ms",
+              number_string(phase_timings.merge_latency_ms));
+    add_value(
+        status, "unattributed_algorithm_latency_ms",
+        number_string(std::max(
+            0.0, latency_ms - phase_timings.sensor_processing_latency_ms -
+                     phase_timings.motion_compensation_latency_ms -
+                     phase_timings.merge_latency_ms)));
     add_value(status, "output_latency_ms", number_string(output_latency_ms));
     add_value(status, "maximum_output_latency_ms",
               number_string(counters.maximum_output_latency_ms));
@@ -1010,15 +1519,19 @@ private:
     add_value(status, "cross_sensor_cluster_unions",
               count_string(merged.stats.cluster_unions));
     add_value(status, "merged_valid_points",
-              count_string(merged.points.size()));
+              count_string(merged.stats.valid_input_points));
     add_value(status, "merged_retained_points",
-              count_string(merged.points.size()));
+              count_string(merged.stats.retained_points));
     message.status.push_back(std::move(status));
     diagnostics_publisher_->publish(message);
   }
 
-  void publish_error_diagnostic(const std_msgs::msg::Header &header,
-                                double skew_ms, const std::string &error) {
+  void publish_motion_compensation_drop_diagnostic(
+      const std_msgs::msg::Header &header, double skew_ms,
+      const std::string &error, const MotionCompensationFrame &motion,
+      double latency_ms, double output_latency_ms, double total_latency_ms,
+      bool visualization_published,
+      const ProcessingPhaseTimings &phase_timings) {
     const auto counters = counter_snapshot();
     diagnostic_msgs::msg::DiagnosticArray message;
     message.header = header;
@@ -1027,6 +1540,48 @@ private:
     status.hardware_id = "laguna_av24_perception_ws_three_lidar";
     status.level = DiagnosticStatus::ERROR;
     status.message = error;
+    add_motion_compensation_values(status, counters, motion);
+    add_value(status, "empty_algorithm_output_published", "true");
+    add_value(status, "synchronized_sets",
+              count_string(counters.synchronized_sets));
+    add_value(status, "processed_sets", count_string(counters.processed_sets));
+    add_value(status, "processing_queue_depth",
+              count_string(processing_queue_depth()));
+    add_value(status, "sync_skew_ms", number_string(skew_ms));
+    add_value(status, "latency_ms", number_string(latency_ms));
+    add_value(
+        status, "phase_timing_contract",
+        "sensor_processing_wall_with_critical_sensor_adapter_and_segment");
+    add_value(status, "adapter_latency_ms",
+              number_string(phase_timings.adapter_latency_ms));
+    add_value(status, "segmentation_latency_ms",
+              number_string(phase_timings.segmentation_latency_ms));
+    add_value(status, "sensor_processing_latency_ms",
+              number_string(phase_timings.sensor_processing_latency_ms));
+    add_value(status, "motion_compensation_latency_ms",
+              number_string(phase_timings.motion_compensation_latency_ms));
+    add_value(status, "merge_latency_ms",
+              number_string(phase_timings.merge_latency_ms));
+    add_value(status, "output_latency_ms", number_string(output_latency_ms));
+    add_value(status, "total_latency_ms", number_string(total_latency_ms));
+    add_value(status, "visualization_published",
+              visualization_published ? "true" : "false");
+    message.status.push_back(std::move(status));
+    diagnostics_publisher_->publish(message);
+  }
+
+  void publish_error_diagnostic(const std_msgs::msg::Header &header,
+                                double skew_ms, const std::string &error,
+                                const MotionCompensationFrame &motion) {
+    const auto counters = counter_snapshot();
+    diagnostic_msgs::msg::DiagnosticArray message;
+    message.header = header;
+    DiagnosticStatus status;
+    status.name = "lidar_detection/point_cloud_segmentation";
+    status.hardware_id = "laguna_av24_perception_ws_three_lidar";
+    status.level = DiagnosticStatus::ERROR;
+    status.message = error;
+    add_motion_compensation_values(status, counters, motion);
     add_value(status, "synchronized_sets",
               count_string(counters.synchronized_sets));
     add_value(status, "processed_sets", count_string(counters.processed_sets));
@@ -1041,14 +1596,24 @@ private:
   PerceptionWsLuminarAdapter cloud_adapter_;
   std::unique_ptr<RangeImageSegmenter> segmenter_;
   std::unique_ptr<MultiSensorMerger> merger_;
+  std::unique_ptr<EgoMotionDeskewer> deskewer_;
 
   std::string output_frame_;
+  std::string odometry_topic_;
+  std::string map_frame_;
+  std::string ego_child_frame_;
   std::int64_t sync_tolerance_ns_{1000000LL};
   std::size_t sync_queue_size_{8U};
   std::size_t input_qos_depth_{5U};
   std::size_t processing_queue_size_{16U};
   std::string input_reliability_{"reliable"};
   bool strict_input_frame_id_{true};
+  bool motion_compensation_enabled_{true};
+  double odometry_maximum_side_gap_s_{0.020};
+  double motion_compensation_bucket_width_s_{0.005};
+  double odometry_buffer_s_{5.0};
+  double odometry_wait_timeout_s_{0.100};
+  double ego_rear_to_cg_x_m_{1.248};
   double latency_warning_ms_{100.0};
   double marker_alpha_{0.35};
   double marker_minimum_scale_m_{0.05};
@@ -1064,6 +1629,8 @@ private:
 
   std::array<rclcpp::Subscription<Cloud>::SharedPtr, kSensorCount>
       subscriptions_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr
+      odometry_subscription_;
   rclcpp::Publisher<Cloud>::SharedPtr segmented_publisher_;
   rclcpp::Publisher<Cloud>::SharedPtr non_ground_publisher_;
   rclcpp::Publisher<Cloud>::SharedPtr clustered_non_ground_publisher_;
@@ -1077,10 +1644,14 @@ private:
   std::array<std::deque<CloudConstPtr>, kSensorCount> queues_;
   RuntimeCounters counters_;
 
+  mutable std::mutex odometry_mutex_;
+  std::condition_variable odometry_condition_;
+  std::deque<TimedPose3d> odometry_buffer_;
+
   mutable std::mutex processing_queue_mutex_;
   std::condition_variable processing_queue_condition_;
   std::deque<SynchronizedClouds> processing_queue_;
-  bool stop_processing_{false};
+  std::atomic<bool> stop_processing_{false};
   std::thread processing_thread_;
 };
 

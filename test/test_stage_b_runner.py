@@ -1,15 +1,28 @@
+import hashlib
+import json
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import pytest
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import scripts.run_stage_b_windows as runner
 from scripts.run_stage_b_windows import (
     DECODED_START_NS,
     OUTPUT_TOPICS,
     RAW_START_NS,
     Window,
+    _capture_report,
     _confirm_decoded_player_resumed,
     _decoded_endpoints_ready,
+    _segmentation_config_provenance,
+    _stage_b_launch_command,
     _verify_result_counts,
+    argument_parser,
+    main,
     parse_window,
 )
 
@@ -18,7 +31,7 @@ def test_ready160_time_contract() -> None:
     window = parse_window("1261.08:16.0")
     assert window.raw_offset_s == pytest.approx(1271.0)
     assert window.decoded_nominal_start_ns == 1_785_084_636_501_596_000
-    assert window.pause_clock_ns == 1_785_084_637_000_000_000
+    assert window.pause_clock_ns == 1_785_084_636_626_596_000
     assert window.raw_duration_s == pytest.approx(31.0, abs=1.0e-6)
     raw_start = RAW_START_NS / 1.0e9 + window.raw_offset_s
     decoded_start = DECODED_START_NS / 1.0e9 + window.decoded_offset_s
@@ -147,3 +160,169 @@ def test_decoded_endpoint_readiness_requires_every_player_publisher() -> None:
     assert not _decoded_endpoints_ready(
         _Graph(missing_subscription_topic="/luminar_left/points")
     )
+
+
+def test_default_cli_preserves_exact_installed_launch_command() -> None:
+    arguments = argument_parser().parse_args(
+        [
+            "--raw-bag",
+            "raw",
+            "--decoded-bag",
+            "decoded",
+            "--output",
+            "output",
+            "--window",
+            "214:12",
+        ]
+    )
+    assert arguments.segmentation_config is None
+    assert arguments.output_report is None
+    assert _stage_b_launch_command(
+        _segmentation_config_provenance(None)
+    ) == (
+        "ros2",
+        "launch",
+        "lidar_detection",
+        "laguna_detection.launch.py",
+        "use_sim_time:=true",
+    )
+
+
+def test_explicit_segmentation_config_is_resolved_hashed_and_launched(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_config = tmp_path / "real params.yaml"
+    payload = b"laguna_segmentation:\\n  ros__parameters: {}\\n"
+    real_config.write_bytes(payload)
+    link = tmp_path / "candidate.yaml"
+    link.symlink_to(real_config)
+    monkeypatch.chdir(tmp_path)
+
+    provenance = _segmentation_config_provenance(
+        Path("candidate.yaml")
+    )
+    assert provenance == {
+        "selection": "explicit_override",
+        "original_path": "candidate.yaml",
+        "resolved_path": str(real_config.resolve()),
+        "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "hash_kind": "full-file SHA-256",
+    }
+    assert _stage_b_launch_command(provenance) == (
+        "ros2",
+        "launch",
+        "lidar_detection",
+        "laguna_detection.launch.py",
+        "use_sim_time:=true",
+        f"stage_a_params_file:={real_config.resolve()}",
+    )
+
+
+def test_capture_report_records_exact_config_command_and_windows(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "params.yaml"
+    config.write_text("parameters\\n", encoding="utf-8")
+    provenance = _segmentation_config_provenance(config)
+    arguments = SimpleNamespace(
+        repository=tmp_path / "repo",
+        output=tmp_path / "capture",
+        raw_bag=tmp_path / "raw",
+        decoded_bag=tmp_path / "decoded",
+        window=[parse_window("214:12"), parse_window("257:12")],
+    )
+    report = _capture_report(arguments, provenance)
+
+    assert report["runtime_binding"]["segmentation_config"] == provenance
+    assert report["runtime_binding"]["launch_command"][-1] == (
+        f"stage_a_params_file:={config.resolve()}"
+    )
+    assert "segmentation_node --ros-args --params-file" in (
+        report["runtime_binding"]["parameter_transport"]
+    )
+    assert report["runtime_binding"]["replay_clock_headroom_s"] == (
+        runner.PREFILL_CLOCK_HEADROOM_S
+    )
+    assert report["runtime_binding"]["recorded_visualization_topics"] == list(
+        runner.VISUALIZATION_TOPICS
+    )
+    assert [
+        window["decoded_offset_s"] for window in report["windows"]
+    ] == [214.0, 257.0]
+    assert report["windows"][0]["duration_s"] == 12.0
+
+
+def test_main_atomically_writes_success_report_with_config_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = tmp_path / "params.yaml"
+    config.write_text("parameters\\n", encoding="utf-8")
+    output_report = tmp_path / "reports" / "capture.json"
+    counts = {topic: 120 for topic in OUTPUT_TOPICS}
+    monkeypatch.setattr(runner, "run", lambda *args, **kwargs: counts)
+
+    code = main(
+        [
+            "--raw-bag",
+            str(tmp_path / "raw"),
+            "--decoded-bag",
+            str(tmp_path / "decoded"),
+            "--output",
+            str(tmp_path / "output"),
+            "--window",
+            "214:12",
+            "--segmentation-config",
+            str(config),
+            "--output-report",
+            str(output_report),
+        ]
+    )
+
+    assert code == 0
+    report = json.loads(output_report.read_text(encoding="utf-8"))
+    assert report["execution_status"] == "CAPTURE_COMPLETE"
+    assert report["capture_completed"] is True
+    binding = report["runtime_binding"]["segmentation_config"]
+    assert binding["original_path"] == str(config)
+    assert binding["resolved_path"] == str(config.resolve())
+    assert len(binding["sha256"]) == 64
+    assert report["topic_counts"] == counts
+    assert not list(output_report.parent.glob(".*.tmp"))
+
+
+def test_missing_segmentation_config_fails_before_run_and_writes_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_run(*args, **kwargs):
+        raise AssertionError("run must not start after failed preflight")
+
+    monkeypatch.setattr(runner, "run", unexpected_run)
+    output_report = tmp_path / "failure.json"
+    missing = tmp_path / "missing.yaml"
+    code = main(
+        [
+            "--raw-bag",
+            str(tmp_path / "raw"),
+            "--decoded-bag",
+            str(tmp_path / "decoded"),
+            "--output",
+            str(tmp_path / "output"),
+            "--window",
+            "214:12",
+            "--segmentation-config",
+            str(missing),
+            "--output-report",
+            str(output_report),
+        ]
+    )
+
+    assert code == 1
+    report = json.loads(output_report.read_text(encoding="utf-8"))
+    assert report["execution_status"] == "PREFLIGHT_FAILED"
+    assert report["capture_completed"] is False
+    assert report["segmentation_config_original_path"] == str(missing)
+    assert report["failure"]["type"] == "FileNotFoundError"

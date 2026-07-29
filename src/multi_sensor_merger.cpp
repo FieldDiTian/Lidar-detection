@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -50,22 +51,12 @@ private:
   std::vector<std::uint8_t> rank_;
 };
 
-struct ClusterKey {
-  std::uint16_t sensor_id{0U};
-  std::int32_t local_label{kInvalidLabel};
+inline constexpr std::size_t kNoClusterIndex =
+    std::numeric_limits<std::size_t>::max();
 
-  bool operator==(const ClusterKey &other) const noexcept {
-    return sensor_id == other.sensor_id && local_label == other.local_label;
-  }
-};
-
-struct ClusterKeyHash {
-  std::size_t operator()(const ClusterKey &key) const noexcept {
-    const auto first = static_cast<std::size_t>(key.sensor_id);
-    const auto second =
-        static_cast<std::size_t>(static_cast<std::uint32_t>(key.local_label));
-    return (first << 32U) ^ second;
-  }
+struct SensorLabelMap {
+  std::vector<std::size_t> cluster_indices_by_local_label;
+  std::vector<std::int32_t> merged_labels_by_local_label;
 };
 
 struct GridKey {
@@ -92,6 +83,32 @@ struct SeamPoint {
   std::size_t cluster_index{0U};
 };
 
+struct ClusterPair {
+  std::size_t first{0U};
+  std::size_t second{0U};
+
+  bool operator==(const ClusterPair &other) const noexcept {
+    return first == other.first && second == other.second;
+  }
+};
+
+struct SeamMatchResult {
+  std::size_t candidate_points{0U};
+  std::size_t distance_matches{0U};
+  std::vector<ClusterPair> cluster_edges;
+};
+
+struct GridClusterGroup {
+  std::size_t cluster_index{0U};
+  std::size_t begin{0U};
+  std::size_t end{0U};
+};
+
+struct SeamGridCell {
+  std::vector<std::size_t> point_indices;
+  std::vector<GridClusterGroup> cluster_groups;
+};
+
 bool in_seam_band(const PointXYZIR &point, const SensorSegmentation &sensor,
                   AzimuthSeamSide side, double seam_band_rad) {
   if (side == AzimuthSeamSide::kMinimum) {
@@ -106,25 +123,20 @@ GridKey grid_key(const std::array<double, 3U> &point, double cell_size) {
                  static_cast<std::int64_t>(std::floor(point[2] / cell_size))};
 }
 
-const SensorSegmentation &
-find_sensor(const std::vector<SensorSegmentation> &sensors,
-            std::uint16_t sensor_id) {
-  const auto iterator =
-      std::find_if(sensors.begin(), sensors.end(),
-                   [sensor_id](const SensorSegmentation &sensor) {
-                     return sensor.sensor_id == sensor_id;
-                   });
-  if (iterator == sensors.end()) {
+std::size_t find_sensor_index(
+    const std::unordered_map<std::uint16_t, std::size_t> &sensor_indices,
+    std::uint16_t sensor_id) {
+  const auto iterator = sensor_indices.find(sensor_id);
+  if (iterator == sensor_indices.end()) {
     throw std::runtime_error("Seam references an unavailable sensor_id");
   }
-  return *iterator;
+  return iterator->second;
 }
 
 std::vector<SeamPoint> collect_seam_points(
     const SensorSegmentation &sensor, AzimuthSeamSide side,
     double seam_band_rad,
-    const std::unordered_map<ClusterKey, std::size_t, ClusterKeyHash>
-        &cluster_indices) {
+    const std::vector<std::size_t> &cluster_indices_by_local_label) {
   std::vector<SeamPoint> candidates;
   for (std::size_t point_offset = 0U; point_offset < sensor.points.size();
        ++point_offset) {
@@ -133,18 +145,134 @@ std::vector<SeamPoint> collect_seam_points(
                                    seam_band_rad)) {
       continue;
     }
-    const auto cluster_iterator =
-        cluster_indices.find(ClusterKey{sensor.sensor_id, label});
-    if (cluster_iterator == cluster_indices.end()) {
+    const auto local_label = static_cast<std::size_t>(label);
+    if (local_label >= cluster_indices_by_local_label.size() ||
+        cluster_indices_by_local_label[local_label] == kNoClusterIndex) {
       throw std::runtime_error("Segmentation label has no cluster record");
     }
     candidates.push_back(SeamPoint{
         sensor.transform_to_output.apply(sensor.points[point_offset].x,
                                          sensor.points[point_offset].y,
                                          sensor.points[point_offset].z),
-        cluster_iterator->second});
+        cluster_indices_by_local_label[local_label]});
   }
   return candidates;
+}
+
+SeamMatchResult match_seam(
+    const std::vector<SensorSegmentation> &sensors,
+    const std::unordered_map<std::uint16_t, std::size_t> &sensor_indices,
+    const std::vector<SensorLabelMap> &sensor_label_maps,
+    const SeamDefinition &seam, double seam_band_rad,
+    double maximum_point_distance_m, std::size_t input_cluster_count) {
+  const auto first_sensor_index =
+      find_sensor_index(sensor_indices, seam.first_sensor_id);
+  const auto second_sensor_index =
+      find_sensor_index(sensor_indices, seam.second_sensor_id);
+  const auto &first_sensor = sensors[first_sensor_index];
+  const auto &second_sensor = sensors[second_sensor_index];
+  const auto first_points = collect_seam_points(
+      first_sensor, seam.first_side, seam_band_rad,
+      sensor_label_maps[first_sensor_index]
+          .cluster_indices_by_local_label);
+  const auto second_points = collect_seam_points(
+      second_sensor, seam.second_side, seam_band_rad,
+      sensor_label_maps[second_sensor_index]
+          .cluster_indices_by_local_label);
+
+  SeamMatchResult output;
+  output.candidate_points = first_points.size() + second_points.size();
+  const auto threshold_squared =
+      maximum_point_distance_m * maximum_point_distance_m;
+  std::unordered_map<GridKey, SeamGridCell, GridKeyHash> grid;
+  grid.reserve(second_points.size());
+  for (std::size_t index = 0U; index < second_points.size(); ++index) {
+    grid[grid_key(second_points[index].position,
+                  maximum_point_distance_m)]
+        .point_indices.push_back(index);
+  }
+  for (auto &[key, cell] : grid) {
+    (void)key;
+    std::sort(
+        cell.point_indices.begin(), cell.point_indices.end(),
+        [&second_points](std::size_t first, std::size_t second) {
+          if (second_points[first].cluster_index !=
+              second_points[second].cluster_index) {
+            return second_points[first].cluster_index <
+                   second_points[second].cluster_index;
+          }
+          return first < second;
+        });
+    std::size_t begin = 0U;
+    while (begin < cell.point_indices.size()) {
+      const auto cluster_index =
+          second_points[cell.point_indices[begin]].cluster_index;
+      std::size_t end = begin + 1U;
+      while (end < cell.point_indices.size() &&
+             second_points[cell.point_indices[end]].cluster_index ==
+                 cluster_index) {
+        ++end;
+      }
+      cell.cluster_groups.push_back(
+          GridClusterGroup{cluster_index, begin, end});
+      begin = end;
+    }
+  }
+
+  DisjointSet seam_components(input_cluster_count);
+  for (const auto &first_point : first_points) {
+    const auto key =
+        grid_key(first_point.position, maximum_point_distance_m);
+    for (std::int64_t dx = -1; dx <= 1; ++dx) {
+      for (std::int64_t dy = -1; dy <= 1; ++dy) {
+        for (std::int64_t dz = -1; dz <= 1; ++dz) {
+          const auto cell =
+              grid.find(GridKey{key.x + dx, key.y + dy, key.z + dz});
+          if (cell == grid.end()) {
+            continue;
+          }
+          for (const auto &group : cell->second.cluster_groups) {
+            if (seam_components.find(first_point.cluster_index) ==
+                seam_components.find(group.cluster_index)) {
+              // One matching point pair is sufficient to connect two
+              // components. Avoid repeating distance arithmetic for the many
+              // remaining point pairs belonging to an already-connected
+              // cluster component.
+              continue;
+            }
+            for (std::size_t position = group.begin;
+                 position < group.end; ++position) {
+              const auto second_index =
+                  cell->second.point_indices[position];
+              const auto &second_point = second_points[second_index];
+              const auto delta_x =
+                  first_point.position[0] - second_point.position[0];
+              const auto delta_y =
+                  first_point.position[1] - second_point.position[1];
+              const auto delta_z =
+                  first_point.position[2] - second_point.position[2];
+              const auto distance_squared =
+                  delta_x * delta_x + delta_y * delta_y + delta_z * delta_z;
+              if (distance_squared >= threshold_squared) {
+                continue;
+              }
+              ++output.distance_matches;
+              const ClusterPair edge{
+                  std::min(first_point.cluster_index,
+                           second_point.cluster_index),
+                  std::max(first_point.cluster_index,
+                           second_point.cluster_index)};
+              if (seam_components.join(edge.first, edge.second)) {
+                output.cluster_edges.push_back(edge);
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  return output;
 }
 
 } // namespace
@@ -193,108 +321,161 @@ MultiSensorMerger::MultiSensorMerger(MultiSensorMergeConfig config)
 }
 
 MultiSensorMergeResult
-MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors) const {
+MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
+                         bool retain_visualization_data) const {
   MultiSensorMergeResult output;
   output.stats.input_sensors = sensors.size();
 
-  std::unordered_map<ClusterKey, std::size_t, ClusterKeyHash> cluster_indices;
-  for (const auto &sensor : sensors) {
+  std::unordered_map<std::uint16_t, std::size_t> sensor_indices;
+  sensor_indices.reserve(sensors.size());
+  std::vector<SensorLabelMap> sensor_label_maps(sensors.size());
+  std::size_t input_cluster_count = 0U;
+  for (std::size_t sensor_index = 0U; sensor_index < sensors.size();
+       ++sensor_index) {
+    const auto &sensor = sensors[sensor_index];
+    if (!sensor_indices.emplace(sensor.sensor_id, sensor_index).second) {
+      throw std::runtime_error("Duplicate sensor_id in merge input");
+    }
     if (sensor.segmentation.labels_by_input.size() != sensor.points.size() ||
         sensor.segmentation.classes_by_input.size() != sensor.points.size()) {
       throw std::runtime_error(
           "Segmentation result size does not match sensor points");
     }
+
+    const auto cluster_count = sensor.segmentation.clusters.size();
+    if (cluster_count >
+        static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) +
+            1U) {
+      throw std::runtime_error(
+          "Segmentation has too many clusters for int32 labels");
+    }
+    if (cluster_count >
+        std::numeric_limits<std::size_t>::max() - input_cluster_count) {
+      throw std::runtime_error("Input cluster count overflows size_t");
+    }
+    const auto maximum_merged_cluster_count =
+        static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) +
+        1U;
+    if (cluster_count >
+        maximum_merged_cluster_count - input_cluster_count) {
+      throw std::runtime_error(
+          "Merged cluster count exceeds nonnegative int32 labels");
+    }
+    auto &cluster_indices =
+        sensor_label_maps[sensor_index].cluster_indices_by_local_label;
+    cluster_indices.assign(cluster_count, kNoClusterIndex);
     for (const auto &cluster : sensor.segmentation.clusters) {
-      const auto inserted = cluster_indices.emplace(
-          ClusterKey{sensor.sensor_id, cluster.label}, cluster_indices.size());
-      if (!inserted.second) {
+      if (cluster.label < 0) {
+        throw std::runtime_error(
+            "Segmentation cluster labels must be nonnegative");
+      }
+      const auto local_label = static_cast<std::size_t>(cluster.label);
+      if (local_label >= cluster_indices.size()) {
+        throw std::runtime_error(
+            "Segmentation cluster labels must be dense from zero");
+      }
+      if (cluster_indices[local_label] != kNoClusterIndex) {
         throw std::runtime_error("Duplicate sensor/local cluster label");
       }
+      cluster_indices[local_label] = input_cluster_count;
+      ++input_cluster_count;
+    }
+    if (std::find(cluster_indices.begin(), cluster_indices.end(),
+                  kNoClusterIndex) != cluster_indices.end()) {
+      throw std::runtime_error(
+          "Segmentation cluster labels must be dense from zero");
     }
   }
-  output.stats.input_clusters = cluster_indices.size();
-  DisjointSet disjoint_set(cluster_indices.size());
+  output.stats.input_clusters = input_cluster_count;
+  DisjointSet disjoint_set(input_cluster_count);
 
-  const auto threshold_squared =
-      config_.maximum_point_distance_m * config_.maximum_point_distance_m;
+  std::vector<std::future<SeamMatchResult>> seam_futures;
+  seam_futures.reserve(config_.seams.size());
   for (const auto &seam : config_.seams) {
-    const auto &first_sensor = find_sensor(sensors, seam.first_sensor_id);
-    const auto &second_sensor = find_sensor(sensors, seam.second_sensor_id);
-    const auto first_points = collect_seam_points(
-        first_sensor, seam.first_side, config_.seam_band_rad, cluster_indices);
-    const auto second_points =
-        collect_seam_points(second_sensor, seam.second_side,
-                            config_.seam_band_rad, cluster_indices);
-    output.stats.seam_candidate_points +=
-        first_points.size() + second_points.size();
-
-    std::unordered_map<GridKey, std::vector<std::size_t>, GridKeyHash> grid;
-    for (std::size_t index = 0U; index < second_points.size(); ++index) {
-      grid[grid_key(second_points[index].position,
-                    config_.maximum_point_distance_m)]
-          .push_back(index);
-    }
-
-    for (const auto &first_point : first_points) {
-      const auto key =
-          grid_key(first_point.position, config_.maximum_point_distance_m);
-      for (std::int64_t dx = -1; dx <= 1; ++dx) {
-        for (std::int64_t dy = -1; dy <= 1; ++dy) {
-          for (std::int64_t dz = -1; dz <= 1; ++dz) {
-            const auto cell =
-                grid.find(GridKey{key.x + dx, key.y + dy, key.z + dz});
-            if (cell == grid.end()) {
-              continue;
-            }
-            for (const auto second_index : cell->second) {
-              const auto &second_point = second_points[second_index];
-              const auto delta_x =
-                  first_point.position[0] - second_point.position[0];
-              const auto delta_y =
-                  first_point.position[1] - second_point.position[1];
-              const auto delta_z =
-                  first_point.position[2] - second_point.position[2];
-              const auto distance_squared =
-                  delta_x * delta_x + delta_y * delta_y + delta_z * delta_z;
-              if (distance_squared < threshold_squared) {
-                ++output.stats.seam_distance_matches;
-                if (disjoint_set.join(first_point.cluster_index,
-                                      second_point.cluster_index)) {
-                  ++output.stats.cluster_unions;
-                }
-              }
-            }
-          }
-        }
+    seam_futures.push_back(std::async(
+        std::launch::async,
+        [&sensors, &sensor_indices, &sensor_label_maps, seam,
+         seam_band_rad = config_.seam_band_rad,
+         maximum_point_distance_m = config_.maximum_point_distance_m,
+         input_cluster_count]() {
+          return match_seam(sensors, sensor_indices, sensor_label_maps, seam,
+                            seam_band_rad, maximum_point_distance_m,
+                            input_cluster_count);
+        }));
+  }
+  for (auto &future : seam_futures) {
+    const auto seam = future.get();
+    output.stats.seam_candidate_points += seam.candidate_points;
+    output.stats.seam_distance_matches += seam.distance_matches;
+    for (const auto &edge : seam.cluster_edges) {
+      if (disjoint_set.join(edge.first, edge.second)) {
+        ++output.stats.cluster_unions;
       }
     }
   }
 
-  std::unordered_map<std::size_t, std::int32_t> labels_by_root;
-  for (std::size_t cluster_index = 0U; cluster_index < cluster_indices.size();
+  std::vector<std::int32_t> labels_by_root(input_cluster_count,
+                                           kInvalidLabel);
+  std::size_t output_cluster_count = 0U;
+  for (std::size_t cluster_index = 0U; cluster_index < input_cluster_count;
        ++cluster_index) {
     const auto root = disjoint_set.find(cluster_index);
-    if (labels_by_root.count(root) == 0U) {
-      labels_by_root.emplace(root,
-                             static_cast<std::int32_t>(labels_by_root.size()));
+    if (labels_by_root[root] == kInvalidLabel) {
+      labels_by_root[root] =
+          static_cast<std::int32_t>(output_cluster_count++);
     }
   }
 
-  std::unordered_map<ClusterKey, std::int32_t, ClusterKeyHash> merged_labels;
-  for (const auto &entry : cluster_indices) {
-    const auto root = disjoint_set.find(entry.second);
-    merged_labels.emplace(entry.first, labels_by_root.at(root));
+  for (auto &sensor_label_map : sensor_label_maps) {
+    const auto &cluster_indices =
+        sensor_label_map.cluster_indices_by_local_label;
+    auto &merged_labels =
+        sensor_label_map.merged_labels_by_local_label;
+    merged_labels.resize(cluster_indices.size(), kInvalidLabel);
+    for (std::size_t local_label = 0U;
+         local_label < cluster_indices.size(); ++local_label) {
+      const auto root = disjoint_set.find(cluster_indices[local_label]);
+      merged_labels[local_label] = labels_by_root[root];
+    }
   }
 
   std::size_t total_points = 0U;
   for (const auto &sensor : sensors) {
-    total_points += sensor.points.size();
+    total_points +=
+        retain_visualization_data
+            ? sensor.points.size()
+            : sensor.segmentation.stats.clustered_input_points;
   }
   output.points.reserve(total_points);
 
-  for (const auto &sensor : sensors) {
+  for (std::size_t sensor_index = 0U; sensor_index < sensors.size();
+       ++sensor_index) {
+    const auto &sensor = sensors[sensor_index];
+    const auto &merged_labels =
+        sensor_label_maps[sensor_index].merged_labels_by_local_label;
+    const bool identity_transform =
+        sensor.transform_to_output.rotation ==
+            std::array<double, 9U>{1.0, 0.0, 0.0, 0.0, 1.0,
+                                  0.0, 0.0, 0.0, 1.0} &&
+        sensor.transform_to_output.translation ==
+            std::array<double, 3U>{0.0, 0.0, 0.0};
     for (std::size_t input_offset = 0U; input_offset < sensor.points.size();
          ++input_offset) {
+      const auto local_label =
+          sensor.segmentation.labels_by_input[input_offset];
+      auto merged_label = local_label;
+      if (local_label >= 0) {
+        const auto label_offset = static_cast<std::size_t>(local_label);
+        if (label_offset >= merged_labels.size() ||
+            merged_labels[label_offset] < 0) {
+          throw std::runtime_error(
+              "Segmentation label has no merged cluster record");
+        }
+        merged_label = merged_labels[label_offset];
+      } else if (local_label != kGroundLabel &&
+                 local_label != kInvalidLabel) {
+        throw std::runtime_error("Segmentation contains an invalid label");
+      }
       if (sensor.segmentation.classes_by_input[input_offset] ==
           InputPointClass::kInvalid) {
         // Section III-A retains only one return per Range Image pixel.
@@ -302,16 +483,18 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors) const {
         // returns and must not reappear in the merged segmented Point Cloud.
         continue;
       }
+      ++output.stats.valid_input_points;
+      if (!retain_visualization_data && merged_label < 0) {
+        // The production output consumed by Stage B contains only labelled
+        // non-ground points. Avoid transforming/copying ground points on
+        // frames where the decimated full-cloud visualizations are not due.
+        continue;
+      }
       const auto &input = sensor.points[input_offset];
       const auto transformed =
-          sensor.transform_to_output.apply(input.x, input.y, input.z);
-      const auto local_label =
-          sensor.segmentation.labels_by_input[input_offset];
-      auto merged_label = local_label;
-      if (local_label >= 0) {
-        merged_label =
-            merged_labels.at(ClusterKey{sensor.sensor_id, local_label});
-      }
+          identity_transform
+              ? std::array<double, 3U>{input.x, input.y, input.z}
+              : sensor.transform_to_output.apply(input.x, input.y, input.z);
       output.points.push_back(MergedPoint{
           transformed[0], transformed[1], transformed[2], input.intensity,
           input.azimuth, input.elevation, input.range, input.relative_time_s,
@@ -321,37 +504,42 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors) const {
     }
   }
 
-  output.clusters.resize(labels_by_root.size());
-  for (std::size_t label = 0U; label < output.clusters.size(); ++label) {
-    output.clusters[label].label = static_cast<std::int32_t>(label);
-    output.clusters[label].minimum = {std::numeric_limits<double>::infinity(),
-                                      std::numeric_limits<double>::infinity(),
-                                      std::numeric_limits<double>::infinity()};
-    output.clusters[label].maximum = {-std::numeric_limits<double>::infinity(),
-                                      -std::numeric_limits<double>::infinity(),
-                                      -std::numeric_limits<double>::infinity()};
+  if (retain_visualization_data) {
+    output.clusters.resize(output_cluster_count);
+    for (std::size_t label = 0U; label < output.clusters.size(); ++label) {
+      output.clusters[label].label = static_cast<std::int32_t>(label);
+      output.clusters[label].minimum = {
+          std::numeric_limits<double>::infinity(),
+          std::numeric_limits<double>::infinity(),
+          std::numeric_limits<double>::infinity()};
+      output.clusters[label].maximum = {
+          -std::numeric_limits<double>::infinity(),
+          -std::numeric_limits<double>::infinity(),
+          -std::numeric_limits<double>::infinity()};
+    }
+
+    for (std::size_t point_offset = 0U; point_offset < output.points.size();
+         ++point_offset) {
+      const auto &point = output.points[point_offset];
+      if (point.label < 0) {
+        continue;
+      }
+      auto &cluster = output.clusters[static_cast<std::size_t>(point.label)];
+      cluster.point_offsets.push_back(point_offset);
+      if (point.sensor_id < 64U) {
+        cluster.sensor_mask |= std::uint64_t{1U} << point.sensor_id;
+      }
+      cluster.minimum[0] = std::min(cluster.minimum[0], point.x);
+      cluster.minimum[1] = std::min(cluster.minimum[1], point.y);
+      cluster.minimum[2] = std::min(cluster.minimum[2], point.z);
+      cluster.maximum[0] = std::max(cluster.maximum[0], point.x);
+      cluster.maximum[1] = std::max(cluster.maximum[1], point.y);
+      cluster.maximum[2] = std::max(cluster.maximum[2], point.z);
+    }
   }
 
-  for (std::size_t point_offset = 0U; point_offset < output.points.size();
-       ++point_offset) {
-    const auto &point = output.points[point_offset];
-    if (point.label < 0) {
-      continue;
-    }
-    auto &cluster = output.clusters[static_cast<std::size_t>(point.label)];
-    cluster.point_offsets.push_back(point_offset);
-    if (point.sensor_id < 64U) {
-      cluster.sensor_mask |= std::uint64_t{1U} << point.sensor_id;
-    }
-    cluster.minimum[0] = std::min(cluster.minimum[0], point.x);
-    cluster.minimum[1] = std::min(cluster.minimum[1], point.y);
-    cluster.minimum[2] = std::min(cluster.minimum[2], point.z);
-    cluster.maximum[0] = std::max(cluster.maximum[0], point.x);
-    cluster.maximum[1] = std::max(cluster.maximum[1], point.y);
-    cluster.maximum[2] = std::max(cluster.maximum[2], point.z);
-  }
-
-  output.stats.output_clusters = output.clusters.size();
+  output.stats.retained_points = output.points.size();
+  output.stats.output_clusters = output_cluster_count;
   return output;
 }
 

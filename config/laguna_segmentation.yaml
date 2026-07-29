@@ -15,6 +15,26 @@ laguna_segmentation:
       input_reliability: reliable
       strict_input_frame_id: true
 
+    motion_compensation:
+      # Apply ego-only deskew after each sensor's paper range-image
+      # segmentation and before cross-sensor seam merging. Disable this switch
+      # for strict semantic-equivalence and latency baselines.
+      enabled: true
+      ego_odometry_topic: /localization/global/odom
+      map_frame: map
+      ego_child_frame: cg
+      # race_common AV-24 base_link is the rear axle; odometry is map -> cg.
+      ego_rear_to_cg_x_m: 1.248
+      # No extrapolation. Both sides of every pose bracket must be within this
+      # bound or the synchronized set emits a deterministic empty output.
+      odom_maximum_side_gap_s: 0.020
+      # Match perception-ws' validated 5 ms motion buckets. Nearest-center
+      # selection bounds time quantization to 2.5 ms.
+      bucket_width_s: 0.005
+      odom_buffer_s: 5.0
+      # ROS-time timeout: pausing a replay does not consume the wait budget.
+      odom_wait_timeout_s: 0.100
+
     input_adapter:
       # Laguna's perception-ws decoder deliberately preserves the Luminar Iris
       # SDK likelihood that a return is from a real-world object. The SDK

@@ -21,6 +21,17 @@ using SdkPoint = lum::drivers::lidar::iris::types::point::CombinedData;
 using SdkCloud =
     lum::drivers::lidar::iris::types::point_cloud::UnstructuredCombinedLayer;
 
+const sensor_msgs::msg::PointCloud2::_fields_type &
+perception_ws_fields() {
+  // Luminar's PointFields::getFields() lazily mutates a static vector without
+  // synchronization. Stage A adapts all three sensors concurrently, so put
+  // that one-time SDK registration behind C++'s thread-safe function-static
+  // initialization and expose only the immutable cached result.
+  static const auto fields =
+      lum::common::swc::point_registration::PointFields<SdkPoint>::getFields();
+  return fields;
+}
+
 const PointField &
 validate_perception_ws_schema(const sensor_msgs::msg::PointCloud2 &cloud) {
   if (cloud.is_bigendian) {
@@ -36,8 +47,7 @@ validate_perception_ws_schema(const sensor_msgs::msg::PointCloud2 &cloud) {
                              "perception-ws Luminar CombinedData");
   }
 
-  const auto expected =
-      lum::common::swc::point_registration::PointFields<SdkPoint>::getFields();
+  const auto &expected = perception_ws_fields();
   if (cloud.fields.size() != expected.size()) {
     throw std::runtime_error(
         "PointCloud2 field count does not match perception-ws Luminar decoder");
@@ -152,7 +162,10 @@ PerceptionWsLuminarAdapter::adapt(const sensor_msgs::msg::PointCloud2 &cloud,
       ++result.stats.non_finite_points;
       continue;
     }
-    if (range <= 0.0 || std::hypot(std::hypot(x, y), z) <= 0.0) {
+    // XYZ is already finite.  A Euclidean norm is non-positive exactly when
+    // every component is zero, so avoid two square roots on every decoded
+    // return while preserving the zero-return contract.
+    if (range <= 0.0 || (x == 0.0 && y == 0.0 && z == 0.0)) {
       ++result.stats.zero_or_negative_depth_points;
       continue;
     }

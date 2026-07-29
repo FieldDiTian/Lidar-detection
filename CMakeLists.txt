@@ -149,6 +149,7 @@ message(STATUS
 
 add_library(lidar_detection_core
   src/cvtr_tracker.cpp
+  src/ego_motion_deskewer.cpp
   src/map_surface_index.cpp
   src/multi_sensor_merger.cpp
   src/perception_ws_luminar_adapter.cpp
@@ -197,6 +198,7 @@ target_compile_options(segmentation_node PRIVATE
 ament_target_dependencies(segmentation_node
   diagnostic_msgs
   geometry_msgs
+  nav_msgs
   rclcpp
   sensor_msgs
   std_msgs
@@ -327,6 +329,13 @@ if(BUILD_TESTING)
   )
   if(TARGET test_multi_sensor_merger)
     target_link_libraries(test_multi_sensor_merger lidar_detection_core)
+  endif()
+
+  ament_add_gtest(test_ego_motion_deskewer
+    test/test_ego_motion_deskewer.cpp
+  )
+  if(TARGET test_ego_motion_deskewer)
+    target_link_libraries(test_ego_motion_deskewer lidar_detection_core)
   endif()
 
   ament_add_gtest(test_map_surface_index

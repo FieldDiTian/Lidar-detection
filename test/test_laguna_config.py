@@ -232,6 +232,19 @@ def test_one_millisecond_nearest_stamp_synchronization(parameters):
     assert visualization["publish_every_n_sets"] == 5
 
 
+def test_laguna_motion_compensation_contract(parameters):
+    motion = parameters["motion_compensation"]
+    assert motion["enabled"] is True
+    assert motion["ego_odometry_topic"] == "/localization/global/odom"
+    assert motion["map_frame"] == "map"
+    assert motion["ego_child_frame"] == "cg"
+    assert motion["ego_rear_to_cg_x_m"] == pytest.approx(1.248)
+    assert motion["odom_maximum_side_gap_s"] == pytest.approx(0.020)
+    assert motion["bucket_width_s"] == pytest.approx(0.005)
+    assert motion["odom_buffer_s"] >= 5.0
+    assert motion["odom_wait_timeout_s"] == pytest.approx(0.100)
+
+
 def test_reuses_perception_ws_decoder_contract_without_duplicate_decoder(parameters):
     assert "decoder" not in parameters
     assert not (

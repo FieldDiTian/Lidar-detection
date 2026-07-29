@@ -60,9 +60,10 @@ struct RangeImageSegmentationConfig {
   /// Set for a 360-degree scan whose first and last columns are neighbors.
   bool wrap_azimuth{false};
 
-  /// Dense intermediate images are useful for unit/offline audits but are not
-  /// required by the online merger. Disable them in the replay node to avoid
-  /// copying nine full range images per synchronized three-LiDAR set.
+  /// Dense intermediate images and per-cluster member lists are useful for
+  /// unit/offline audits but are not required by the online merger. Disable
+  /// them in the replay node to avoid copying large nested containers and nine
+  /// full range images per synchronized three-LiDAR set.
   bool collect_debug_images{true};
 };
 
@@ -88,6 +89,8 @@ struct SegmentationCluster {
   /// Only the highest-intensity representative of each range-image pixel can
   /// be retained. Other valid returns in that pixel stay explicitly invalid
   /// and are accounted by SegmentationStats::discarded_collision_input_points.
+  /// Member vectors stay empty when collect_debug_images is false; downstream
+  /// production code uses labels_by_input/classes_by_input instead.
   std::vector<std::size_t> input_offsets;
 
   /// PointXYZIR::input_index values in the same order as input_offsets.
