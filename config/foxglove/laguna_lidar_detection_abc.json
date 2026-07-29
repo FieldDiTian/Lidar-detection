@@ -1,0 +1,316 @@
+{
+  "configById": {
+    "3D!laguna_abc": {
+      "cameraState": {
+        "distance": 34,
+        "perspective": false,
+        "phi": 82,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOffset": [
+          230,
+          -780,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "thetaOffset": -180,
+        "fovy": 60,
+        "near": 0.1,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "followTf": "map",
+      "fixedFrame": "map",
+      "scene": {
+        "transforms": {
+          "visible": false,
+          "showLabel": false
+        },
+        "syncCamera": false
+      },
+      "transforms": {
+        "frame:map": {
+          "visible": false
+        },
+        "frame:cg": {
+          "visible": false
+        },
+        "frame:base_link": {
+          "visible": false
+        }
+      },
+      "topics": {
+        "/bmp/actual_path": {
+          "visible": true,
+          "color": "#f5c542ff",
+          "lineWidth": 0.18
+        },
+        "/bmp/left_boundary": {
+          "visible": true,
+          "color": "#248effff",
+          "lineWidth": 0.24
+        },
+        "/bmp/right_boundary": {
+          "visible": true,
+          "color": "#ff4d8dff",
+          "lineWidth": 0.24
+        },
+        "/lidar_detection/visualization/detection_markers_map": {
+          "visible": true,
+          "showOutlines": true
+        },
+        "/lidar_detection/tracked_vehicle_markers": {
+          "visible": true,
+          "showOutlines": true,
+          "namespaces": {
+            "stage_c_position_ring": {
+              "visible": true
+            },
+            "stage_c_velocity": {
+              "visible": true
+            },
+            "stage_c_speed_label": {
+              "visible": true
+            }
+          }
+        },
+        "/reference/id10_markers": {
+          "visible": true,
+          "showOutlines": true
+        },
+        "/lidar_detection/vehicle_detection_map_poses": {
+          "visible": false
+        },
+        "/lidar_detection/tracked_vehicle_poses": {
+          "visible": false
+        },
+        "/lidar_detection/tracked_vehicles": {
+          "visible": false,
+          "pointSize": 5,
+          "colorMode": "flat",
+          "flatColor": "#a33de3ff"
+        },
+        "/lidar_detection/tracked_vehicles_prediction": {
+          "visible": false,
+          "pointSize": 5,
+          "colorMode": "flat",
+          "flatColor": "#3de3d1ff"
+        },
+        "/lidar_detection/cluster_markers": {
+          "visible": false,
+          "showOutlines": true
+        },
+        "/lidar_detection/non_ground_points": {
+          "visible": false,
+          "pointSize": 2,
+          "decayTime": 0.1,
+          "colorField": "z",
+          "colorMode": "colormap",
+          "colorMap": "turbo",
+          "explicitAlpha": 0.75
+        },
+        "/lidar_detection/segmented_points": {
+          "visible": false,
+          "pointSize": 2,
+          "decayTime": 0.1,
+          "colorField": "z",
+          "colorMode": "colormap",
+          "colorMap": "turbo",
+          "explicitAlpha": 0.55
+        },
+        "/gicp_localizer/map": {
+          "visible": false,
+          "pointSize": 1,
+          "colorField": "z",
+          "colorMode": "colormap",
+          "colorMap": "turbo",
+          "explicitAlpha": 0.25
+        }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "drawBehind": true,
+          "instanceId": "laguna-lidar-detection-map-grid",
+          "layerId": "foxglove.Grid",
+          "size": 100,
+          "divisions": 20,
+          "lineWidth": 1,
+          "color": "#48566b80",
+          "position": [
+            230,
+            -780,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "synchronize": true,
+      "imageMode": {},
+      "foxglovePanelTitle": "Laguna A/B/C — LOCAL E#:ID# tracks; REF id10 offline only"
+    },
+    "Plot!confirmed_position": {
+      "title": "Plot",
+      "paths": [
+        {
+          "value": "/lidar_detection/tracked_vehicle_poses.poses[:].position.x",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "confirmed track x (m)",
+          "color": "#a33de3"
+        },
+        {
+          "value": "/lidar_detection/tracked_vehicle_poses.poses[:].position.y",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "confirmed track y (m)",
+          "color": "#3de3d1"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 260,
+      "followingViewWidth": 30,
+      "foxglovePanelTitle": "Confirmed LOCAL track positions — no semantic assignment"
+    },
+    "Plot!pipeline_latency": {
+      "title": "Plot",
+      "paths": [
+        {
+          "value": "/lidar_detection/segmentation_latency_ms.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "A segmentation (ms)",
+          "color": "#248eff"
+        },
+        {
+          "value": "/lidar_detection/vehicle_detection_latency_ms.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "B detection (ms)",
+          "color": "#f5c542"
+        },
+        {
+          "value": "/lidar_detection/vehicle_detection_total_latency_ms.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "A+B total (ms)",
+          "color": "#ff7b3d"
+        },
+        {
+          "value": "/lidar_detection/target_tracking_latency_ms.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "C tracking (ms)",
+          "color": "#a33de3"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 260,
+      "followingViewWidth": 30,
+      "minYValue": 0,
+      "maxYValue": 100,
+      "foxglovePanelTitle": "A/B/C latency (ms)"
+    },
+    "DiagnosticStatusPanel!stage_a": {
+      "topicToRender": "/lidar_detection/segmentation_diagnostics",
+      "collapsedSections": [],
+      "numericPrecision": 3,
+      "selectedHardwareId": "laguna_av24_perception_ws_three_lidar",
+      "selectedName": "lidar_detection/point_cloud_segmentation",
+      "foxglovePanelTitle": "A — Point cloud segmentation"
+    },
+    "DiagnosticStatusPanel!stage_b": {
+      "topicToRender": "/lidar_detection/vehicle_detection_diagnostics",
+      "collapsedSections": [],
+      "numericPrecision": 3,
+      "selectedHardwareId": "laguna_av24_three_lidar_2d",
+      "selectedName": "lidar_detection/vehicle_detection",
+      "foxglovePanelTitle": "B — Vehicle detection"
+    },
+    "DiagnosticStatusPanel!stage_c": {
+      "topicToRender": "/lidar_detection/target_tracking_diagnostics",
+      "collapsedSections": [],
+      "numericPrecision": 3,
+      "selectedHardwareId": "laguna_av24_three_lidar_planar_cvtr",
+      "selectedName": "lidar_detection/target_tracking",
+      "foxglovePanelTitle": "C — Target tracking"
+    },
+    "Tab!laguna_abc": {
+      "activeTabIdx": 0,
+      "tabs": [
+        {
+          "title": "Detection & tracking",
+          "layout": {
+            "first": "3D!laguna_abc",
+            "second": {
+              "first": "Plot!confirmed_position",
+              "second": "Plot!pipeline_latency",
+              "direction": "column",
+              "splitPercentage": 50
+            },
+            "direction": "row",
+            "splitPercentage": 72
+          }
+        },
+        {
+          "title": "A/B/C diagnostics",
+          "layout": {
+            "first": "DiagnosticStatusPanel!stage_a",
+            "second": {
+              "first": "DiagnosticStatusPanel!stage_b",
+              "second": "DiagnosticStatusPanel!stage_c",
+              "direction": "row",
+              "splitPercentage": 50
+            },
+            "direction": "row",
+            "splitPercentage": 33.3333333333
+          }
+        }
+      ]
+    }
+  },
+  "globalVariables": {
+    "fixed_frame": "map",
+    "reference_policy": "id10 is a transponder-derived visualization reference only",
+    "open_world_policy": "Unmatched tracks remain unresolved open-world objects",
+    "track_id_policy": "E#:ID# is an epoch-local tracker ID, never a transponder car_id"
+  },
+  "layout": "Tab!laguna_abc",
+  "playbackConfig": {
+    "speed": 1
+  },
+  "userNodes": {}
+}

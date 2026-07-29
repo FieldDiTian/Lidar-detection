@@ -65,8 +65,8 @@ choices rather than attributing them to the paper:
 
 `/transponder/in` and `/perception/tracked_objects` are not subscribed by the
 online tracker. The sole `car_id=10` stream is used only for offline Figure
-11/12 evaluation and, later, a clearly labelled reference-only Foxglove
-overlay.
+11/12 evaluation and the clearly labelled reference-only Foxglove overlay
+accepted in [`foxglove_acceptance.md`](foxglove_acceptance.md).
 
 Laguna is open world. A rear LiDAR can observe an uninstrumented Tesla
 Cybertruck when another racecar is ahead. A confirmed track without an id10

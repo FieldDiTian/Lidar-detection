@@ -265,11 +265,18 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 install(
+  FILES
+    docs/stage_b_acceptance.json
+    docs/stage_c_acceptance.json
+  DESTINATION share/${PROJECT_NAME}/docs
+)
+install(
   PROGRAMS
     scripts/assess_stage_a_acceptance.py
     scripts/assess_stage_b_acceptance.py
     scripts/assess_stage_c_acceptance.py
     scripts/build_stage_b_result_manifest.py
+    scripts/build_foxglove_demo_bag.py
     scripts/audit_laguna_assumptions.py
     scripts/audit_stage_a_ground_pair_guard.py
     scripts/audit_stage_b_false_positive_proxy.py
@@ -497,6 +504,10 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_c_tested_source
     test/test_stage_c_tested_source.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_foxglove_demo_builder
+    test/test_foxglove_demo_builder.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
 endif()

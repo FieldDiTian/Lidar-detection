@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "report_kind": "foxglove_abc_compact_acceptance_summary",
+  "stage": "Foxglove A/B/C replay panel",
+  "accepted": true,
+  "checkpoint_passed": true,
+  "commit_allowed": true,
+  "blocking_failures": [],
+  "base_commit": "913b894514ae910abe362e2a21f0a53e9e913579",
+  "scope": {
+    "paper_dimensional_contract": {
+      "stage_a": "3D points through reversible 2D range/elevation/label images",
+      "stage_b": "3D clusters to planar {x,y,psi,W,L}",
+      "stage_c": "planar CVTR [x,y,v,course,yaw_rate] with map XY measurement"
+    },
+    "fixed_map": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
+    "decoder_reimplemented_here": false,
+    "perception_ws_reused": true,
+    "race_common_extrinsics_reused": true
+  },
+  "demo_artifact": {
+    "path": "foxglove_artifacts/laguna_lidar_detection_abc_demo_v4",
+    "tracked_by_git": false,
+    "reproducible_with_committed_builder": true,
+    "report_path": "foxglove_artifacts/laguna_lidar_detection_abc_demo_v4_report.json",
+    "report_sha256": "afe0ba25691ed5593c99bfefd6b5589cbd164e70eac2b83710c902fb72e59b77",
+    "aggregate_sha256": "907d1311ae4f8660126ca23f010d60aa91b2d415fbb989f3622d85f77a9cf234",
+    "total_size_bytes": 93279330,
+    "mcap_sha256": "b0e137095983b59b6c4d26f095a2d7c3babc17fc28b0b03ddd2404ef59a4787c",
+    "mcap_size_bytes": 93273999,
+    "metadata_sha256": "cfff4f89c5582190d6fa981ee51f2b1dc502a78e53678ae538c149e7215c273c",
+    "metadata_size_bytes": 5331,
+    "duration_s": 11.834243561,
+    "topics": 19,
+    "messages": 36259,
+    "count_cross_checks": {
+      "ros2_bag_info": 36259,
+      "metadata_top": 36259,
+      "metadata_topic_sum": 36259,
+      "metadata_file_sum": 36259,
+      "sequential_reader": 36259,
+      "all_equal": true
+    }
+  },
+  "input_lineage": {
+    "stage_b_aggregate_sha256": "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c",
+    "stage_c_aggregate_sha256": "d706a09dbb5d26232ef16e70e74a9285e9040a41559b20d0d4e6f1c0e8958826",
+    "stage_b_pose_evaluation_sha256": "503bed7fca33c53d3e36fbbad3ea4ea728bce80f4bf97485471f67bd9f1327a8",
+    "raw_path_bag": "/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
+    "raw_path_bag_independent_sha256": "fd798ce02b9a26dedd6c3c31ef729fe41f059f0f40551a84070aa5315fecb1ed",
+    "stage_c_copied_topics_byte_and_receive_time_equal": true,
+    "stage_b_join_topics_byte_equal_by_sensor_stamp": true,
+    "selected_path_triplets": 8,
+    "selected_path_geometry_failures": 0
+  },
+  "visualization_contract": {
+    "fixed_frame": "map",
+    "confirmed_track_instances": 24556,
+    "confirmed_track_marker_errors": 0,
+    "each_confirmed_track_has": [
+      "position ring",
+      "velocity arrow",
+      "m/s label",
+      "km/h label"
+    ],
+    "stage_b_detection_labels": {
+      "YAW=TRACK": 20982,
+      "YAW=VAR": 174,
+      "legacy_ambiguous_REF": 0
+    },
+    "reference_frames": {
+      "total": 960,
+      "resolved_id10": 808,
+      "clear_only": 152
+    },
+    "online_truth_topics_absent": [
+      "/transponder/in",
+      "/perception/tracked_objects"
+    ],
+    "primary_selection": false,
+    "tracker_id_semantics": "E#:ID# is epoch-local and is never transponder car_id",
+    "unmatched_track_semantics": "OPEN_WORLD_UNRESOLVED",
+    "possible_uninstrumented_vehicle": "Tesla Cybertruck",
+    "possible_uninstrumented_vehicle_status": "POSSIBLE_NOT_SEMANTICALLY_CONFIRMED"
+  },
+  "layout": {
+    "path": "config/foxglove/laguna_lidar_detection_abc.json",
+    "sha256": "ca2f48e85e980afcc039621f37f2048e59e841b2dcea2c6ce95c49217d00f300",
+    "panels": 7,
+    "required_topics": 14,
+    "missing_required_topics": [],
+    "diagnostic_panels": [
+      "lidar_detection/point_cloud_segmentation",
+      "lidar_detection/vehicle_detection",
+      "lidar_detection/target_tracking"
+    ]
+  },
+  "installed_runtime": {
+    "builder_source_sha256": "9dd179a5763b99f07c63b0e330644525b08104bf7190e45a7692d317947ff97d",
+    "installed_builder_matches_source": true,
+    "installed_layout_matches_source": true,
+    "installed_builder_direct_execution_passed": true,
+    "foxglove_desktop_version": "2.56.0",
+    "foxglove_bridge_version": "3.2.6",
+    "ros2bag_version": "0.26.10",
+    "ros_domain_id": 94,
+    "bridge_address": "127.0.0.1",
+    "bridge_port": 8765,
+    "client_count": 1,
+    "playback_rate": 0.1,
+    "read_ahead_queue_size": 10000,
+    "observed_marker_rate_hz": [
+      19.986,
+      20.081,
+      20.006,
+      19.994,
+      19.992
+    ],
+    "bridge_subscribed_to_visible_panel_topics": true
+  },
+  "gui_runtime": {
+    "actual_foxglove_electron_render_verified": true,
+    "layout_import_matches_sha256": true,
+    "original_user_profile_modified": false,
+    "vehicle_speed": {
+      "image": "docs/images/foxglove_vehicle_speed_runtime_v4.png",
+      "image_sha256": "58a1d8eb67849fe50a53c836970d57dbd57bad5af8eeaae39893f8f11e43527d",
+      "runtime_json_sha256": "7add316a50086e880982b2f31c0a71f686c1dcdd580ec4b0af9c7b06a99f2142",
+      "trigger": "E0:ID4  14.2 m/s  51.3 km/h",
+      "trigger_map_x_m": 229.62568220727275,
+      "trigger_map_y_m": -780.2150693761795,
+      "trigger_frame": "map",
+      "paused_for_capture": false
+    },
+    "diagnostics": {
+      "image": "docs/images/foxglove_diagnostics_runtime_v4.png",
+      "image_sha256": "d2f14b3b635075b5e4a9a207b7497347942e91764e71eef7b8b31152ffd19e76",
+      "runtime_json_sha256": "83208fda68f08ce002ae458ed98a18398ede24262dd5d91d9734eb6ba080993d",
+      "all_three_selected_identities_visible": true,
+      "all_three_outcomes_visible": true
+    }
+  },
+  "tests": {
+    "colcon_test_result": {
+      "tests": 473,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 1
+    },
+    "expected_skip": "opt-in exact map test; the exact Laguna map was already accepted in Stage B",
+    "foxglove_builder_pytest": {
+      "tests": 10,
+      "passed": 10
+    }
+  },
+  "paper_results_boundary": {
+    "stage_c_engineering_verdict": "PASS",
+    "section_v_verdict": "COMPARISON_SHORTFALL",
+    "section_v_reproduced": false,
+    "final_pipeline_acceptance_passed": false,
+    "foxglove_acceptance_does_not_change_section_v_verdict": true
+  }
+}
