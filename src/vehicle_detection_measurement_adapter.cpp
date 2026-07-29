@@ -20,6 +20,7 @@ using PointField = sensor_msgs::msg::PointField;
 constexpr std::uint32_t kStageBPointStep = 80U;
 constexpr std::uint32_t kMapXOffset = 24U;
 constexpr std::uint32_t kMapYOffset = 28U;
+constexpr std::uint32_t kPointCountOffset = 44U;
 constexpr std::uint32_t kNanosecondsPerSecond = 1000000000U;
 
 struct ExpectedField {
@@ -44,7 +45,7 @@ constexpr std::array<ExpectedField, 20U> kExpectedFields{{
     {"map_yaw", 32U, PointField::FLOAT32},
     {"heading_source", 36U, PointField::UINT32},
     {"cluster_label", 40U, PointField::INT32},
-    {"point_count", 44U, PointField::UINT32},
+    {"point_count", kPointCountOffset, PointField::UINT32},
     {"reference_inliers", 48U, PointField::UINT32},
     {"variance_inliers", 52U, PointField::UINT32},
     {"variance_score", 56U, PointField::FLOAT32},
@@ -146,7 +147,8 @@ VehicleDetectionMeasurementAdapter::stamp_seconds(const PointCloud2 &cloud) {
 std::vector<CvtrMeasurement>
 VehicleDetectionMeasurementAdapter::adapt(const PointCloud2 &cloud) const {
   // Validate the timestamp at the same fail-closed boundary even though the
-  // vector element intentionally contains position only.
+  // vector element intentionally contains only position plus uncertainty
+  // metadata.
   (void)stamp_nanoseconds(cloud);
   validate_schema_and_storage(cloud);
 
@@ -159,12 +161,14 @@ VehicleDetectionMeasurementAdapter::adapt(const PointCloud2 &cloud) const {
         static_cast<double>(read_value<float>(point, kMapXOffset));
     const auto map_y =
         static_cast<double>(read_value<float>(point, kMapYOffset));
+    const auto point_count =
+        read_value<std::uint32_t>(point, kPointCountOffset);
     if (!std::isfinite(map_x) || !std::isfinite(map_y)) {
       throw std::invalid_argument(
           "Stage B vehicle detection contains non-finite map_x/map_y");
     }
-    measurements.push_back(
-        CvtrMeasurement{map_x, map_y, static_cast<std::int32_t>(index)});
+    measurements.push_back(CvtrMeasurement{
+        map_x, map_y, static_cast<std::int32_t>(index), point_count});
   }
   return measurements;
 }

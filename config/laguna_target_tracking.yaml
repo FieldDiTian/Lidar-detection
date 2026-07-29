@@ -21,9 +21,22 @@ laguna_target_tracking:
       # Paper Table I, measurement [map_x, map_y].
       measurement_noise_diagonal: [5.0, 5.0]
 
+      # Stage B point_count changes only an already-associated Kalman update:
+      # R_update = R_paper * clamp(reference_count / point_count,
+      #                            minimum_scale, maximum_scale).
+      # Association, Mahalanobis gating, and bootstrap residual checks always
+      # keep the unscaled paper R=[5,5]. Every positive count remains eligible;
+      # this is uncertainty weighting, not a minimum-point classifier.
+      point_count_measurement_noise:
+        enabled: true
+        reference_count: 20
+        minimum_scale: 0.2
+        maximum_scale: 4.0
+
       # The paper says Mahalanobis gating but does not give the threshold.
-      # Project choice: chi-square with 2 DOF at 99 percent.
-      mahalanobis_gate_squared: 9.210340371976184
+      # Development candidate: chi-square with 2 DOF at 95 percent. This
+      # project-owned value is frozen only after the GT-isolated dev sweep.
+      mahalanobis_gate_squared: 5.991464547107979
 
       # Paper Table I M/N lifecycle: confirm at Mc=6 hits and eliminate below
       # Me=5 hits in the rolling N=20 measurement-frame history.
@@ -103,6 +116,13 @@ laguna_target_tracking:
       all_tracks_topic: /lidar_detection/tracked_vehicles_all
       poses_topic: /lidar_detection/tracked_vehicle_poses
       markers_topic: /lidar_detection/tracked_vehicle_markers
+
+      # Foxglove-only low-latency view. It is published on every Stage B frame
+      # from tracks associated in that same frame, including tentative tracks
+      # from their first hit. It never consumes transponder/reference truth and
+      # never changes canonical confirmed/all outputs or the M/N lifecycle.
+      low_latency_tracks_topic: /lidar_detection/tracked_vehicles_low_latency
+      low_latency_markers_topic: /lidar_detection/tracked_vehicle_low_latency_markers
 
       # Optional Foxglove convenience topics. With the default disabled mode,
       # speed is NaN, availability is false, and no Odometry is invented.

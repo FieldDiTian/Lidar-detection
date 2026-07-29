@@ -78,6 +78,18 @@ void CvtrTracker::validate_config() const {
           "measurement-noise diagonal entries must be finite and positive");
     }
   }
+  if (config_.point_count_reference_count == 0U) {
+    throw std::invalid_argument(
+        "point-count measurement-noise reference count must be non-zero");
+  }
+  if (!finite_positive(config_.point_count_minimum_noise_scale) ||
+      !finite_positive(config_.point_count_maximum_noise_scale) ||
+      config_.point_count_minimum_noise_scale >
+          config_.point_count_maximum_noise_scale) {
+    throw std::invalid_argument(
+        "point-count measurement-noise scales must be finite, positive, and "
+        "ordered");
+  }
   for (const double value : config_.initial_covariance_diagonal) {
     if (!finite_positive(value)) {
       throw std::invalid_argument(
@@ -263,6 +275,24 @@ double CvtrTracker::innovation_squared(
   return std::max(0.0, distance);
 }
 
+double CvtrTracker::measurement_update_noise_scale(
+    const CvtrMeasurement &measurement) const {
+  if (!config_.point_count_measurement_noise_enabled) {
+    return 1.0;
+  }
+  // A zero count cannot be emitted by a real Stage B cluster, but treating it
+  // as the limiting low-support case keeps this metadata from becoming an
+  // implicit minimum-point classifier or association gate.
+  const double unbounded_scale =
+      measurement.point_count == 0U
+          ? std::numeric_limits<double>::infinity()
+          : static_cast<double>(config_.point_count_reference_count) /
+                static_cast<double>(measurement.point_count);
+  return std::clamp(unbounded_scale,
+                    config_.point_count_minimum_noise_scale,
+                    config_.point_count_maximum_noise_scale);
+}
+
 void CvtrTracker::update_track(Track &track,
                                const CvtrMeasurement &measurement,
                                double squared_innovation) const {
@@ -310,9 +340,11 @@ void CvtrTracker::update_track(Track &track,
   MeasurementVector measured;
   measured << measurement.x, measurement.y;
   const MeasurementVector innovation = measured - observation * track.state;
+  const MeasurementCovariance update_measurement_noise =
+      measurement_update_noise_scale(measurement) * measurement_noise_;
   const MeasurementCovariance innovation_covariance =
       observation * track.covariance * observation.transpose() +
-      measurement_noise_;
+      update_measurement_noise;
   Eigen::LDLT<MeasurementCovariance> decomposition(
       innovation_covariance);
   if (decomposition.info() != Eigen::Success ||
@@ -334,7 +366,7 @@ void CvtrTracker::update_track(Track &track,
   // finite-precision updates.
   track.covariance =
       residual * track.covariance * residual.transpose() +
-      gain * measurement_noise_ * gain.transpose();
+      gain * update_measurement_noise * gain.transpose();
   track.source_index = measurement.source_index;
   track.innovation_squared = squared_innovation;
   canonicalize_speed(track);

@@ -16,11 +16,13 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 
 CvtrMeasurement measurement(double x, double y,
-                            std::int32_t source_index = 0) {
+                            std::int32_t source_index = 0,
+                            std::uint32_t point_count = 20U) {
   CvtrMeasurement value;
   value.x = x;
   value.y = y;
   value.source_index = source_index;
+  value.point_count = point_count;
   return value;
 }
 
@@ -28,7 +30,7 @@ double angle_error(double first, double second) {
   return std::abs(std::remainder(first - second, 2.0 * kPi));
 }
 
-TEST(CvtrTrackerTest, DefaultsMatchPaperTableAndDisclosedGate) {
+TEST(CvtrTrackerTest, DefaultsMatchPaperTableAndConservativeLibraryGate) {
   const CvtrTracker tracker;
   const auto &config = tracker.config();
   EXPECT_EQ(config.process_noise_diagonal,
@@ -36,6 +38,10 @@ TEST(CvtrTrackerTest, DefaultsMatchPaperTableAndDisclosedGate) {
                                     0.0005}));
   EXPECT_EQ(config.measurement_noise_diagonal,
             (std::array<double, 2U>{5.0, 5.0}));
+  EXPECT_TRUE(config.point_count_measurement_noise_enabled);
+  EXPECT_EQ(config.point_count_reference_count, 20U);
+  EXPECT_DOUBLE_EQ(config.point_count_minimum_noise_scale, 0.2);
+  EXPECT_DOUBLE_EQ(config.point_count_maximum_noise_scale, 4.0);
   EXPECT_EQ(config.management_window, 20U);
   EXPECT_EQ(config.confirmation_hits, 6U);
   EXPECT_EQ(config.elimination_hits, 5U);
@@ -61,6 +67,16 @@ TEST(CvtrTrackerTest, RejectsInvalidConfigurationAndMeasurements) {
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
   config.measurement_noise_diagonal[0] = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.point_count_reference_count = 0U;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.point_count_minimum_noise_scale = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.point_count_minimum_noise_scale = 4.1;
+  config.point_count_maximum_noise_scale = 4.0;
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
   config.initial_speed_mps = -1.0;
@@ -580,6 +596,66 @@ TEST(CvtrTrackerTest, MahalanobisSquaredGateIncludesItsBoundary) {
   EXPECT_EQ(rejected.feasible_association_pairs, 0U);
   EXPECT_EQ(rejected.associations, 0U);
   EXPECT_EQ(rejected.created_tracks, 1U);
+}
+
+TEST(CvtrTrackerTest,
+     PointCountWeightsAssignedUpdateButDoesNotCreateAPointClassifier) {
+  const auto updated_track = [](std::uint32_t point_count) {
+    CvtrTracker tracker;
+    tracker.step(0.0, {measurement(0.0, 0.0)});
+    const auto stats =
+        tracker.step(0.0, {measurement(2.0, 0.0, 0, point_count)});
+    EXPECT_EQ(stats.feasible_association_pairs, 1U);
+    EXPECT_EQ(stats.associations, 1U);
+    EXPECT_EQ(stats.created_tracks, 0U);
+    const auto tracks = tracker.estimates();
+    EXPECT_EQ(tracks.size(), 1U);
+    return tracks.front();
+  };
+
+  const auto dense = updated_track(100U);    // scale clamps to 0.2
+  const auto reference = updated_track(20U); // scale is 1.0
+  const auto sparse = updated_track(5U);     // scale clamps to 4.0
+  const auto zero = updated_track(0U);       // limiting low-support case
+
+  EXPECT_GT(dense.x, reference.x);
+  EXPECT_GT(reference.x, sparse.x);
+  EXPECT_NEAR(dense.x, 5.0 / 6.0 * 2.0, 1.0e-12);
+  EXPECT_NEAR(reference.x, 0.5 * 2.0, 1.0e-12);
+  EXPECT_NEAR(sparse.x, 0.2 * 2.0, 1.0e-12);
+  EXPECT_NEAR(zero.x, sparse.x, 1.0e-12);
+  EXPECT_LT(dense.covariance[0U], reference.covariance[0U]);
+  EXPECT_LT(reference.covariance[0U], sparse.covariance[0U]);
+  EXPECT_NEAR(zero.covariance[0U], sparse.covariance[0U], 1.0e-12);
+}
+
+TEST(CvtrTrackerTest, AssociationGateAlwaysUsesUnscaledPaperBaseNoise) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 2U;
+  config.elimination_hits = 1U;
+  config.mahalanobis_gate_squared = 1.0;
+  config.initial_covariance_diagonal = {1.0, 1.0, 1.0, 1.0, 1.0};
+  config.measurement_noise_diagonal = {1.0, 1.0};
+
+  // Base-R d^2=1.2^2/(1+1)=0.72 is feasible. A dense-count R_update
+  // would give d^2=1.2 and incorrectly reject it if used for association.
+  CvtrTracker dense(config);
+  dense.step(0.0, {measurement(0.0, 0.0)});
+  const auto dense_result =
+      dense.step(0.0, {measurement(1.2, 0.0, 0, 100U)});
+  EXPECT_EQ(dense_result.feasible_association_pairs, 1U);
+  EXPECT_EQ(dense_result.associations, 1U);
+  EXPECT_EQ(dense_result.created_tracks, 0U);
+
+  // Base-R d^2=1.5^2/(1+1)=1.125 is infeasible. A sparse-count R_update
+  // would give d^2=0.45 and incorrectly accept it if used for association.
+  CvtrTracker sparse(config);
+  sparse.step(0.0, {measurement(0.0, 0.0)});
+  const auto sparse_result =
+      sparse.step(0.0, {measurement(1.5, 0.0, 0, 1U)});
+  EXPECT_EQ(sparse_result.feasible_association_pairs, 0U);
+  EXPECT_EQ(sparse_result.associations, 0U);
+  EXPECT_EQ(sparse_result.created_tracks, 1U);
 }
 
 TEST(CvtrTrackerTest, InfeasibleEdgeCannotAssociateForAnExtremePublicGate) {

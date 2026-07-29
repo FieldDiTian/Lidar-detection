@@ -18,13 +18,16 @@ from generate_stage_c_tested_source import (
     verify_manifest,
 )
 from run_stage_c_windows import (
+    CAPTURE_ROLE_REPETITIONS,
     DEFAULT_OUTPUT_TOPICS,
     EXPECTED_FORWARD_GAP_RESETS,
     EXPECTED_FRAMES,
+    EXPECTED_FRAMES_PER_WINDOW,
     EXPECTED_S_MEAS,
     EXPECTED_S_REF,
     EXPECTED_STAGE_B_AGGREGATE_SHA256,
     EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    EXPECTED_WINDOWS,
     ContractError,
 )
 
@@ -35,6 +38,9 @@ EXPECTED_BINDING = {
     "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
     "semantic_stamp_sha256": EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
 }
+EXPECTED_LOOP_EPOCHS = CAPTURE_ROLE_REPETITIONS[
+    "replay_time_loop_audit"
+]
 REQUIRED_REPLAY_CHECKS = frozenset(
     {
         "formal_frame_count",
@@ -44,6 +50,7 @@ REQUIRED_REPLAY_CHECKS = frozenset(
         "formal_backward_reset_counter",
         "formal_input_valid_output_accounting",
         "formal_reset_reasons",
+        "formal_reset_epochs",
         "formal_reset_cleanup",
         "formal_runtime_errors",
         "slow_frame_count",
@@ -52,18 +59,23 @@ REQUIRED_REPLAY_CHECKS = frozenset(
         "slow_full_track_payloads_equal_formal",
         "slow_epoch_normalized_semantics_equal_formal",
         "slow_runtime_errors",
+        "slow_forward_reset_counter",
+        "slow_backward_reset_counter",
         "loop_frame_count",
         "loop_frame_backward_jumps",
         "loop_clock_backward_jumps",
         "loop_epoch_count",
         "loop_epoch_lengths",
+        "loop_each_epoch_forward_gap_count",
         "loop_each_epoch_formal_stamps",
         "loop_each_epoch_track_semantics_equal_formal",
         "loop_reset_counter_matches_frames",
         "loop_backward_reset_reasons",
+        "loop_forward_reset_counter",
         "loop_reset_cleanup",
         "loop_all_epochs_reconfirmed",
         "loop_runtime_errors",
+        "loop_final_active_matches_output",
         "real_rosbag_evidence",
     }
 )
@@ -97,26 +109,109 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
     failures: list[str] = []
     if stage_b.get("schema_version") != 2:
         failures.append("stage_b_schema")
-    if stage_b.get("report_kind") != "stage_b_compact_acceptance_summary":
-        failures.append("stage_b_report_kind")
+    if stage_b.get("stage") != "B - Vehicle Detection and Pose Estimation":
+        failures.append("stage_b_stage")
     if stage_b.get("engineering_checkpoint_passed") is not True:
         failures.append("stage_b_engineering_checkpoint")
     if stage_b.get("commit_allowed") is not True:
         failures.append("stage_b_commit")
-    formal = _mapping(stage_b.get("formal_replay") or {}, "formal_replay")
-    result_bag = _mapping(formal.get("result_bag") or {}, "result_bag")
+
+    capture = _mapping(
+        stage_b.get("capture_report") or {}, "stage_b.capture_report"
+    )
     if (
-        int(formal.get("frames", -1)) != EXPECTED_FRAMES
-        or int(formal.get("windows", -1)) != 8
+        capture.get("schema_version") != 1
+        or capture.get("artifact_kind")
+        != "stage_b_window_replay_capture_report"
+        or capture.get("accepted") is not True
+        or capture.get("capture_completed") is not True
+        or capture.get("execution_status") != "CAPTURE_COMPLETE"
     ):
-        failures.append("stage_b_formal_frame_contract")
-    if {
-        "aggregate_sha256": result_bag.get("aggregate_sha256"),
-        "semantic_stamp_sha256": result_bag.get(
-            "semantic_stamp_sha256"
-        ),
-    } != EXPECTED_BINDING:
+        failures.append("stage_b_capture_status")
+    capture_windows = capture.get("windows")
+    if (
+        not isinstance(capture_windows, list)
+        or len(capture_windows) != EXPECTED_WINDOWS
+    ):
+        failures.append("stage_b_capture_windows")
+
+    result_manifest = _mapping(
+        stage_b.get("result_manifest") or {},
+        "stage_b.result_manifest",
+    )
+    if (
+        result_manifest.get("schema_version") != 1
+        or result_manifest.get("artifact_kind")
+        != "stage_b_canonical_result_manifest"
+        or result_manifest.get("accepted") is not True
+    ):
+        failures.append("stage_b_result_manifest_status")
+    if _binding(
+        result_manifest.get("result_binding") or {},
+        "stage_b.result_binding",
+    ) != EXPECTED_BINDING:
         failures.append("stage_b_result_binding")
+
+    result_bag = _mapping(
+        result_manifest.get("result_bag") or {},
+        "stage_b.result_bag",
+    )
+    if (
+        result_bag.get("aggregate_sha256")
+        != EXPECTED_STAGE_B_AGGREGATE_SHA256
+        or not str(result_bag.get("path", ""))
+    ):
+        failures.append("stage_b_result_bag_identity")
+    if Path(str(capture.get("output_bag", ""))).resolve() != Path(
+        str(result_bag.get("path", ""))
+    ).resolve():
+        failures.append("stage_b_capture_result_bag_binding")
+
+    semantic = _mapping(
+        result_manifest.get("semantic_contract") or {},
+        "stage_b.semantic_contract",
+    )
+    expected_semantic = {
+        "accepted": True,
+        "frame_count": EXPECTED_FRAMES,
+        "expected_frame_count": EXPECTED_FRAMES,
+        "expected_window_count": EXPECTED_WINDOWS,
+        "expected_frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
+        "semantic_stamp_sha256": (
+            EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+        ),
+    }
+    if any(
+        semantic.get(key) != expected
+        for key, expected in expected_semantic.items()
+    ):
+        failures.append("stage_b_semantic_contract")
+    semantic_windows = semantic.get("windows")
+    if (
+        not isinstance(semantic_windows, list)
+        or len(semantic_windows) != EXPECTED_WINDOWS
+        or any(
+            not isinstance(window, Mapping)
+            or window.get("frame_count") != EXPECTED_FRAMES_PER_WINDOW
+            for window in semantic_windows
+        )
+    ):
+        failures.append("stage_b_semantic_windows")
+    for label, counts_value in (
+        ("capture", capture.get("topic_counts")),
+        ("manifest", semantic.get("topic_counts")),
+    ):
+        counts = _mapping(counts_value or {}, f"stage_b.{label}.counts")
+        if any(
+            counts.get(topic) != EXPECTED_FRAMES
+            for topic in (
+                "/lidar_detection/vehicle_detections",
+                "/lidar_detection/segmentation_latency_ms",
+                "/lidar_detection/vehicle_detection_latency_ms",
+                "/lidar_detection/vehicle_detection_total_latency_ms",
+            )
+        ):
+            failures.append(f"stage_b_{label}_topic_accounting")
     return failures
 
 
@@ -158,6 +253,9 @@ def _check_capture(capture: Mapping[str, Any]) -> list[str]:
     expected = _mapping(capture.get("expected") or {}, "capture.expected")
     if (
         int(expected.get("frames", -1)) != EXPECTED_FRAMES
+        or int(expected.get("windows", -1)) != EXPECTED_WINDOWS
+        or int(expected.get("frames_per_window", -1))
+        != EXPECTED_FRAMES_PER_WINDOW
         or int(expected.get("forward_gap_resets", -1))
         != EXPECTED_FORWARD_GAP_RESETS
         or expected.get("semantic_stamp_sha256")
@@ -174,10 +272,19 @@ def _check_capture(capture: Mapping[str, Any]) -> list[str]:
         "/lidar_detection/vehicle_detection_total_latency_ms",
         *DEFAULT_OUTPUT_TOPICS,
     )
-    if any(int(counts.get(topic, -1)) != EXPECTED_FRAMES for topic in required):
+    if any(
+        int(counts.get(topic, -1)) != EXPECTED_FRAMES
+        for topic in required
+    ):
         failures.append("capture_topic_accounting")
     if int(counts.get("/clock", 0)) <= 0:
         failures.append("capture_clock_missing")
+    if capture.get("frozen_sets") != {
+        "S_all": EXPECTED_FRAMES,
+        "S_ref": EXPECTED_S_REF,
+        "S_meas": EXPECTED_S_MEAS,
+    }:
+        failures.append("capture_frozen_scan_sets")
     return failures
 
 
@@ -279,16 +386,31 @@ def _check_replay(replay: Mapping[str, Any] | None) -> list[str]:
     ):
         failures.append("replay_time_slow_full_semantics")
     loop = _mapping(replay.get("loop") or {}, "replay.loop")
+    expected_loop_forward_resets = (
+        EXPECTED_LOOP_EPOCHS * EXPECTED_FORWARD_GAP_RESETS
+    )
+    expected_backward_resets = EXPECTED_LOOP_EPOCHS - 1
     if not (
-        int(loop.get("frame_count", -1)) == EXPECTED_FRAMES * 4
-        and int(loop.get("epoch_count", -1)) == 4
-        and loop.get("epoch_lengths") == [EXPECTED_FRAMES] * 4
-        and int(loop.get("reset_counter_final", -1)) == 3
-        and loop.get("epoch_reconfirmed") == [True] * 4
+        int(loop.get("frame_count", -1))
+        == EXPECTED_FRAMES * EXPECTED_LOOP_EPOCHS
+        and int(loop.get("epoch_count", -1)) == EXPECTED_LOOP_EPOCHS
+        and loop.get("epoch_lengths")
+        == [EXPECTED_FRAMES] * EXPECTED_LOOP_EPOCHS
+        and loop.get("epoch_forward_gap_counts")
+        == [EXPECTED_FORWARD_GAP_RESETS] * EXPECTED_LOOP_EPOCHS
+        and int(loop.get("forward_gap_resets_final", -1))
+        == expected_loop_forward_resets
+        and int(loop.get("backward_time_resets_final", -1))
+        == expected_backward_resets
+        and int(loop.get("reset_counter_final", -1))
+        == expected_backward_resets
+        and loop.get("epoch_reconfirmed")
+        == [True] * EXPECTED_LOOP_EPOCHS
         and loop.get("epoch_stamp_sha256")
-        == [EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256] * 4
+        == [EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256]
+        * EXPECTED_LOOP_EPOCHS
         and loop.get("epoch_track_semantic_sequence_sha256")
-        == [formal_semantic_sha256] * 4
+        == [formal_semantic_sha256] * EXPECTED_LOOP_EPOCHS
     ):
         failures.append("replay_time_loop_exact_four_epochs")
     if replay.get("accepted") is not True:
@@ -512,6 +634,8 @@ def assess(
         "formal_capture": {
             "bag": capture.get("output_bag"),
             "frames": EXPECTED_FRAMES,
+            "windows": EXPECTED_WINDOWS,
+            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
             "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
         },
         "scan_sets": evaluation.get("scan_sets"),

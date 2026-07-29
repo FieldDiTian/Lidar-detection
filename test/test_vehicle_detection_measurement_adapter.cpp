@@ -78,6 +78,8 @@ PointCloud2 exact_stage_b_cloud(std::uint32_t width = 2U) {
     write_value(cloud, index, 32U,
                 static_cast<float>(0.1 + static_cast<double>(index)));
     write_value(cloud, index, 40U, static_cast<std::int32_t>(100 + index));
+    write_value(cloud, index, 44U,
+                static_cast<std::uint32_t>(20U + index));
   }
   return cloud;
 }
@@ -90,9 +92,11 @@ TEST(VehicleDetectionMeasurementAdapter,
   EXPECT_DOUBLE_EQ(measurements[0].x, 10.25);
   EXPECT_DOUBLE_EQ(measurements[0].y, -2.5);
   EXPECT_EQ(measurements[0].source_index, 0);
+  EXPECT_EQ(measurements[0].point_count, 20U);
   EXPECT_DOUBLE_EQ(measurements[1].x, 11.25);
   EXPECT_DOUBLE_EQ(measurements[1].y, -3.5);
   EXPECT_EQ(measurements[1].source_index, 1);
+  EXPECT_EQ(measurements[1].point_count, 21U);
 }
 
 TEST(VehicleDetectionMeasurementAdapter,
@@ -140,6 +144,22 @@ TEST(VehicleDetectionMeasurementAdapter,
   EXPECT_DOUBLE_EQ(a[0].x, b[0].x);
   EXPECT_DOUBLE_EQ(a[0].y, b[0].y);
   EXPECT_EQ(a[0].source_index, b[0].source_index);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     PropagatesPointCountWithoutApplyingAMinimumPointGate) {
+  auto cloud = exact_stage_b_cloud(1U);
+  write_value(cloud, 0U, 44U, std::uint32_t{1U});
+  auto measurements = VehicleDetectionMeasurementAdapter{}.adapt(cloud);
+  ASSERT_EQ(measurements.size(), 1U);
+  EXPECT_EQ(measurements[0].point_count, 1U);
+
+  // Zero is impossible for a real Stage B cluster, but the adapter still
+  // treats point_count as uncertainty metadata rather than a classifier.
+  write_value(cloud, 0U, 44U, std::uint32_t{0U});
+  measurements = VehicleDetectionMeasurementAdapter{}.adapt(cloud);
+  ASSERT_EQ(measurements.size(), 1U);
+  EXPECT_EQ(measurements[0].point_count, 0U);
 }
 
 TEST(VehicleDetectionMeasurementAdapter,

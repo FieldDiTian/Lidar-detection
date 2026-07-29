@@ -13,18 +13,27 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from run_stage_c_windows import (
+    DEFAULT_STAGE_B_CONTRACT,
     DEFAULT_OUTPUT_TOPICS,
     EXPECTED_FORWARD_GAP_RESETS,
     EXPECTED_FRAMES,
+    EXPECTED_FRAMES_PER_WINDOW,
     EXPECTED_S_MEAS_BY_WINDOW,
     EXPECTED_S_REF_BY_WINDOW,
+    EXPECTED_STAGE_B_AGGREGATE_SHA256,
+    EXPECTED_STAGE_B_BAG_RELATIVE_PATH,
+    EXPECTED_STAGE_B_EVALUATION_RELATIVE_PATH,
+    EXPECTED_STAGE_B_MANIFEST_RELATIVE_PATH,
     EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    EXPECTED_WINDOWS,
+    STAGE_B_CONTRACT_PROFILES,
     ContractError,
     bag_file_identity,
     build_replay_plan,
     main,
     metadata_topic_counts,
     validate_capture_role,
+    validate_stage_b_artifact_paths,
     validate_stage_b_contract,
     validate_tracker_invocation,
     verify_bag_identity,
@@ -32,16 +41,8 @@ from run_stage_c_windows import (
 )
 
 
-MANIFEST_PATH = (
-    ROOT
-    / "stage_b_artifacts"
-    / "stage_b_f1dbd7f_sdk128_formal960_v2_result_manifest.json"
-)
-EVALUATION_PATH = (
-    ROOT
-    / "stage_b_artifacts"
-    / "stage_b_f1dbd7f_sdk128_formal960_v2_evaluation.json"
-)
+MANIFEST_PATH = ROOT / EXPECTED_STAGE_B_MANIFEST_RELATIVE_PATH
+EVALUATION_PATH = ROOT / EXPECTED_STAGE_B_EVALUATION_RELATIVE_PATH
 pytestmark = pytest.mark.skipif(
     not (MANIFEST_PATH.is_file() and EVALUATION_PATH.is_file()),
     reason=(
@@ -62,15 +63,18 @@ def test_frozen_stage_b_contract_is_exact() -> None:
     manifest, evaluation = load_inputs()
     contract = validate_stage_b_contract(manifest, evaluation)
 
+    assert contract["contract_profile"] == DEFAULT_STAGE_B_CONTRACT
+    assert contract["evidence_scope"] == "SEALED_ACCEPTANCE_INPUT"
+    assert contract["formal_acceptance_eligible"] is True
     assert contract["sets"] == {
-        "S_all": 960,
-        "S_ref": 808,
-        "S_meas": 379,
+        "S_all": 600,
+        "S_ref": 588,
+        "S_meas": 392,
     }
-    assert len(contract["windows"]) == 8
+    assert len(contract["windows"]) == EXPECTED_WINDOWS == 5
     assert [window["frame_count"] for window in contract["windows"]] == [
-        120
-    ] * 8
+        EXPECTED_FRAMES_PER_WINDOW
+    ] * EXPECTED_WINDOWS
     assert tuple(
         window["S_ref"] for window in contract["windows"]
     ) == EXPECTED_S_REF_BY_WINDOW
@@ -78,9 +82,79 @@ def test_frozen_stage_b_contract_is_exact() -> None:
         window["S_meas"] for window in contract["windows"]
     ) == EXPECTED_S_MEAS_BY_WINDOW
     assert len(contract["forward_gap_ns"]) == EXPECTED_FORWARD_GAP_RESETS
+    assert contract["result_binding"]["aggregate_sha256"] == (
+        EXPECTED_STAGE_B_AGGREGATE_SHA256
+    )
     assert contract["result_binding"]["semantic_stamp_sha256"] == (
         EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
     )
+    assert Path(manifest["result_bag"]["path"]).resolve() == (
+        ROOT / EXPECTED_STAGE_B_BAG_RELATIVE_PATH
+    ).resolve()
+
+
+@pytest.mark.parametrize(
+    "contract_name",
+    (
+        "development-formal8-v2",
+        "development-fresh5-v3",
+    ),
+)
+def test_allowlisted_development_contracts_are_exact_and_never_formal(
+    contract_name: str,
+) -> None:
+    profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    manifest_path = ROOT / profile.manifest_relative_path
+    evaluation_path = ROOT / profile.evaluation_relative_path
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    evaluation = json.loads(evaluation_path.read_text(encoding="utf-8"))
+
+    contract = validate_stage_b_contract(
+        manifest,
+        evaluation,
+        contract_name=contract_name,
+    )
+    assert contract["contract_profile"] == contract_name
+    assert contract["evidence_scope"] == "DEVELOPMENT_ONLY"
+    assert contract["development_only"] is True
+    assert contract["formal_acceptance_eligible"] is False
+    assert contract["sets"] == {
+        "S_all": profile.frames,
+        "S_ref": profile.s_ref,
+        "S_meas": profile.s_meas,
+    }
+    assert tuple(
+        window["S_ref"] for window in contract["windows"]
+    ) == profile.s_ref_by_window
+    assert tuple(
+        window["S_meas"] for window in contract["windows"]
+    ) == profile.s_meas_by_window
+
+    with pytest.raises(ContractError, match="binding differs"):
+        validate_stage_b_contract(manifest, evaluation)
+
+    bag = ROOT / profile.bag_relative_path
+    plan = build_replay_plan(
+        stage_b_bag=bag,
+        manifest=manifest,
+        evaluation=evaluation,
+        output_bag=ROOT / "stage_c_artifacts" / "not_created",
+        output_topics=DEFAULT_OUTPUT_TOPICS,
+        contract_name=contract_name,
+    )
+    assert plan["evidence_scope"] == "DEVELOPMENT_ONLY"
+    assert plan["development_only"] is True
+    assert plan["formal_acceptance_eligible"] is False
+    assert plan["accepted_for_evaluation"] is False
+    assert plan["expected"]["frames"] == profile.frames
+    assert plan["expected"]["windows"] == profile.windows
+
+    with pytest.raises(ContractError, match="path is not allowlisted"):
+        validate_stage_b_artifact_paths(
+            contract_name=contract_name,
+            repository=ROOT,
+            stage_b_bag=ROOT / EXPECTED_STAGE_B_BAG_RELATIVE_PATH,
+        )
 
 
 @pytest.mark.parametrize(
@@ -94,7 +168,7 @@ def test_frozen_stage_b_contract_is_exact() -> None:
         ),
         (
             lambda manifest, evaluation: evaluation["scan_sets"]["S_ref"].__setitem__(
-                "scans", 807
+                "scans", 587
             ),
             "frozen Stage-B sets differ",
         ),
@@ -130,7 +204,10 @@ def test_plan_is_explicitly_not_acceptance() -> None:
     assert plan["accepted_for_evaluation"] is False
     assert plan["stage_c_accepted"] is False
     assert plan["expected"]["frames"] == EXPECTED_FRAMES
-    assert plan["expected"]["forward_gap_resets"] == 7
+    assert (
+        plan["expected"]["forward_gap_resets"]
+        == EXPECTED_FORWARD_GAP_RESETS
+    )
     assert tuple(plan["expected"]["output_topics"]) == (
         "/lidar_detection/tracked_vehicles",
         "/lidar_detection/tracked_vehicles_all",
@@ -162,6 +239,44 @@ def test_plan_only_cli_writes_not_run_artifact(tmp_path: Path) -> None:
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["execution_status"] == "NOT_RUN"
     assert report["accepted_for_evaluation"] is False
+
+
+@pytest.mark.parametrize(
+    "contract_name",
+    (
+        "development-formal8-v2",
+        "development-fresh5-v3",
+    ),
+)
+def test_development_plan_cli_is_permanently_non_formal(
+    tmp_path: Path,
+    contract_name: str,
+) -> None:
+    profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    output = tmp_path / f"{contract_name}.json"
+    code = main(
+        [
+            "--contract",
+            contract_name,
+            "--stage-b-bag",
+            str(ROOT / profile.bag_relative_path),
+            "--stage-b-manifest",
+            str(ROOT / profile.manifest_relative_path),
+            "--stage-b-evaluation",
+            str(ROOT / profile.evaluation_relative_path),
+            "--output-report",
+            str(output),
+            "--plan-only",
+        ]
+    )
+    assert code == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["contract_profile"] == contract_name
+    assert report["evidence_scope"] == "DEVELOPMENT_ONLY"
+    assert report["development_only"] is True
+    assert report["formal_acceptance_eligible"] is False
+    assert report["accepted_for_evaluation"] is False
+    assert report["stage_c_accepted"] is False
 
 
 def _metadata(count: int) -> dict:

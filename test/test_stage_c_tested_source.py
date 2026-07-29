@@ -17,6 +17,14 @@ from generate_stage_c_tested_source import (
     CANONICAL_TOPIC_TYPES,
     CAPTURE_EXPECTATIONS,
     DETECTION_POINT_FIELDS,
+    EXPECTED_FORWARD_GAP_RESETS,
+    EXPECTED_FRAMES,
+    EXPECTED_FRAMES_PER_WINDOW,
+    EXPECTED_S_MEAS,
+    EXPECTED_S_REF,
+    EXPECTED_STAGE_B_AGGREGATE_SHA256,
+    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    EXPECTED_WINDOWS,
     MINIMUM_REQUIRED_PATHS,
     OUTPUT_TOPICS,
     PASS_THROUGH_TOPICS,
@@ -103,6 +111,7 @@ def _fixture(tmp_path: Path) -> dict:
     }
     for label, bag in bags.items():
         _make_bag(bag, label)
+    stage_b_bag = Path("/fixture/stage_b").resolve()
     runtime_binding = {
         "binary_path": str(binary.absolute()),
         "binary_resolved_path": str(binary.resolve()),
@@ -162,7 +171,7 @@ def _fixture(tmp_path: Path) -> dict:
             "stamped_frame_topics": list(STAMPED_FRAME_TOPICS),
             "stamped_sequences_equal": True,
             "semantic_epoch_sha256": [
-                "fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d"
+                EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
             ]
             * repetitions,
             "clock_backward_jumps": repetitions - 1,
@@ -207,30 +216,28 @@ def _fixture(tmp_path: Path) -> dict:
             "output_bag": str(bag.resolve()),
             "runtime_binding": copy.deepcopy(runtime_binding),
             "input": {
-                "stage_b_bag": "/fixture/stage_b",
+                "stage_b_bag": str(stage_b_bag),
                 "result_binding": {
-                    "aggregate_sha256": (
-                        "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c"
-                    ),
+                    "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
                     "semantic_stamp_sha256": (
-                        "fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d"
+                        EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
                     ),
                 },
                 "frame_topic": INPUT_TOPIC,
                 "pass_through_topics": list(PASS_THROUGH_TOPICS),
             },
             "frozen_sets": {
-                "S_all": 960,
-                "S_ref": 808,
-                "S_meas": 379,
+                "S_all": EXPECTED_FRAMES,
+                "S_ref": EXPECTED_S_REF,
+                "S_meas": EXPECTED_S_MEAS,
             },
             "expected": {
-                "frames": 960,
-                "windows": 8,
-                "frames_per_window": 120,
-                "forward_gap_resets": 7,
+                "frames": EXPECTED_FRAMES,
+                "windows": EXPECTED_WINDOWS,
+                "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
+                "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
                 "semantic_stamp_sha256": (
-                    "fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d"
+                    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
                 ),
                 "output_topics": list(OUTPUT_TOPICS),
                 "repetitions": repetitions,
@@ -251,7 +258,7 @@ def _fixture(tmp_path: Path) -> dict:
                 "playback_rate": contract["playback_rate"],
                 "repetitions": repetitions,
                 "player_delay_s": 2.0,
-                "expected_frames_per_repetition": 960,
+                "expected_frames_per_repetition": EXPECTED_FRAMES,
                 "expected_capture_frames": frames,
             },
             "output_bag_identity": bag_identity(bag),
@@ -273,8 +280,62 @@ def _fixture(tmp_path: Path) -> dict:
             label: str(path.resolve()) for label, path in bags.items()
         },
     }
+    stage_b_counts = {
+        topic: EXPECTED_FRAMES
+        for topic in (INPUT_TOPIC, *PASS_THROUGH_TOPICS)
+    }
+    stage_b_acceptance = {
+        "schema_version": 2,
+        "stage": "B - Vehicle Detection and Pose Estimation",
+        "engineering_checkpoint_passed": True,
+        "commit_allowed": True,
+        "capture_report": {
+            "schema_version": 1,
+            "artifact_kind": "stage_b_window_replay_capture_report",
+            "accepted": True,
+            "capture_completed": True,
+            "execution_status": "CAPTURE_COMPLETE",
+            "output_bag": str(stage_b_bag),
+            "windows": [
+                {"index": index} for index in range(EXPECTED_WINDOWS)
+            ],
+            "topic_counts": stage_b_counts,
+        },
+        "result_manifest": {
+            "schema_version": 1,
+            "artifact_kind": "stage_b_canonical_result_manifest",
+            "accepted": True,
+            "result_bag": {
+                "path": str(stage_b_bag),
+                "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
+            },
+            "result_binding": {
+                "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
+                "semantic_stamp_sha256": (
+                    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+                ),
+            },
+            "semantic_contract": {
+                "accepted": True,
+                "frame_count": EXPECTED_FRAMES,
+                "expected_frame_count": EXPECTED_FRAMES,
+                "expected_window_count": EXPECTED_WINDOWS,
+                "expected_frames_per_window": (
+                    EXPECTED_FRAMES_PER_WINDOW
+                ),
+                "semantic_stamp_sha256": (
+                    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+                ),
+                "windows": [
+                    {"frame_count": EXPECTED_FRAMES_PER_WINDOW}
+                    for _ in range(EXPECTED_WINDOWS)
+                ],
+                "topic_counts": stage_b_counts,
+            },
+        },
+    }
     values = {
-        "stage_b_acceptance": {"kind": "stage_b"},
+        "stage_b_acceptance": stage_b_acceptance,
         "formal_capture": captures["formal"],
         "slow_capture": captures["slow"],
         "loop_capture": captures["loop"],
@@ -329,9 +390,41 @@ def test_generator_is_reproducible_and_self_verifying(tmp_path: Path) -> None:
         "all_capture_runtime_bindings_identical": True,
         "all_capture_output_bag_identities_match_live": True,
         "all_capture_content_contracts_verified": True,
+        "stage_b_sealed_contract_verified": True,
+        "all_capture_inputs_match_stage_b_acceptance": True,
         "evaluation_uses_formal_capture": True,
         "replay_inputs_match_capture_bags": True,
     }
+
+
+def test_checkpoint_commit_may_change_head_when_source_hashes_stay_exact(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    manifest = fixture["manifest"]
+    repository = fixture["repository"]
+
+    # The evidence is necessarily captured before its checkpoint commit.
+    # Advancing HEAD with a file outside the bound behavior surface must not
+    # invalidate the still-identical source, binary, config, bags, or reports.
+    marker = repository / "README.md"
+    marker.write_text("checkpoint commit marker\n", encoding="utf-8")
+    subprocess.run(("git", "add", "README.md"), cwd=repository, check=True)
+    subprocess.run(
+        ("git", "commit", "-qm", "checkpoint"),
+        cwd=repository,
+        check=True,
+    )
+    assert subprocess.run(
+        ("git", "rev-parse", "HEAD"),
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip() != manifest["git_head"]
+    assert verify_manifest(
+        manifest, expected_repository=repository
+    ) == []
 
 
 def test_missing_manifest_entry_and_new_source_are_rejected(
@@ -453,7 +546,7 @@ def test_capture_runtime_binding_omission_or_mismatch_blocks_generation(
         (
             "formal_capture",
             lambda value: value["topic_counts"].__setitem__(
-                OUTPUT_TOPICS[0], 959
+                OUTPUT_TOPICS[0], EXPECTED_FRAMES - 1
             ),
             "formal capture topic counts differ",
         ),
@@ -471,6 +564,13 @@ def test_capture_runtime_binding_omission_or_mismatch_blocks_generation(
             ),
             "formal capture output bag identity differs",
         ),
+        (
+            "formal_capture",
+            lambda value: value["input"].__setitem__(
+                "stage_b_bag", "/fixture/legacy_stage_b"
+            ),
+            "formal Stage-B input bag differs from acceptance",
+        ),
     ],
 )
 def test_capture_role_rate_count_content_and_bag_tamper_fail_closed(
@@ -485,6 +585,30 @@ def test_capture_role_rate_count_content_and_bag_tamper_fail_closed(
     mutation(value)
     _write_json(path, value)
     with pytest.raises(ManifestError, match=match):
+        build_manifest(**fixture["arguments"])
+
+
+def test_legacy_stage_b_summary_cannot_seed_tested_source(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"]["stage_b_acceptance"]
+    _write_json(
+        path,
+        {
+            "schema_version": 2,
+            "report_kind": "stage_b_compact_acceptance_summary",
+            "engineering_checkpoint_passed": True,
+            "commit_allowed": True,
+            "formal_replay": {
+                "frames": 960,
+                "windows": 8,
+            },
+        },
+    )
+    with pytest.raises(
+        ManifestError, match="Stage-B combined acceptance status differs"
+    ):
         build_manifest(**fixture["arguments"])
 
 

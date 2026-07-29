@@ -453,10 +453,18 @@ horizon. The implementation discloses rather than hides those choices:
   the straight-motion limit and its Jacobian near zero;
 - Table I Q is treated as the 50 ms increment used in the paper's 20 Hz
   experiment and is scaled linearly with elapsed sensor time;
-- the position gate is chi-square(2) at 99%, squared Mahalanobis distance
-  `9.210340371976184`;
+- the Laguna position gate is the development-selected chi-square(2) 95%
+  squared Mahalanobis distance `5.991464547107979`. The library's conservative
+  no-YAML default remains 99%; the accepted Laguna config is explicit;
 - feasible normalized Mahalanobis costs plus explicit dummy rows/columns are
   solved globally by Hungarian/Munkres assignment;
+- Stage B `point_count` is used only to scale the covariance of an
+  already-associated Kalman update as
+  `R_update = R_paper * clamp(20 / point_count, 0.2, 4.0)`. Association,
+  bootstrap residual checks, and eligibility keep the unscaled paper
+  `Rdiag=[5,5]`. This truth-independent uncertainty adapter is a disclosed
+  Laguna extension selected on development cohorts, not a paper parameter or
+  a minimum-return classifier;
 - a new track obtains speed/course only after at least five contiguous
   position observations spanning at least `0.3 s`. A two-dimensional
   Theil-Sen fit is checked sample-by-sample with the same `Rdiag` and
@@ -479,6 +487,14 @@ it publishes one empty cleanup cloud and stays silent until another
 measurement. Timer predictions never advance the filter, M/N history, or the
 one-output-per-input acceptance count.
 
+The paper-aligned confirmed stream necessarily pays the `Mc=6` birth delay.
+For operator visualization, a separate truth-free UI stream publishes only
+tracks associated in the current Stage B frame. It exposes a tentative
+position from the first hit, prints `TENTATIVE speed=pending`, and draws no
+velocity arrow until the five-position kinematic bootstrap succeeds. It
+suppresses coasting ghosts but does not alter association, the EKF, the M/N
+lifecycle, canonical outputs, or acceptance metrics.
+
 Laguna remains open world in Stage C. `/transponder/in` and its one-for-one
 `/perception/tracked_objects` conversion identify id=10 for offline Figure
 11/12 association and a reference-only Foxglove overlay. They are never
@@ -486,16 +502,26 @@ tracker inputs. A confirmed track without an id=10 match may be a target
 fragment, another racer, the uninstrumented Tesla Cybertruck, clutter, or a
 false track; its semantic class is unresolved.
 
-The paper publishes Figure 12 distributions but no `3 m` position-p95 or
-`3 m/s` velocity-p95 limit. It also explicitly states that its EKF tuning
-sacrifices x/y precision for smooth velocity. Those project p95 targets and
-the “tracking p95 no worse than raw measurement” comparison therefore remain
-visible Section V comparison checks, not paper requirements and not Stage C
-engineering blockers. Engineering acceptance still requires real-bag
-accounting, initialized confirmed tracks, M/N persistence, ID continuity,
-median position/velocity checks, latency, exact slow-rate equivalence, four
-replay epochs, and source/binary/config/artifact binding. A comparison
-shortfall remains `COMPARISON_SHORTFALL`; it is never relabelled `PASS`.
+The paper publishes Figure 12 distributions but no `3 m` position-p95,
+`3 m/s` velocity-p95, or global `P_confirmed >= P_detection` limit. It also
+explicitly states that its EKF tuning sacrifices x/y precision for smooth
+velocity. Those project p95 targets, the “tracking p95 no worse than raw
+measurement” comparison, and raw tracking-versus-detection probability
+therefore remain visible Section V comparison checks, not paper requirements
+and not Stage C engineering blockers. Engineering acceptance still requires
+real-bag accounting, initialized confirmed tracks, observed M/N persistence,
+ID continuity, median position/velocity checks, latency, exact slow-rate
+equivalence, four replay epochs, and source/binary/config/artifact binding.
+A comparison shortfall remains `COMPARISON_SHORTFALL`; it is never relabelled
+`PASS`.
+
+The sealed evidence is split into five deliberately disjoint replay windows.
+Each reset makes a confirmed-only stream pay the paper's first `Mc-1=5`
+measurement hits again. The raw probability remains unmodified. An additional
+offline diagnostic defines `W` as the first five Stage B target measurements
+in each reset window and reports probabilities on `S_ref \ W`; it is labelled
+post-sealed, comparison-only, and non-gating. It must not be substituted for a
+preregistered engineering threshold.
 
 Paper Results targets are comparison targets, not automatic Laguna claims:
 

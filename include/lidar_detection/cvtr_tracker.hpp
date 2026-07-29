@@ -20,6 +20,9 @@ struct CvtrMeasurement {
   double x{0.0};
   double y{0.0};
   std::int32_t source_index{-1};
+  // Stage B cluster support metadata. It changes only the covariance of an
+  // already-associated position update; it is not a classifier or gate.
+  std::uint32_t point_count{0U};
 };
 
 struct CvtrTrackerConfig {
@@ -32,9 +35,19 @@ struct CvtrTrackerConfig {
   double process_noise_reference_period_s{0.05};
   // Paper Table I, in measurement order [x, y].
   std::array<double, 2U> measurement_noise_diagonal{5.0, 5.0};
+  // Project extension: adapt only the covariance of an assigned Kalman
+  // measurement update by
+  // clamp(reference_count / point_count, minimum_scale, maximum_scale).
+  // Association, Mahalanobis gating, and bootstrap residual checks continue
+  // to use the unscaled paper Table I R above.
+  bool point_count_measurement_noise_enabled{true};
+  std::size_t point_count_reference_count{20U};
+  double point_count_minimum_noise_scale{0.2};
+  double point_count_maximum_noise_scale{4.0};
 
   // The paper specifies a Mahalanobis gate but does not publish its value.
-  // 9.21034 is the disclosed project choice: chi-square(2), 99 percent.
+  // 9.21034 is the conservative library default: chi-square(2), 99 percent.
+  // The Laguna runtime config explicitly overrides it with its validated gate.
   double mahalanobis_gate_squared{9.210340371976184};
 
   // Paper Table I M/N management parameters.
@@ -167,6 +180,8 @@ class CvtrTracker {
   void predict_track(Track &track, double stamp_s) const;
   double innovation_squared(const Track &track,
                             const CvtrMeasurement &measurement) const;
+  [[nodiscard]] double measurement_update_noise_scale(
+      const CvtrMeasurement &measurement) const;
   void update_track(Track &track, const CvtrMeasurement &measurement,
                     double innovation_squared) const;
   bool try_initialize_kinematics(Track &track) const;

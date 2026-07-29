@@ -3,9 +3,9 @@
 
 Three captures are required:
 
-* ``formal``: the canonical 960 Stage-B semantic frames, including seven
+* ``formal``: the canonical 600 Stage-B semantic frames, including four
   large forward gaps that must reset the tracker before the next update;
-* ``slow``: the same 960-frame input at a slow wall replay rate, which must
+* ``slow``: the same 600-frame input at a slow wall replay rate, which must
   produce the same semantic stamps and confirmed track IDs; and
 * ``loop``: at least four temporal epochs with three internal backward jumps.
 
@@ -28,9 +28,11 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from run_stage_c_windows import (
+    CAPTURE_ROLE_REPETITIONS,
     EXPECTED_FORWARD_GAP_RESETS,
     EXPECTED_FRAMES,
     EXPECTED_FRAMES_PER_WINDOW,
+    EXPECTED_STAGE_B_AGGREGATE_SHA256,
     EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
     EXPECTED_WINDOWS,
     WINDOW_GAP_NS,
@@ -43,6 +45,9 @@ from evaluate_stage_c_tracking import decode_track_cloud
 SCHEMA_VERSION = 1
 ARTIFACT_KIND = "stage_c_replay_time_audit"
 CAPTURE_KIND = "stage_c_replay_capture"
+EXPECTED_LOOP_EPOCHS = CAPTURE_ROLE_REPETITIONS[
+    "replay_time_loop_audit"
+]
 
 CLOCK_TOPIC = "/clock"
 TRACK_TOPIC = "/lidar_detection/tracked_vehicles"
@@ -452,7 +457,7 @@ def audit_replay_time(
     slow_capture: Mapping[str, Any],
     loop_capture: Mapping[str, Any],
     *,
-    minimum_loop_epochs: int = 4,
+    minimum_loop_epochs: int = EXPECTED_LOOP_EPOCHS,
 ) -> dict[str, Any]:
     formal = normalize_capture(formal_capture, "formal")
     slow = normalize_capture(slow_capture, "slow")
@@ -679,6 +684,21 @@ def audit_replay_time(
         [EXPECTED_FRAMES] * minimum_loop_epochs,
         epoch_lengths == [EXPECTED_FRAMES] * minimum_loop_epochs,
     )
+    epoch_forward_gap_counts = [
+        len(
+            _forward_gap_indices(
+                [frame["stamp_ns"] for frame in epoch]
+            )
+        )
+        for epoch in epochs
+    ]
+    check(
+        "loop_each_epoch_forward_gap_count",
+        epoch_forward_gap_counts,
+        [EXPECTED_FORWARD_GAP_RESETS] * minimum_loop_epochs,
+        epoch_forward_gap_counts
+        == [EXPECTED_FORWARD_GAP_RESETS] * minimum_loop_epochs,
+    )
     epoch_stamp_hashes = [
         semantic_stamp_sha256([frame["stamp_ns"] for frame in epoch])
         for epoch in epochs
@@ -738,7 +758,9 @@ def audit_replay_time(
         loop_reset_reasons
         == ["backward_sensor_stamp"] * len(frame_backward),
     )
-    expected_loop_large_gaps = len(epochs) * EXPECTED_FORWARD_GAP_RESETS
+    expected_loop_large_gaps = (
+        minimum_loop_epochs * EXPECTED_FORWARD_GAP_RESETS
+    )
     check(
         "loop_forward_reset_counter",
         _counter_final(loop, "large_gap_resets"),
@@ -800,9 +822,7 @@ def audit_replay_time(
             "ROSBAG_AUDITED" if real_rosbag_evidence else "FIXTURE_ONLY"
         ),
         "result_binding": {
-            "aggregate_sha256": (
-                "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c"
-            ),
+            "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
             "semantic_stamp_sha256": (
                 EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
             ),
@@ -822,7 +842,8 @@ def audit_replay_time(
                 "state, covariance, lifecycle, and counter payloads"
             ),
             "loop_equivalence": (
-                "exactly four 960-frame formal stamp sequences and full "
+                f"exactly {minimum_loop_epochs} {EXPECTED_FRAMES}-frame "
+                "formal stamp sequences and full "
                 "track semantics after normalizing only track_epoch"
             ),
         },
@@ -853,11 +874,16 @@ def audit_replay_time(
             "clock_backward_indices": clock_backward,
             "epoch_count": len(epochs),
             "epoch_lengths": epoch_lengths,
+            "epoch_forward_gap_counts": epoch_forward_gap_counts,
             "epoch_stamp_sha256": epoch_stamp_hashes,
             "epoch_track_semantic_sequence_sha256": [
                 _frame_semantic_sequence_sha256(epoch) for epoch in epochs
             ],
             "epoch_reconfirmed": epoch_reconfirmed,
+            "forward_gap_resets_final": _counter_final(
+                loop, "large_gap_resets"
+            ),
+            "backward_time_resets_final": reset_final,
             "reset_counter_final": reset_final,
         },
         "inputs": {
@@ -874,7 +900,11 @@ def argument_parser() -> argparse.ArgumentParser:
         group = parser.add_mutually_exclusive_group(required=True)
         group.add_argument(f"--{name}-bag", type=Path)
         group.add_argument(f"--{name}-capture-json", type=Path)
-    parser.add_argument("--minimum-loop-epochs", type=int, default=4)
+    parser.add_argument(
+        "--minimum-loop-epochs",
+        type=int,
+        default=EXPECTED_LOOP_EPOCHS,
+    )
     parser.add_argument("--output", type=Path, required=True)
     return parser
 

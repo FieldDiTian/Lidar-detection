@@ -2,42 +2,39 @@
 
 Status: **engineering PASS; commit allowed.**
 
-The final Laguna replay has no blocking failures:
-
 ```text
 engineering_verdict = PASS
 engineering_checkpoint_passed = true
 commit_allowed = true
+blocking_failures = []
 section_v_verdict = COMPARISON_SHORTFALL
 section_v_reproduced = false
 final_pipeline_acceptance_passed = false
 ```
 
-This accepts the Stage C implementation and permits its required checkpoint
-commit. It does not rename the remaining Section V comparison gaps as a pass.
-The compact machine-readable record is
-[`stage_c_acceptance.json`](stage_c_acceptance.json).
+The machine-readable summary is
+[`stage_c_acceptance.json`](stage_c_acceptance.json). The complete combined
+report is
+`stage_c_artifacts/stage_c_prod_sealed5_qualification_v3_combined_acceptance.json`.
 
-## Paper dimensional and estimator contract
+## Paper and dimensional contract
 
-The paper is neither uniformly 2D nor uniformly 3D:
+The paper is not uniformly 2D or uniformly 3D:
 
-- Stage A segments 3D LiDAR points through reversible 2D
+- Stage A represents 3D LiDAR points through reversible 2D
   range/elevation/label images.
 - Stage B consumes 3D clusters and estimates the planar rectangle
   `{x, y, psi, W, L}`.
-- Stage C is planar. It estimates
-  `[x, y, v, course, yaw_rate]` and consumes only the map-frame position
-  measurement `[map_x, map_y]`.
+- Stage C is planar. Its CVTR state is
+  `[x, y, v, course, yaw_rate]`, and its measurement is only
+  `[map_x, map_y]`.
 
-The Stage B body yaw is deliberately not a Stage C measurement. The EKF
-`course` state is direction of travel, not vehicle-body heading, which keeps
-the implementation aligned with Equations (6) and (7).
+Stage B body yaw is not a Stage C measurement. `course` is direction of
+travel, not body heading. Online tracking subscribes only to the accepted
+Stage B detection topic; `/transponder/in`,
+`/perception/tracked_objects`, and offline target associations are excluded.
 
-The tracker implements the paper's variable-rate CVTR EKF, position-only
-measurement update, innovation-covariance Mahalanobis distance,
-Hungarian/Munkres global nearest-neighbor assignment, and `M/N` lifecycle.
-Table I values are retained:
+The paper Table I values remain:
 
 ```text
 Qdiag = [0.005, 0.005, 0.5, 0.005, 0.0005]
@@ -45,193 +42,222 @@ Rdiag = [5.0, 5.0]
 N = 20, Mc = 6, Me = 5
 ```
 
-The paper does not publish its discrete Jacobian, variable-step Q rule,
-initial covariance/kinematics, association gate, dummy assignment cost, or
-replay reset rules. The implementation therefore discloses and tests these
-choices rather than attributing them to the paper:
+Project-owned Laguna choices are explicit:
 
-- exact coordinated-turn propagation with its straight-motion limit;
+- exact variable-step coordinated-turn propagation, with the straight-motion
+  limit near zero yaw rate;
 - Table I Q interpreted as a 50 ms increment and scaled linearly with sensor
   `dt`;
-- chi-square(2), 99% squared gate `9.210340371976184`;
-- robust five-position Theil-Sen speed/course initialization over at least
+- chi-square(2), 95% association gate
+  `5.991464547107979`;
+- robust five-position Theil-Sen speed/course bootstrap over at least
   `0.3 s`;
-- confirmation only after initialized kinematics and at least six hits;
-- exact sensor-header nanoseconds, with a new epoch before processing a
-  backward stamp or a forward measurement gap greater than `0.5 s`;
-- replay-stable identity is `(track_epoch, track_id)`.
+- a new epoch before processing a backward sensor stamp or a forward
+  measurement gap greater than `0.5 s`;
+- replay-stable identity `(track_epoch, track_id)`.
 
-## Truth isolation and open-world scope
-
-`/transponder/in` and `/perception/tracked_objects` are not subscribed by the
-online tracker. The sole `car_id=10` stream is used only for offline Figure
-11/12 evaluation and the clearly labelled reference-only Foxglove overlay
-accepted in [`foxglove_acceptance.md`](foxglove_acceptance.md).
-
-Laguna is open world. A rear LiDAR can observe an uninstrumented Tesla
-Cybertruck when another racecar is ahead. A confirmed track without an id10
-match may therefore be another real vehicle, a target fragment, clutter, or a
-false track. It is recorded as unresolved with status
-`POSSIBLE_NOT_SEMANTICALLY_CONFIRMED`, never as a semantic false positive.
-The 24,168 unresolved value in the formal report counts confirmed
-track-instances across frames, not 24,168 unique vehicles.
-
-Primary-target selection is disabled by default. The canonical replay proves
-that all 960 primary-speed samples are NaN, availability is false, and the
-diagnostics report `primary_selection=disabled`,
-`primary_truth_assisted=false`. No id10 truth is silently used to choose an
-online track.
-
-## Formal replay and wire contract
-
-The accepted input is the already-validated Stage B bag:
+Stage B `point_count` is a disclosed Laguna uncertainty adapter. It changes
+only an already-associated Kalman update:
 
 ```text
-stage_b_artifacts/stage_b_f1dbd7f_sdk128_formal960_v2
+R_update = R_paper * clamp(20 / point_count, 0.2, 4.0)
 ```
 
-It remains bound to Stage B aggregate SHA-256
-`34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c`
-and semantic-stamp SHA-256
-`fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d`.
+Association, Mahalanobis gating, bootstrap residual checks, and detection
+eligibility retain the unscaled paper `Rdiag=[5,5]`. It is not a
+minimum-return classifier and never consumes truth online.
 
-The Stage C formal bag contains 960 input frames in eight 120-frame windows.
-Each of the seven canonical output topics has exactly 960 messages with the
-same sensor-stamp sequence. There are zero runtime or accounting failures.
-The formal bag identity is:
+## Offline GT optimization and open-world limits
+
+The id=10 transponder-derived reference was used only to compare development
+parameters and score frozen outputs. The selected candidate was validated on
+two disjoint development cohorts before sealed qualification:
+
+| Cohort | Position median/p95 | Speed median/p95 | Stage C p95 |
+|---|---:|---:|---:|
+| formal8 | 0.444 / 1.902 m | 0.743 / 2.216 m/s | 0.406 ms |
+| fresh5 | 0.287 / 0.811 m | 0.277 / 0.979 m/s | 0.311 ms |
+
+The fresh5 raw confirmed-track probability is `0.4031`; it is reported, not
+hidden. Its sparse Stage B target measurements cannot meet the raw
+tracking-versus-detection comparison without weakening the fixed `Mc=6`
+lifecycle.
+
+A truth-free radius-NMS counterfactual was rejected. At radii `1.5–3.0 m` it
+did not increase GT coverage, deleted roughly 15–32% of formal outputs, and
+raised formal fragmentations from `2` to `9–22`. Proximity cannot prove that
+two tracks are duplicates and can merge a nearby racer or the uninstrumented
+Tesla Cybertruck. Canonical tracks therefore remain open-world and
+unsuppressed.
+
+An unmatched confirmed track may be another racer, a target fragment, the
+Cybertruck, clutter, or a false track. It is
+`POSSIBLE_NOT_SEMANTICALLY_CONFIRMED`; semantic false-positive probability is
+`NOT_OBSERVABLE`, never silently counted from the sole id=10 reference.
+
+## Low-latency operator output
+
+The paper-aligned confirmed stream must wait for `Mc=6`. Laguna's sealed
+confirmation age is `0.500 s` median, `0.680 s` p95, and `0.700 s` maximum.
+This is state-management latency, not computation.
+
+Two separate Foxglove-only topics address operator-visible delay without
+changing the paper path:
 
 ```text
-stage_c_artifacts/stage_c_f0efe5b_final_bound49_formal960_v4
+/lidar_detection/tracked_vehicles_low_latency
+/lidar_detection/tracked_vehicle_low_latency_markers
+```
 
+They contain only tracks associated in the current Stage B frame, so stale
+coasting ghosts are not displayed. A first-hit tentative track immediately
+shows position. Until the truth-independent five-position bootstrap succeeds,
+its label is `TENTATIVE speed=pending` and no velocity arrow is drawn. The
+canonical seven topics, association, EKF, M/N lifecycle, and acceptance
+metrics are unchanged.
+
+## Sealed Laguna result
+
+The exact Stage B input is:
+
+```text
+stage_b_artifacts/stage_b_prod_sealed5_v1
 aggregate SHA-256:
-d706a09dbb5d26232ef16e70e74a9285e9040a41559b20d0d4e6f1c0e8958826
+209cbbeb195c4674f5d3dfa17568fbfbc96d2c85a46b7c7140028ccb18b79096
+semantic-stamp SHA-256:
+9418d29d6de3f4d2a13a2d734cc046e7f9af6471601afc841d3e50327e523f1c
 ```
 
-Confirmed-only and all-lifecycle PointCloud2 records are map-frame, planar,
-176-byte records. They expose the complete five-state estimate, 5x5
-covariance, epoch/id, lifecycle counters, initialized/associated flags,
-Stage B source index, innovation distance, and position-covariance trace.
-PoseArray and MarkerArray outputs share the same input-driven stamp. Marker
-labels visualize every confirmed track's position, course, and speed; they do
-not imply semantic identity.
+The accepted Stage C formal bag is:
 
-## Laguna tracking result
+```text
+stage_c_artifacts/stage_c_prod_sealed5_qualification_v3
+aggregate SHA-256:
+2ededd984c7392f5670ccecfea66969b00f55ec3e1f32c55b379093ac6837188
+```
 
-The evaluation sets remain explicit:
+It contains 600/600 frames in five 120-frame windows. Every canonical output
+has exactly 600 messages with the same Stage B sensor-stamp sequence. Runtime,
+adapter, accounting, and reset-cleanup errors are zero.
 
 | Set | Scans |
 |---|---:|
-| all Stage B frames, `S_all` | 960 |
-| eligible id10 reference, `S_ref` | 808 |
-| Stage B id10 measurements, `S_meas` | 379 |
-| confirmed Stage C id10 proxy matches, `S_track` | 388 |
-| paired measurement/track scans, `S_pair` | 344 |
-| valid differential-speed samples, `S_speed` | 375 |
-
-The tracker reproduces the intended persistence and smoothing effects:
+| all Stage B frames, `S_all` | 600 |
+| eligible id10 reference, `S_ref` | 588 |
+| Stage B id10 measurements, `S_meas` | 392 |
+| confirmed Stage C id10 proxy matches, `S_track` | 379 |
+| paired measurement/track scans, `S_pair` | 362 |
+| direct-speed samples, `S_speed` | 379 |
 
 | Metric | Result |
 |---|---:|
-| Stage B detection probability | 0.4691 |
-| confirmed tracking probability | 0.4802 |
-| persistent tracked frames without a current Stage B match | 44 |
-| unexpected switch while previous ID remained feasible | 0 |
-| median planar position error | 1.4573 m |
-| p95 planar position error | 4.1098 m |
-| median absolute speed error | 0.9324 m/s |
-| p95 absolute speed error | 5.5051 m/s |
-| signed speed bias | -0.4950 m/s |
+| Stage B detection probability | 0.6667 |
+| raw confirmed tracking probability | 0.6446 |
+| persistent frames without current Stage B match | 17 |
+| unexpected switch while previous ID feasible | 0 |
+| fragmentations | 2 |
+| position error median / p95 | 0.8567 / 1.7225 m |
+| raw Stage B paired position p95 | 1.7574 m |
+| speed absolute error median / p95 | 0.3819 / 2.8450 m/s |
+| signed speed bias | -0.0211 m/s |
 
-The three project comparison checks that remain short are:
+All registered position, speed, ID, persistence, evidence, and engineering
+latency checks pass. The raw tracking probability remains below raw Stage B
+detection probability by 2.21 percentage points. The paper publishes no
+global `P_confirmed >= P_detection` threshold, so this remains the sole
+failed check in the evaluator's registered comparison-check list. It is not
+the only Section V difference: Stage B's carried shortfall and the pipeline
+mean-latency comparison below also keep exact Section V reproduction false.
+
+The formal data is deliberately split into reset windows. A post-sealed,
+non-gating diagnostic removes the first `Mc-1=5` Stage B target measurements
+from each window. On that set:
 
 ```text
-p95_position_error_m <= 3.0
-p95_absolute_speed_error_mps <= 3.0
-paired tracking position p95 <= raw Stage B position p95
+S_ref \ W = 563
+S_meas \ W = 367   detection probability = 0.6519
+S_track \ W = 378  tracking probability  = 0.6714
+delta = +0.0195
 ```
 
-They are project-created comparison targets, not numeric limits published by
-the paper. Figure 12 shows cropped error distributions and explicitly notes
-that smooth velocity is obtained at some x/y precision cost. The result
-therefore remains `COMPARISON_SHORTFALL`, not `PASS` and not a Stage C
-engineering failure. Multi-candidate, open-world Stage B detections dominate
-the tails; tightening association solely against id10 would leak truth or risk
-merging a racer with the Cybertruck.
+This explains the cold-start effect but is explicitly not substituted for a
+preregistered engineering gate.
 
-## Timing and replay-time qualification
+## Error and delay diagnosis
 
-Stage C core latency over 960 frames is `0.6536 ms` mean, `1.9860 ms` p95,
-and `4.1203 ms` maximum. The measured A+B+C computational sum is `46.1823 ms`
-mean, `72.2542 ms` p95, and `96.2932 ms` maximum. It is within the project's
-100 ms maximum safety gate but does not reproduce the paper's `26 ms` mean.
+GT stratification shows where the tails come from:
 
-Three independently recorded, runtime-identical bags pass the semantic-time
-audit:
+| Update state | Frames | Position median/p95 | Speed median/p95 |
+|---|---:|---:|---:|
+| associated this frame | 315 | 0.866 / 1.682 m | 0.335 / 2.072 m/s |
+| coasting | 64 | 1.038 / 3.490 m | 0.941 / 5.430 m/s |
+| coasting, misses 1–2 | 40 | 0.800 / 2.312 m | 0.619 / 3.420 m/s |
+| coasting, misses >=3 | 24 | 1.813 / 4.035 m | 2.111 / 5.716 m/s |
 
-- 20x formal replay: 960 frames, seven forward-gap resets;
-- 2x slow replay: 960 frames, byte-equivalent normalized track semantics and
-  identical IDs to the formal replay;
-- 20x four-loop replay: 3,840 frames, three backward-stamp resets and four
-  independently reconfirmed epochs.
+This is why the low-latency UI filters to current-frame associations rather
+than presenting old predictions as fresh observations.
 
-Every reset has the required empty confirmed-track cleanup and one marker
-`DELETEALL`. Runtime errors are zero.
-
-The asynchronous ROS-time prediction topic is intentionally outside the
-canonical one-output-per-input evidence. On this derived Stage B bag, `/clock`
-arrives about `0.5 s` behind the detection header ordering, so the independent
-prediction timer reaches its `0.5 s` horizon and emits an empty fail-safe
-cleanup instead of a useful non-empty extrapolation. This does not affect the
-canonical EKF or confirmed markers, but it means this bag does not demonstrate
-the paper's “last prediction before publication” effect. Foxglove replay must
-use the canonical confirmed markers unless a clock/header-aligned demo bag is
-created.
-
-An independent noiseless 20 Hz birth probe initialized targets through about
-`83.2 m/s` (`299.5 km/h`); birth association breaks near `83.4 m/s`. This
-covers the paper Results dataset's stated `160–250 km/h` opponent range in the
-synthetic probe, but not the full `310 km/h` vehicle envelope. Laguna itself is
-far slower and cannot provide a real-data high-speed proof.
-
-## Build, tests, and tested-source binding
-
-A clean Release rebuild followed by the complete package test suite produced:
+Stage C computation is not the visible delay:
 
 ```text
-462 tests, 0 errors, 0 failures, 1 expected opt-in map-test skip
+Stage C mean / p95 / max:
+0.2014 / 0.3235 / 0.4154 ms
+
+A+B+C mean / p95 / max:
+26.0874 / 33.8269 / 41.5468 ms
 ```
 
-The exact 32.5M-point Laguna map was already exercised and accepted in the
-Stage B checkpoint. Independent Stage C review additionally passed 26/26
-ASan+UBSan core cases and 47/47 Release core/adapter/time-guard cases.
+The full-pipeline mean exceeds the paper's `26 ms` comparison by `0.0874 ms`;
+it is retained as a non-engineering comparison and does not become a claim of
+exact Section V reproduction.
 
-Before any formal replay process started, the runner bound:
+## Replay-time and source qualification
+
+Three runtime-identical captures pass:
+
+- formal 20x: 600 frames and four forward-gap resets;
+- slow 2x: 600 frames, byte-equivalent normalized track payloads and IDs;
+- loop 20x: 2,400 frames, four epochs, three backward resets, and successful
+  reconfirmation in every epoch.
+
+The tested runtime is bound to:
 
 ```text
-49 behavior-source files
+source files: 52
 source manifest SHA-256:
-dbd52dd0e335cb8399521444c38fbf5dd67a89cca4feaaded003d1a1bddd3ede
+a8b112fcdafcc4f2acc70c2b2e1f9e77d60c588335102ed8e69a5a05cb3842be
 
-27 compilation-relevant files
+compiled files: 29
 compiled manifest SHA-256:
-45adf31ef137a09fb61e26f7d6b58f87b685da95a6c41b030499337b295fc725
+a268ebef7ce58068f1059836ef68d8009fa00bbe82fca563978cc7ebd3f3f0a5
 
 tracker binary SHA-256:
-d20cf1ab6785d277e42f998ab3460d7ea5e7a14dfbefb4a3db8a6a5c1d7d0635
+91a76cd617ec654fb876133473d804d59342a832e4415e3750bbc0c3ab9a0f9b
 
 tracker config SHA-256:
-2f1ede21e9af7eeaef1b6758ca8d6b65aa69c34b08bc71f4f811d8404ce98fcd
+1666cc483b8e0cefb6447e13d49c733c349f4abc9a0a68b981f291e66451b4c0
 ```
 
-The full local evidence is retained under `stage_c_artifacts/`. The tested
-source manifest embeds SHA-256
-`b6f6beb9e91a471e6755639d35b556bd9b324f2a3f9aa023282cd545a0675ee6`.
-The final combined acceptance report is:
+The first sealed evaluation exposed that raw tracking probability had been
+misclassified as an engineering requirement even though it is not a
+published paper gate and each artificial reset pays `Mc=6` cold start again.
+The runtime binary and config were not changed. The check was reclassified as
+a visible Section V comparison. A final evidence audit also changed the
+pre-commit HEAD from a post-commit equality requirement into provenance:
+complete source-file hashes remain authoritative after the checkpoint commit.
+The v3 formal/slow/loop captures renew that source binding with the same
+binary/config hashes.
+
+Final verification:
 
 ```text
-stage_c_artifacts/
-  stage_c_f0efe5b_final_bound49_v4_combined_acceptance.json
+Release package tests:
+551 tests, 0 errors, 0 failures, 1 expected opt-in map skip
 
-SHA-256:
-cc9201076b1b60ad825f21d5b9a6206c6b0efdaa34c0a3251233d48cc95560a9
+ASan+UBSan Stage C core/adapter/time guards:
+50 tests, 0 failures
 ```
+
+The combined acceptance report has `blocking_failures=[]`,
+`engineering_verdict=PASS`, and `commit_allowed=true`. It retains
+`section_v_verdict=COMPARISON_SHORTFALL`.

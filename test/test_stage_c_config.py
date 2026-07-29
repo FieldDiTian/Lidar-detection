@@ -40,6 +40,12 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
         [0.005, 0.005, 0.5, 0.005, 0.0005]
     )
     assert tracker["measurement_noise_diagonal"] == pytest.approx([5.0, 5.0])
+    assert tracker["point_count_measurement_noise"] == {
+        "enabled": True,
+        "reference_count": 20,
+        "minimum_scale": pytest.approx(0.2),
+        "maximum_scale": pytest.approx(4.0),
+    }
     assert tracker["management_window"] == 20
     assert tracker["confirmation_hits"] == 6
     assert tracker["elimination_hits"] == 5
@@ -47,7 +53,7 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     # These are disclosed project choices, not values attributed to the paper.
     assert tracker["process_noise_reference_period_s"] == pytest.approx(0.05)
     assert tracker["mahalanobis_gate_squared"] == pytest.approx(
-        9.210340371976184
+        5.991464547107979
     )
     assert tracker["bootstrap_minimum_samples"] == 5
     assert tracker["bootstrap_maximum_samples"] >= 5
@@ -60,8 +66,18 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     )
 
     declared = _declared_parameters(node_source)
+    assert {
+        "tracker.point_count_measurement_noise.enabled",
+        "tracker.point_count_measurement_noise.reference_count",
+        "tracker.point_count_measurement_noise.minimum_scale",
+        "tracker.point_count_measurement_noise.maximum_scale",
+    }.issubset(declared)
     assert not any("heading" in name or "map_yaw" in name for name in declared)
     assert '"measurement_model", "MAP_XY_ONLY"' in node_source
+    assert '"association_measurement_noise",' in node_source
+    assert '"PAPER_BASE_R_UNSCALED"' in node_source
+    assert '"measurement_update_noise",' in node_source
+    assert '"POINT_COUNT_CLAMPED"' in node_source
     assert '"body_heading_measurement_used", "false"' in node_source
     assert '"cluster_label_used_as_track_id", "false"' in node_source
 
@@ -97,6 +113,12 @@ def test_canonical_and_debug_output_topics_have_separate_contracts(
         "all_tracks_topic": "/lidar_detection/tracked_vehicles_all",
         "poses_topic": "/lidar_detection/tracked_vehicle_poses",
         "markers_topic": "/lidar_detection/tracked_vehicle_markers",
+        "low_latency_tracks_topic": (
+            "/lidar_detection/tracked_vehicles_low_latency"
+        ),
+        "low_latency_markers_topic": (
+            "/lidar_detection/tracked_vehicle_low_latency_markers"
+        ),
         "prediction_topic": (
             "/lidar_detection/tracked_vehicles_prediction"
         ),
@@ -120,6 +142,13 @@ def test_canonical_and_debug_output_topics_have_separate_contracts(
         node_source
     )
     assert '"canonical_output_lifecycle", "CONFIRMED_ONLY"' in node_source
+    assert "select_low_latency_tracks(all_tracks)" in node_source
+    assert "track.associated_this_iteration" in node_source
+    assert '"low_latency_ui_only", "true"' in node_source
+    assert '"low_latency_truth_assisted", "false"' in node_source
+    assert (
+        '"low_latency_fresh", "associated-current-frame"' in node_source
+    )
     assert parameters["selection"]["primary_mode"] == "disabled"
     assert '"primary_truth_assisted", "false"' in node_source
 
@@ -134,6 +163,11 @@ def test_visualization_never_presents_course_as_body_heading(
     assert "stage_c_position_ring" in node_source
     assert "stage_c_velocity" in node_source
     assert "stage_c_speed_label" in node_source
+    assert "stage_c_low_latency_position_ring" in node_source
+    assert "stage_c_low_latency_velocity" in node_source
+    assert "stage_c_low_latency_state_label" in node_source
+    assert 'text << "TENTATIVE speed=pending"' in node_source
+    assert "if (track.kinematics_initialized)" in node_source
     assert "Marker::CUBE" not in node_source
     assert "vehicle_length_m" not in visualization
     assert "vehicle_width_m" not in visualization

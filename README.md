@@ -66,55 +66,31 @@ paper interpretation, measured Laguna input contract, known evidence gaps, and
 stage gates.
 
 Current status: **Stages A, B, and C have passed their separate engineering
-checkpoints.** Stage A's corrective decoded-input commit is `f1dbd7f`; Stage
-B's planar vehicle-detection commit is `f0efe5b`. Stage C's planar CVTR EKF,
-Mahalanobis/Hungarian association, M/N lifecycle, sensor-time reset contract,
-and canonical map-frame outputs pass the frozen Laguna replay and tested-source
-gates. See the [Stage A](docs/stage_a_acceptance.md),
+checkpoints.** Stage A's accepted corrective sequence ends at `f564c58`;
+Stage B's accepted optimized checkpoint is `bf61bd1`. Stage C's planar CVTR
+EKF, Mahalanobis/Hungarian association, M/N lifecycle, sensor-time reset
+contract, point-count update uncertainty, and canonical map-frame outputs pass
+the sealed Laguna replay and tested-source gates. See the
+[Stage A](docs/stage_a_acceptance.md),
 [Stage B](docs/stage_b_acceptance.md), and
 [Stage C](docs/stage_c_acceptance.md) acceptance records.
 
-The requested Foxglove panel and real replay/GUI verification have also
-passed; see the [Foxglove acceptance](docs/foxglove_acceptance.md). The final
-Section V comparison still remains honestly `COMPARISON_SHORTFALL`: tracking
-persistence and median position/speed effects are present, but the
-project-created p95 position/speed targets and the paper's 26 ms mean are not
-reproduced.
+The Stage C checkpoint adds separate truth-free low-latency Foxglove topics
+that show a first-hit tentative position and suppress coasting ghosts without
+changing the paper-aligned confirmed stream. Requalification of the saved
+Foxglove layout and its real replay data flow is the next gated step.
+
+The final Section V comparison remains honestly `COMPARISON_SHORTFALL`.
+Position and speed gates pass, but raw confirmed tracking probability is
+`0.6446` versus Stage B's `0.6667`, and the measured A+B+C mean is
+`26.0874 ms` versus the paper's `26 ms`.
 
 ## Foxglove A/B/C replay
 
-Build the audited self-contained v4 demo bag once; the builder refuses to
-overwrite an existing output:
-
-```bash
-cd /home/roar/Documents/Lidar-detection
-source /opt/ros/jazzy/setup.bash
-source /home/roar/Documents/perception-ws/install/setup.bash
-source /home/roar/Documents/race_common/install/setup.bash
-source install/setup.bash
-
-python3 scripts/build_foxglove_demo_bag.py \
-  --stage-b-bag stage_b_artifacts/stage_b_f1dbd7f_sdk128_formal960_v2 \
-  --stage-c-bag stage_c_artifacts/stage_c_f0efe5b_final_bound49_formal960_v4 \
-  --raw-bag /media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap \
-  --stage-b-evaluation stage_b_artifacts/stage_b_f1dbd7f_sdk128_formal960_v2_evaluation.json \
-  --output-bag foxglove_artifacts/laguna_lidar_detection_abc_demo_v4 \
-  --output-report foxglove_artifacts/laguna_lidar_detection_abc_demo_v4_report.json
-```
-
-Replay slowly and start the local-only bridge:
-
-```bash
-export ROS_DOMAIN_ID=94
-ros2 launch lidar_detection laguna_foxglove_demo.launch.py \
-  bag:=/home/roar/Documents/Lidar-detection/foxglove_artifacts/laguna_lidar_detection_abc_demo_v4
-```
-
-Connect Foxglove to `ws://127.0.0.1:8765`, then import
-`config/foxglove/laguna_lidar_detection_abc.json`. The id10 overlay is an
-offline transponder-derived reference and never enters the tracker.
-`E#:ID#` is only a local epoch/track ID. Unmatched tracks remain open-world
-unresolved, including a possible uninstrumented Tesla Cybertruck.
+The prior v4 panel is preserved in
+[the Foxglove acceptance record](docs/foxglove_acceptance.md), but it is not
+evidence for the new low-latency topics. The updated build/replay command and
+GUI proof will be published only after that separate requalification passes.
 
 ## Reproducible Stage A commands
 

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -182,6 +183,12 @@ private:
         "outputs.poses_topic", "/lidar_detection/tracked_vehicle_poses");
     markers_topic_ = declare_parameter<std::string>(
         "outputs.markers_topic", "/lidar_detection/tracked_vehicle_markers");
+    low_latency_tracks_topic_ = declare_parameter<std::string>(
+        "outputs.low_latency_tracks_topic",
+        "/lidar_detection/tracked_vehicles_low_latency");
+    low_latency_markers_topic_ = declare_parameter<std::string>(
+        "outputs.low_latency_markers_topic",
+        "/lidar_detection/tracked_vehicle_low_latency_markers");
     primary_odometry_topic_ = declare_parameter<std::string>(
         "outputs.primary_odometry_topic",
         "/lidar_detection/primary_track_odometry");
@@ -261,6 +268,21 @@ private:
     config.measurement_noise_diagonal =
         parameter_array(*this, "tracker.measurement_noise_diagonal",
                         config.measurement_noise_diagonal);
+    config.point_count_measurement_noise_enabled = declare_parameter<bool>(
+        "tracker.point_count_measurement_noise.enabled",
+        config.point_count_measurement_noise_enabled);
+    config.point_count_reference_count =
+        positive_size(declare_parameter<std::int64_t>(
+                          "tracker.point_count_measurement_noise.reference_count",
+                          static_cast<std::int64_t>(
+                              config.point_count_reference_count)),
+                      "tracker.point_count_measurement_noise.reference_count");
+    config.point_count_minimum_noise_scale = declare_parameter<double>(
+        "tracker.point_count_measurement_noise.minimum_scale",
+        config.point_count_minimum_noise_scale);
+    config.point_count_maximum_noise_scale = declare_parameter<double>(
+        "tracker.point_count_measurement_noise.maximum_scale",
+        config.point_count_maximum_noise_scale);
     config.mahalanobis_gate_squared = declare_parameter<double>(
         "tracker.mahalanobis_gate_squared", config.mahalanobis_gate_squared);
     config.management_window =
@@ -328,6 +350,12 @@ private:
         poses_topic_, rclcpp::QoS(10U).reliable());
     markers_publisher_ = create_publisher<visualization_msgs::msg::MarkerArray>(
         markers_topic_, rclcpp::QoS(2U).reliable());
+    low_latency_tracks_publisher_ =
+        create_publisher<sensor_msgs::msg::PointCloud2>(
+            low_latency_tracks_topic_, rclcpp::QoS(10U).reliable());
+    low_latency_markers_publisher_ =
+        create_publisher<visualization_msgs::msg::MarkerArray>(
+            low_latency_markers_topic_, rclcpp::QoS(2U).reliable());
     primary_odometry_publisher_ = create_publisher<nav_msgs::msg::Odometry>(
         primary_odometry_topic_, rclcpp::QoS(10U).reliable());
     primary_speed_publisher_ = create_publisher<std_msgs::msg::Float64>(
@@ -488,6 +516,8 @@ private:
 
     const auto primary_index = select_primary(confirmed_tracks);
     publish_outputs(cloud.header, all_tracks, confirmed_tracks, primary_index);
+    const auto low_latency_tracks = select_low_latency_tracks(all_tracks);
+    publish_low_latency_outputs(cloud.header, low_latency_tracks);
     ++counters_.output_frames;
 
     const double latency_ms = std::chrono::duration<double, std::milli>(
@@ -500,7 +530,8 @@ private:
     latency_publisher_->publish(latency);
     publish_diagnostics(cloud.header, diagnostic_level, outcome, reset_reason,
                         measurement_stamp_s, step_stats,
-                        confirmed_tracks.size(), primary_index, latency_ms);
+                        confirmed_tracks.size(), low_latency_tracks.size(),
+                        primary_index, latency_ms);
   }
 
   void reset_filter_state() {
@@ -541,6 +572,19 @@ private:
     }
     primary_track_id_ = tracks[selected].id;
     return selected;
+  }
+
+  static std::vector<CvtrTrackEstimate> select_low_latency_tracks(
+      const std::vector<CvtrTrackEstimate> &all_tracks) {
+    std::vector<CvtrTrackEstimate> fresh_tracks;
+    fresh_tracks.reserve(all_tracks.size());
+    std::copy_if(
+        all_tracks.begin(), all_tracks.end(),
+        std::back_inserter(fresh_tracks),
+        [](const CvtrTrackEstimate &track) {
+          return track.associated_this_iteration;
+        });
+    return fresh_tracks;
   }
 
   sensor_msgs::msg::PointCloud2
@@ -748,6 +792,119 @@ private:
     return array;
   }
 
+  visualization_msgs::msg::MarkerArray make_low_latency_markers(
+      const std_msgs::msg::Header &input_header,
+      const std::vector<CvtrTrackEstimate> &tracks) const {
+    visualization_msgs::msg::MarkerArray array;
+    visualization_msgs::msg::Marker clear;
+    clear.header = input_header;
+    clear.header.frame_id = map_frame_;
+    clear.action = visualization_msgs::msg::Marker::DELETEALL;
+    array.markers.push_back(clear);
+    const auto marker_lifetime =
+        static_cast<builtin_interfaces::msg::Duration>(
+            rclcpp::Duration::from_seconds(marker_lifetime_s_));
+
+    for (const auto &track : tracks) {
+      const auto marker_id = static_cast<std::int32_t>(
+          track.id %
+          static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()));
+      const bool confirmed =
+          track.lifecycle == TrackLifecycle::kConfirmed;
+
+      visualization_msgs::msg::Marker ring;
+      ring.header = clear.header;
+      ring.ns = "stage_c_low_latency_position_ring";
+      ring.id = marker_id;
+      ring.type = visualization_msgs::msg::Marker::LINE_STRIP;
+      ring.action = visualization_msgs::msg::Marker::ADD;
+      ring.lifetime = marker_lifetime;
+      ring.pose.orientation.w = 1.0;
+      ring.scale.x = marker_line_width_m_;
+      ring.color.r = confirmed ? 0.64F : 1.0F;
+      ring.color.g = confirmed ? 0.20F : 0.72F;
+      ring.color.b = confirmed ? 0.92F : 0.10F;
+      ring.color.a = 1.0F;
+      constexpr std::size_t kRingSegments = 32U;
+      for (std::size_t segment = 0U; segment <= kRingSegments; ++segment) {
+        const double angle = 2.0 * kPi * static_cast<double>(segment) /
+                             static_cast<double>(kRingSegments);
+        geometry_msgs::msg::Point point;
+        point.x = track.x + position_ring_radius_m_ * std::cos(angle);
+        point.y = track.y + position_ring_radius_m_ * std::sin(angle);
+        point.z = 0.0;
+        ring.points.push_back(point);
+      }
+      array.markers.push_back(std::move(ring));
+
+      // The tracker intentionally starts tentative tracks with placeholder
+      // speed/course values. Do not visualize those values until the
+      // truth-independent position-history bootstrap has initialized them.
+      if (track.kinematics_initialized) {
+        const double cosine = std::cos(track.course_rad);
+        const double sine = std::sin(track.course_rad);
+        visualization_msgs::msg::Marker velocity;
+        velocity.header = clear.header;
+        velocity.ns = "stage_c_low_latency_velocity";
+        velocity.id = marker_id;
+        velocity.type = visualization_msgs::msg::Marker::ARROW;
+        velocity.action = visualization_msgs::msg::Marker::ADD;
+        velocity.lifetime = marker_lifetime;
+        velocity.pose.orientation.w = 1.0;
+        velocity.scale.x = 0.18;
+        velocity.scale.y = 0.38;
+        velocity.scale.z = 0.45;
+        velocity.color.r = 0.15F;
+        velocity.color.g = 0.85F;
+        velocity.color.b = 1.0F;
+        velocity.color.a = 1.0F;
+        const double arrow_length =
+            std::min(track.speed_mps * velocity_horizon_s_,
+                     maximum_arrow_length_m_);
+        geometry_msgs::msg::Point start;
+        start.x = track.x;
+        start.y = track.y;
+        start.z = 0.08;
+        geometry_msgs::msg::Point finish = start;
+        finish.x += arrow_length * cosine;
+        finish.y += arrow_length * sine;
+        velocity.points.push_back(start);
+        velocity.points.push_back(finish);
+        array.markers.push_back(std::move(velocity));
+      }
+
+      visualization_msgs::msg::Marker label;
+      label.header = clear.header;
+      label.ns = "stage_c_low_latency_state_label";
+      label.id = marker_id;
+      label.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+      label.action = visualization_msgs::msg::Marker::ADD;
+      label.lifetime = marker_lifetime;
+      label.pose.position.x = track.x;
+      label.pose.position.y = track.y;
+      label.pose.position.z = 0.6;
+      label.pose.orientation.w = 1.0;
+      label.scale.z = marker_text_height_m_;
+      label.color.r = 1.0F;
+      label.color.g = 1.0F;
+      label.color.b = 1.0F;
+      label.color.a = 1.0F;
+      std::ostringstream text;
+      if (!track.kinematics_initialized) {
+        text << "TENTATIVE speed=pending";
+      } else {
+        text << (confirmed ? "CONFIRMED" : "TENTATIVE") << " E"
+             << sensor_time_guard_->epoch() << ":ID" << track.id
+             << " speed=" << std::fixed << std::setprecision(1)
+             << track.speed_mps << " m/s course="
+             << track.course_rad * 180.0 / kPi << " deg";
+      }
+      label.text = text.str();
+      array.markers.push_back(std::move(label));
+    }
+    return array;
+  }
+
   nav_msgs::msg::Odometry
   make_primary_odometry(const std_msgs::msg::Header &input_header,
                         const CvtrTrackEstimate &track) const {
@@ -818,12 +975,22 @@ private:
     primary_available_publisher_->publish(available);
   }
 
+  void publish_low_latency_outputs(
+      const std_msgs::msg::Header &header,
+      const std::vector<CvtrTrackEstimate> &fresh_tracks) {
+    low_latency_tracks_publisher_->publish(
+        make_track_cloud(header, fresh_tracks));
+    low_latency_markers_publisher_->publish(
+        make_low_latency_markers(header, fresh_tracks));
+  }
+
   void publish_diagnostics(const std_msgs::msg::Header &header,
                            std::uint8_t level, const std::string &outcome,
                            const std::string &reset_reason,
                            std::optional<double> measurement_stamp_s,
                            const CvtrStepStats &step_stats,
                            std::size_t confirmed_output_tracks,
+                           std::size_t low_latency_output_tracks,
                            std::optional<std::size_t> primary_index,
                            double latency_ms) {
     diagnostic_msgs::msg::DiagnosticArray message;
@@ -875,6 +1042,8 @@ private:
               value_string(step_stats.confirmed_tracks));
     add_value(status, "confirmed_output_tracks",
               value_string(confirmed_output_tracks));
+    add_value(status, "low_latency_output_tracks",
+              value_string(low_latency_output_tracks));
     add_value(status, "primary_available",
               bool_string(primary_index.has_value()));
     add_value(status, "primary_track_id",
@@ -889,10 +1058,32 @@ private:
               value_string(counters_.maximum_latency_ms));
     add_value(status, "state_model", "CVTR_XY_V_COURSE_YAW_RATE");
     add_value(status, "measurement_model", "MAP_XY_ONLY");
+    add_value(status, "association_measurement_noise",
+              "PAPER_BASE_R_UNSCALED");
+    add_value(status, "measurement_update_noise",
+              tracker_->config().point_count_measurement_noise_enabled
+                  ? "POINT_COUNT_CLAMPED"
+                  : "PAPER_BASE_R_UNSCALED");
+    add_value(status, "point_count_measurement_noise_enabled",
+              bool_string(
+                  tracker_->config().point_count_measurement_noise_enabled));
+    add_value(status, "point_count_reference_count",
+              value_string(tracker_->config().point_count_reference_count));
+    add_value(status, "point_count_minimum_noise_scale",
+              value_string(
+                  tracker_->config().point_count_minimum_noise_scale));
+    add_value(status, "point_count_maximum_noise_scale",
+              value_string(
+                  tracker_->config().point_count_maximum_noise_scale));
     add_value(status, "body_heading_measurement_used", "false");
     add_value(status, "cluster_label_used_as_track_id", "false");
     add_value(status, "output_is_planar", "true");
     add_value(status, "canonical_output_lifecycle", "CONFIRMED_ONLY");
+    add_value(status, "low_latency_ui_only", "true");
+    add_value(status, "low_latency_truth_assisted", "false");
+    add_value(status, "low_latency_fresh", "associated-current-frame");
+    add_value(status, "low_latency_tracks_topic", low_latency_tracks_topic_);
+    add_value(status, "low_latency_markers_topic", low_latency_markers_topic_);
     add_value(status, "publication_clock", "SENSOR_HEADER_TIME");
     add_value(status, "timer_prediction_enabled",
               bool_string(prediction_enabled_));
@@ -937,6 +1128,8 @@ private:
   std::string all_tracks_topic_;
   std::string poses_topic_;
   std::string markers_topic_;
+  std::string low_latency_tracks_topic_;
+  std::string low_latency_markers_topic_;
   std::string primary_odometry_topic_;
   std::string primary_speed_topic_;
   std::string primary_available_topic_;
@@ -981,6 +1174,10 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr poses_publisher_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
       markers_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
+      low_latency_tracks_publisher_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
+      low_latency_markers_publisher_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr
       primary_odometry_publisher_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr primary_speed_publisher_;

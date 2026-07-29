@@ -10,15 +10,29 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import assess_stage_c_acceptance as acceptance_module
-from assess_stage_c_acceptance import EXPECTED_BINDING, assess, main
+from assess_stage_c_acceptance import (
+    EXPECTED_BINDING,
+    EXPECTED_LOOP_EPOCHS,
+    assess,
+    main,
+)
 from generate_stage_c_tested_source import (
     ARTIFACT_KIND as TESTED_SOURCE_ARTIFACT_KIND,
     SCHEMA_VERSION as TESTED_SOURCE_SCHEMA_VERSION,
     canonical_json_sha256,
 )
-from run_stage_c_windows import DEFAULT_OUTPUT_TOPICS
+from run_stage_c_windows import (
+    DEFAULT_OUTPUT_TOPICS,
+    EXPECTED_FORWARD_GAP_RESETS,
+    EXPECTED_FRAMES,
+    EXPECTED_FRAMES_PER_WINDOW,
+    EXPECTED_S_MEAS,
+    EXPECTED_S_REF,
+    EXPECTED_WINDOWS,
+)
 
 
+STAGE_B_BAG = "/fixture/stage_b_sealed"
 FORMAL_BAG = "/fixture/stage_c_formal"
 SLOW_BAG = "/fixture/stage_c_slow"
 LOOP_BAG = "/fixture/stage_c_loop"
@@ -26,22 +40,67 @@ SEMANTIC_SHA256 = "c" * 64
 
 
 def stage_b() -> dict:
+    topic_counts = {
+        topic: EXPECTED_FRAMES
+        for topic in (
+            "/lidar_detection/vehicle_detections",
+            "/lidar_detection/segmentation_latency_ms",
+            "/lidar_detection/vehicle_detection_latency_ms",
+            "/lidar_detection/vehicle_detection_total_latency_ms",
+        )
+    }
     return {
         "schema_version": 2,
-        "report_kind": "stage_b_compact_acceptance_summary",
+        "stage": "B - Vehicle Detection and Pose Estimation",
         "engineering_checkpoint_passed": True,
         "commit_allowed": True,
-        "formal_replay": {
-            "frames": 960,
-            "windows": 8,
-            "result_bag": copy.deepcopy(EXPECTED_BINDING),
+        "capture_report": {
+            "schema_version": 1,
+            "artifact_kind": "stage_b_window_replay_capture_report",
+            "accepted": True,
+            "capture_completed": True,
+            "execution_status": "CAPTURE_COMPLETE",
+            "output_bag": STAGE_B_BAG,
+            "windows": [
+                {"index": index} for index in range(EXPECTED_WINDOWS)
+            ],
+            "topic_counts": topic_counts,
+        },
+        "result_manifest": {
+            "schema_version": 1,
+            "artifact_kind": "stage_b_canonical_result_manifest",
+            "accepted": True,
+            "result_bag": {
+                "path": STAGE_B_BAG,
+                "aggregate_sha256": EXPECTED_BINDING[
+                    "aggregate_sha256"
+                ],
+            },
+            "result_binding": copy.deepcopy(EXPECTED_BINDING),
+            "semantic_contract": {
+                "accepted": True,
+                "frame_count": EXPECTED_FRAMES,
+                "expected_frame_count": EXPECTED_FRAMES,
+                "expected_window_count": EXPECTED_WINDOWS,
+                "expected_frames_per_window": (
+                    EXPECTED_FRAMES_PER_WINDOW
+                ),
+                "semantic_stamp_sha256": EXPECTED_BINDING[
+                    "semantic_stamp_sha256"
+                ],
+                "windows": [
+                    {"frame_count": EXPECTED_FRAMES_PER_WINDOW}
+                    for _ in range(EXPECTED_WINDOWS)
+                ],
+                "topic_counts": topic_counts,
+            },
         },
     }
 
 
 def capture() -> dict:
     counts = {
-        topic: 960
+        topic: EXPECTED_FRAMES
         for topic in (
             "/lidar_detection/vehicle_detections",
             "/lidar_detection/segmentation_latency_ms",
@@ -50,7 +109,7 @@ def capture() -> dict:
             *DEFAULT_OUTPUT_TOPICS,
         )
     }
-    counts["/clock"] = 1920
+    counts["/clock"] = EXPECTED_FRAMES * 2
     return {
         "schema_version": 1,
         "artifact_kind": "stage_c_formal_replay_capture_manifest",
@@ -73,9 +132,16 @@ def capture() -> dict:
             "binary_fresh_vs_compiled_source": True,
         },
         "input": {"result_binding": copy.deepcopy(EXPECTED_BINDING)},
+        "frozen_sets": {
+            "S_all": EXPECTED_FRAMES,
+            "S_ref": EXPECTED_S_REF,
+            "S_meas": EXPECTED_S_MEAS,
+        },
         "expected": {
-            "frames": 960,
-            "forward_gap_resets": 7,
+            "frames": EXPECTED_FRAMES,
+            "windows": EXPECTED_WINDOWS,
+            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
+            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
             "semantic_stamp_sha256": EXPECTED_BINDING[
                 "semantic_stamp_sha256"
             ],
@@ -90,6 +156,7 @@ def evaluation() -> dict:
         "p95_position_error_m",
         "paired_tracking_p95_not_worse_than_raw",
         "p95_absolute_speed_error_mps",
+        "tracking_probability",
     ]
     return {
         "schema_version": 1,
@@ -103,9 +170,9 @@ def evaluation() -> dict:
             "source_bag": FORMAL_BAG,
         },
         "scan_sets": {
-            "S_all": {"scans": 960},
-            "S_ref": {"scans": 808},
-            "S_meas": {"scans": 379},
+            "S_all": {"scans": EXPECTED_FRAMES},
+            "S_ref": {"scans": EXPECTED_S_REF},
+            "S_meas": {"scans": EXPECTED_S_MEAS},
         },
         "open_world": {
             "semantic_false_positive_probability": {
@@ -146,12 +213,12 @@ def replay() -> dict:
             for name in acceptance_module.REQUIRED_REPLAY_CHECKS
         },
         "formal": {
-            "frame_count": 960,
-            "forward_gap_resets_final": 7,
+            "frame_count": EXPECTED_FRAMES,
+            "forward_gap_resets_final": EXPECTED_FORWARD_GAP_RESETS,
             "track_semantic_sequence_sha256": SEMANTIC_SHA256,
         },
         "slow": {
-            "frame_count": 960,
+            "frame_count": EXPECTED_FRAMES,
             "semantically_equal": True,
             "track_ids_equal": True,
             "full_track_payloads_equal": True,
@@ -159,19 +226,27 @@ def replay() -> dict:
             "track_semantic_sequence_sha256": SEMANTIC_SHA256,
         },
         "loop": {
-            "frame_count": 3840,
-            "epoch_count": 4,
-            "epoch_lengths": [960] * 4,
-            "reset_counter_final": 3,
-            "epoch_reconfirmed": [True] * 4,
+            "frame_count": EXPECTED_FRAMES * EXPECTED_LOOP_EPOCHS,
+            "epoch_count": EXPECTED_LOOP_EPOCHS,
+            "epoch_lengths": [EXPECTED_FRAMES] * EXPECTED_LOOP_EPOCHS,
+            "epoch_forward_gap_counts": [
+                EXPECTED_FORWARD_GAP_RESETS
+            ]
+            * EXPECTED_LOOP_EPOCHS,
+            "forward_gap_resets_final": (
+                EXPECTED_FORWARD_GAP_RESETS * EXPECTED_LOOP_EPOCHS
+            ),
+            "backward_time_resets_final": EXPECTED_LOOP_EPOCHS - 1,
+            "reset_counter_final": EXPECTED_LOOP_EPOCHS - 1,
+            "epoch_reconfirmed": [True] * EXPECTED_LOOP_EPOCHS,
             "epoch_stamp_sha256": [
                 EXPECTED_BINDING["semantic_stamp_sha256"]
             ]
-            * 4,
+            * EXPECTED_LOOP_EPOCHS,
             "epoch_track_semantic_sequence_sha256": [
                 SEMANTIC_SHA256
             ]
-            * 4,
+            * EXPECTED_LOOP_EPOCHS,
         },
     }
 
@@ -226,6 +301,8 @@ def make_tested_source(
             "all_capture_runtime_bindings_identical": True,
             "all_capture_output_bag_identities_match_live": True,
             "all_capture_content_contracts_verified": True,
+            "stage_b_sealed_contract_verified": True,
+            "all_capture_inputs_match_stage_b_acceptance": True,
             "replay_inputs_match_capture_bags": True,
             "evaluation_uses_formal_capture": True,
         },
@@ -250,6 +327,39 @@ def evidence() -> tuple[dict, dict, dict, dict, dict]:
         replay_value,
         source_value,
     )
+
+
+def test_legacy_stage_b_formal_replay_schema_is_rejected() -> None:
+    stage_b_value = {
+        "schema_version": 2,
+        "report_kind": "stage_b_compact_acceptance_summary",
+        "engineering_checkpoint_passed": True,
+        "commit_allowed": True,
+        "formal_replay": {
+            "frames": 960,
+            "windows": 8,
+            "result_bag": copy.deepcopy(EXPECTED_BINDING),
+        },
+    }
+    capture_value = capture()
+    evaluation_value = evaluation()
+    replay_value = replay()
+    source_value = make_tested_source(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+    )
+    report = assess(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        source_value,
+    )
+    assert "stage_b_stage" in report["blocking_failures"]
+    assert "stage_b_capture_status" in report["blocking_failures"]
+    assert "stage_b_result_manifest_status" in report["blocking_failures"]
 
 
 def test_missing_replay_audit_is_honest_failure() -> None:
@@ -287,7 +397,7 @@ def test_engineering_failure_blocks_commit_but_is_not_comparison() -> None:
     stage_b_value, capture_value, evaluation_value, replay_value, _ = evidence()
     evaluation_value["accepted"] = False
     evaluation_value["acceptance"]["engineering_failures"] = [
-        "tracking_probability"
+        "tracking_latency_p95_ms"
     ]
     source_value = make_tested_source(
         stage_b_value,
@@ -302,9 +412,11 @@ def test_engineering_failure_blocks_commit_but_is_not_comparison() -> None:
         replay_value,
         source_value,
     )
-    assert "engineering:tracking_probability" in report["blocking_failures"]
+    assert "engineering:tracking_latency_p95_ms" in report[
+        "blocking_failures"
+    ]
     assert report["commit_allowed"] is False
-    assert "tracking_probability" not in report["comparison_shortfalls"]
+    assert "tracking_latency_p95_ms" not in report["comparison_shortfalls"]
 
 
 def test_fixture_claim_can_never_pass() -> None:
@@ -354,8 +466,13 @@ def test_numeric_open_world_false_positive_claim_is_rejected() -> None:
 
 def test_truncated_loop_report_is_rejected_even_if_accepted() -> None:
     stage_b_value, capture_value, evaluation_value, replay_value, _ = evidence()
-    replay_value["loop"]["frame_count"] = 3797
-    replay_value["loop"]["epoch_lengths"] = [917, 960, 960, 960]
+    replay_value["loop"]["frame_count"] = (
+        EXPECTED_FRAMES * EXPECTED_LOOP_EPOCHS - 43
+    )
+    replay_value["loop"]["epoch_lengths"] = [
+        EXPECTED_FRAMES - 43,
+        *([EXPECTED_FRAMES] * (EXPECTED_LOOP_EPOCHS - 1)),
+    ]
     source_value = make_tested_source(
         stage_b_value,
         capture_value,

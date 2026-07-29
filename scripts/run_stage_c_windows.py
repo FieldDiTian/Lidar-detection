@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Plan or execute the canonical Stage-C replay over the Stage-B v2 bag.
+"""Plan or execute the canonical Stage-C replay over the sealed Stage-B bag.
 
 This runner deliberately consumes the already-produced Stage-B result bag.  It
 does not replay or decode raw LiDAR.  Before starting any process it binds the
-input to the immutable Stage-B bag digest, semantic-stamp digest, eight
+input to the immutable Stage-B bag digest, semantic-stamp digest, five
 120-frame windows, and the frozen Stage-B evaluation sets.
 
 ``--plan-only`` is useful while the Stage-C ROS node is still under
@@ -41,20 +41,153 @@ from generate_stage_c_tested_source import (
 SCHEMA_VERSION = 1
 ARTIFACT_KIND = "stage_c_formal_replay_capture_manifest"
 
+
+@dataclass(frozen=True)
+class StageBContractProfile:
+    """One exact, allowlisted Stage-B input cohort."""
+
+    name: str
+    development_only: bool
+    aggregate_sha256: str
+    semantic_stamp_sha256: str
+    bag_relative_path: Path
+    manifest_relative_path: Path
+    evaluation_relative_path: Path
+    frames: int
+    windows: int
+    frames_per_window: int
+    forward_gap_resets: int
+    s_ref: int
+    s_meas: int
+    s_ref_by_window: tuple[int, ...]
+    s_meas_by_window: tuple[int, ...]
+
+
+DEFAULT_STAGE_B_CONTRACT = "sealed5-v1"
+STAGE_B_CONTRACT_PROFILES = {
+    DEFAULT_STAGE_B_CONTRACT: StageBContractProfile(
+        name=DEFAULT_STAGE_B_CONTRACT,
+        development_only=False,
+        aggregate_sha256=(
+            "209cbbeb195c4674f5d3dfa17568fbfbc"
+            "96d2c85a46b7c7140028ccb18b79096"
+        ),
+        semantic_stamp_sha256=(
+            "9418d29d6de3f4d2a13a2d734cc046e"
+            "7f9af6471601afc841d3e50327e523f1c"
+        ),
+        bag_relative_path=(
+            Path("stage_b_artifacts") / "stage_b_prod_sealed5_v1"
+        ),
+        manifest_relative_path=Path(
+            "stage_b_artifacts/stage_b_prod_sealed5_v1_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_b_artifacts/stage_b_prod_sealed5_v1_evaluation.json"
+        ),
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=588,
+        s_meas=392,
+        s_ref_by_window=(120, 116, 118, 114, 120),
+        s_meas_by_window=(120, 9, 33, 111, 119),
+    ),
+    "development-formal8-v2": StageBContractProfile(
+        name="development-formal8-v2",
+        development_only=True,
+        aggregate_sha256=(
+            "29d368d5dcc2547135d3a07a474e894b"
+            "defed138877afdebc0dec647a8c5d4b1"
+        ),
+        semantic_stamp_sha256=(
+            "b6f668ec86369884e2f3179156c80a52"
+            "63fcd7476b04baf7d6089bbd1c361d4d"
+        ),
+        bag_relative_path=(
+            Path("stage_b_artifacts")
+            / "stage_b_prod_robust_center_formal8_v2"
+        ),
+        manifest_relative_path=Path(
+            "stage_b_artifacts/"
+            "stage_b_prod_robust_center_formal8_v2_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_b_artifacts/"
+            "stage_b_prod_robust_center_formal8_v2_evaluation.json"
+        ),
+        frames=960,
+        windows=8,
+        frames_per_window=120,
+        forward_gap_resets=7,
+        s_ref=809,
+        s_meas=386,
+        s_ref_by_window=(113, 106, 113, 99, 103, 80, 120, 75),
+        s_meas_by_window=(0, 49, 4, 0, 89, 68, 119, 57),
+    ),
+    "development-fresh5-v3": StageBContractProfile(
+        name="development-fresh5-v3",
+        development_only=True,
+        aggregate_sha256=(
+            "ebc52b7650bcc6806fbe6964fd190c22"
+            "742261e40b3d5c226d96e0028571f2a6"
+        ),
+        semantic_stamp_sha256=(
+            "5f16d3e574a3dd12653908bec189dcbc"
+            "5f3ba1e08f4d939237e7608c75c996b7"
+        ),
+        bag_relative_path=(
+            Path("stage_b_artifacts")
+            / "stage_b_prod_robust_center_fresh5_v3"
+        ),
+        manifest_relative_path=Path(
+            "stage_b_artifacts/"
+            "stage_b_prod_robust_center_fresh5_v3_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_b_artifacts/"
+            "stage_b_prod_robust_center_fresh5_v3_evaluation.json"
+        ),
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=588,
+        s_meas=262,
+        s_ref_by_window=(120, 109, 120, 119, 120),
+        s_meas_by_window=(0, 1, 24, 119, 118),
+    ),
+}
+
+_SEALED_STAGE_B_CONTRACT = STAGE_B_CONTRACT_PROFILES[
+    DEFAULT_STAGE_B_CONTRACT
+]
 EXPECTED_STAGE_B_AGGREGATE_SHA256 = (
-    "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c"
+    _SEALED_STAGE_B_CONTRACT.aggregate_sha256
 )
 EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256 = (
-    "fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d"
+    _SEALED_STAGE_B_CONTRACT.semantic_stamp_sha256
 )
-EXPECTED_FRAMES = 960
-EXPECTED_WINDOWS = 8
-EXPECTED_FRAMES_PER_WINDOW = 120
-EXPECTED_FORWARD_GAP_RESETS = 7
-EXPECTED_S_REF = 808
-EXPECTED_S_MEAS = 379
-EXPECTED_S_REF_BY_WINDOW = (113, 106, 113, 99, 103, 79, 120, 75)
-EXPECTED_S_MEAS_BY_WINDOW = (0, 49, 1, 0, 89, 67, 119, 54)
+EXPECTED_STAGE_B_BAG_RELATIVE_PATH = (
+    _SEALED_STAGE_B_CONTRACT.bag_relative_path
+)
+EXPECTED_STAGE_B_MANIFEST_RELATIVE_PATH = (
+    _SEALED_STAGE_B_CONTRACT.manifest_relative_path
+)
+EXPECTED_STAGE_B_EVALUATION_RELATIVE_PATH = (
+    _SEALED_STAGE_B_CONTRACT.evaluation_relative_path
+)
+EXPECTED_FRAMES = _SEALED_STAGE_B_CONTRACT.frames
+EXPECTED_WINDOWS = _SEALED_STAGE_B_CONTRACT.windows
+EXPECTED_FRAMES_PER_WINDOW = _SEALED_STAGE_B_CONTRACT.frames_per_window
+EXPECTED_FORWARD_GAP_RESETS = (
+    _SEALED_STAGE_B_CONTRACT.forward_gap_resets
+)
+EXPECTED_S_REF = _SEALED_STAGE_B_CONTRACT.s_ref
+EXPECTED_S_MEAS = _SEALED_STAGE_B_CONTRACT.s_meas
+EXPECTED_S_REF_BY_WINDOW = _SEALED_STAGE_B_CONTRACT.s_ref_by_window
+EXPECTED_S_MEAS_BY_WINDOW = _SEALED_STAGE_B_CONTRACT.s_meas_by_window
 WINDOW_GAP_NS = 1_000_000_000
 
 INPUT_TOPIC = "/lidar_detection/vehicle_detections"
@@ -157,6 +290,49 @@ TRACK_POINT_FIELDS = (
 
 class ContractError(RuntimeError):
     """Raised when an input cannot satisfy the frozen Stage-C replay contract."""
+
+
+def stage_b_contract_profile(name: str) -> StageBContractProfile:
+    """Resolve an exact allowlisted Stage-B cohort."""
+
+    profile = STAGE_B_CONTRACT_PROFILES.get(str(name))
+    if profile is None:
+        raise ContractError(f"Stage-B contract profile is not allowlisted: {name}")
+    return profile
+
+
+def validate_stage_b_artifact_paths(
+    *,
+    contract_name: str,
+    repository: Path,
+    stage_b_bag: Path | None = None,
+    manifest_path: Path | None = None,
+    evaluation_path: Path | None = None,
+) -> None:
+    """Fail closed unless selected inputs use the allowlisted artifact paths."""
+
+    profile = stage_b_contract_profile(contract_name)
+    root = repository.resolve()
+    expected = {
+        "Stage-B bag": (root / profile.bag_relative_path).resolve(),
+        "Stage-B manifest": (
+            root / profile.manifest_relative_path
+        ).resolve(),
+        "Stage-B evaluation": (
+            root / profile.evaluation_relative_path
+        ).resolve(),
+    }
+    observed = {
+        "Stage-B bag": stage_b_bag,
+        "Stage-B manifest": manifest_path,
+        "Stage-B evaluation": evaluation_path,
+    }
+    for label, path in observed.items():
+        if path is not None and path.resolve() != expected[label]:
+            raise ContractError(
+                f"{label} path is not allowlisted for {profile.name}: "
+                f"{path.resolve()} != {expected[label]}"
+            )
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -285,9 +461,12 @@ def _windows_from_stamps(stamps: Sequence[int]) -> list[list[int]]:
 def validate_stage_b_contract(
     manifest: Mapping[str, Any],
     evaluation: Mapping[str, Any],
+    *,
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
 ) -> dict[str, Any]:
     """Validate every immutable Stage-B input needed by Stage C."""
 
+    profile = stage_b_contract_profile(contract_name)
     if manifest.get("schema_version") != 1:
         raise ContractError("Stage-B manifest schema_version must be 1")
     if manifest.get("artifact_kind") != "stage_b_canonical_result_manifest":
@@ -301,8 +480,8 @@ def validate_stage_b_contract(
         "semantic_stamp_sha256": binding.get("semantic_stamp_sha256"),
     }
     expected_binding = {
-        "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
-        "semantic_stamp_sha256": EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
     }
     if observed_binding != expected_binding:
         raise ContractError(
@@ -324,31 +503,59 @@ def validate_stage_b_contract(
     )
     if contract.get("accepted") is not True or contract.get("failures") != []:
         raise ContractError("Stage-B semantic contract is not accepted")
-    if int(contract.get("frame_count", -1)) != EXPECTED_FRAMES:
-        raise ContractError("Stage-B frame_count must be exactly 960")
+    if int(contract.get("frame_count", -1)) != profile.frames:
+        raise ContractError(
+            f"Stage-B frame_count must be exactly {profile.frames}"
+        )
+    observed_layout = (
+        int(contract.get("expected_frame_count", -1)),
+        int(contract.get("expected_window_count", -1)),
+        int(contract.get("expected_frames_per_window", -1)),
+    )
+    expected_layout = (
+        profile.frames,
+        profile.windows,
+        profile.frames_per_window,
+    )
+    if observed_layout != expected_layout:
+        raise ContractError(
+            "Stage-B semantic layout differs: "
+            f"{observed_layout} != {expected_layout}"
+        )
     manifest_windows = contract.get("windows")
     if not isinstance(manifest_windows, list):
         raise ContractError("Stage-B manifest windows must be an array")
-    if len(manifest_windows) != EXPECTED_WINDOWS:
-        raise ContractError("Stage-B must contain exactly eight windows")
+    if len(manifest_windows) != profile.windows:
+        raise ContractError(
+            f"Stage-B must contain exactly {profile.windows} windows"
+        )
     if any(
         int(_mapping(window, "window").get("frame_count", -1))
-        != EXPECTED_FRAMES_PER_WINDOW
+        != profile.frames_per_window
         for window in manifest_windows
     ):
-        raise ContractError("every Stage-B window must contain 120 frames")
+        raise ContractError(
+            "every Stage-B window must contain "
+            f"{profile.frames_per_window} frames"
+        )
 
     frames = evaluation.get("frames")
-    if not isinstance(frames, list) or len(frames) != EXPECTED_FRAMES:
-        raise ContractError("Stage-B evaluation must retain all 960 frames")
+    if not isinstance(frames, list) or len(frames) != profile.frames:
+        raise ContractError(
+            "Stage-B evaluation must retain all "
+            f"{profile.frames} frames"
+        )
     stamps = [int(_mapping(frame, "frame")["stamp_ns"]) for frame in frames]
-    if semantic_stamp_sha256(stamps) != EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256:
+    if semantic_stamp_sha256(stamps) != profile.semantic_stamp_sha256:
         raise ContractError("Stage-B evaluation semantic stamps are stale")
     stamp_windows = _windows_from_stamps(stamps)
     if [len(window) for window in stamp_windows] != [
-        EXPECTED_FRAMES_PER_WINDOW
-    ] * EXPECTED_WINDOWS:
-        raise ContractError("Stage-B stamps do not form eight 120-frame windows")
+        profile.frames_per_window
+    ] * profile.windows:
+        raise ContractError(
+            "Stage-B stamps do not form "
+            f"{profile.windows} {profile.frames_per_window}-frame windows"
+        )
 
     scan_sets = _mapping(evaluation.get("scan_sets"), "scan_sets")
     s_all = int(_mapping(scan_sets.get("S_all"), "S_all").get("scans", -1))
@@ -356,9 +563,9 @@ def validate_stage_b_contract(
     association = _mapping(evaluation.get("association"), "association")
     s_meas = int(association.get("matched", -1))
     if (s_all, s_ref, s_meas) != (
-        EXPECTED_FRAMES,
-        EXPECTED_S_REF,
-        EXPECTED_S_MEAS,
+        profile.frames,
+        profile.s_ref,
+        profile.s_meas,
     ):
         raise ContractError(
             "frozen Stage-B sets differ: "
@@ -367,10 +574,10 @@ def validate_stage_b_contract(
 
     ref_by_window: list[int] = []
     meas_by_window: list[int] = []
-    for index in range(EXPECTED_WINDOWS):
+    for index in range(profile.windows):
         subset = frames[
-            index * EXPECTED_FRAMES_PER_WINDOW :
-            (index + 1) * EXPECTED_FRAMES_PER_WINDOW
+            index * profile.frames_per_window :
+            (index + 1) * profile.frames_per_window
         ]
         ref_by_window.append(
             sum(bool(_mapping(frame, "frame").get("reference_resolved")) for frame in subset)
@@ -386,11 +593,11 @@ def validate_stage_b_contract(
                 for frame in subset
             )
         )
-    if tuple(ref_by_window) != EXPECTED_S_REF_BY_WINDOW:
+    if tuple(ref_by_window) != profile.s_ref_by_window:
         raise ContractError(
             f"S_ref window partition differs: {ref_by_window}"
         )
-    if tuple(meas_by_window) != EXPECTED_S_MEAS_BY_WINDOW:
+    if tuple(meas_by_window) != profile.s_meas_by_window:
         raise ContractError(
             f"S_meas window partition differs: {meas_by_window}"
         )
@@ -399,10 +606,21 @@ def validate_stage_b_contract(
         stamp_windows[index][0] - stamp_windows[index - 1][-1]
         for index in range(1, len(stamp_windows))
     ]
-    if len(forward_gaps_ns) != EXPECTED_FORWARD_GAP_RESETS:
-        raise ContractError("formal replay must require seven forward resets")
+    if len(forward_gaps_ns) != profile.forward_gap_resets:
+        raise ContractError(
+            "formal replay must require exactly "
+            f"{profile.forward_gap_resets} forward resets"
+        )
 
     return {
+        "contract_profile": profile.name,
+        "evidence_scope": (
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else "SEALED_ACCEPTANCE_INPUT"
+        ),
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
         "result_binding": expected_binding,
         "semantic_stamps_ns": stamps,
         "windows": [
@@ -432,8 +650,25 @@ def build_replay_plan(
     evaluation: Mapping[str, Any],
     output_bag: Path | None,
     output_topics: Sequence[str],
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
+    repository: Path | None = None,
 ) -> dict[str, Any]:
-    contract = validate_stage_b_contract(manifest, evaluation)
+    profile = stage_b_contract_profile(contract_name)
+    repository = (
+        repository.resolve()
+        if repository is not None
+        else Path(__file__).resolve().parents[1]
+    )
+    validate_stage_b_artifact_paths(
+        contract_name=profile.name,
+        repository=repository,
+        stage_b_bag=stage_b_bag,
+    )
+    contract = validate_stage_b_contract(
+        manifest,
+        evaluation,
+        contract_name=profile.name,
+    )
     identity = _mapping(manifest.get("result_bag"), "result_bag")
     manifest_bag = Path(str(identity.get("path", ""))).resolve()
     if stage_b_bag.resolve() != manifest_bag:
@@ -453,9 +688,14 @@ def build_replay_plan(
         "capture_completed": False,
         "accepted_for_evaluation": False,
         "stage_c_accepted": False,
+        "contract_profile": profile.name,
+        "evidence_scope": contract["evidence_scope"],
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
         "honesty_contract": (
-            "a plan or capture is not Stage-C acceptance; evaluation and "
-            "replay-time evidence are required"
+            "DEVELOPMENT_ONLY inputs can never become formal acceptance; "
+            "sealed plans or captures still require evaluation and "
+            "replay-time evidence"
         ),
         "input": {
             "stage_b_bag": str(stage_b_bag.resolve()),
@@ -465,13 +705,11 @@ def build_replay_plan(
             "pass_through_topics": list(PASS_THROUGH_TOPICS),
         },
         "expected": {
-            "frames": EXPECTED_FRAMES,
-            "windows": EXPECTED_WINDOWS,
-            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
-            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
-            "semantic_stamp_sha256": (
-                EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-            ),
+            "frames": profile.frames,
+            "windows": profile.windows,
+            "frames_per_window": profile.frames_per_window,
+            "forward_gap_resets": profile.forward_gap_resets,
+            "semantic_stamp_sha256": profile.semantic_stamp_sha256,
             "output_topics": list(topics),
         },
         "frozen_sets": contract["sets"],
@@ -713,9 +951,11 @@ def inspect_capture_content(
     path: Path,
     *,
     repetitions: int,
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
 ) -> dict[str, Any]:
     """Read the finalized bag and validate the canonical 1:1 wire contract."""
 
+    profile = stage_b_contract_profile(contract_name)
     try:
         import rosbag2_py
         from rclpy.serialization import deserialize_message
@@ -850,7 +1090,7 @@ def inspect_capture_content(
             primary_diagnostic_frames += 1
         stamps[topic].append(_stamp_ns(message.header.stamp))
 
-    expected_frames = EXPECTED_FRAMES * repetitions
+    expected_frames = profile.frames * repetitions
     verify_capture_counts(
         counts,
         DEFAULT_OUTPUT_TOPICS,
@@ -864,14 +1104,14 @@ def inspect_capture_content(
     epoch_hashes = [
         semantic_stamp_sha256(
             reference_stamps[
-                index * EXPECTED_FRAMES :
-                (index + 1) * EXPECTED_FRAMES
+                index * profile.frames :
+                (index + 1) * profile.frames
             ]
         )
         for index in range(repetitions)
     ]
     if epoch_hashes != [
-        EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+        profile.semantic_stamp_sha256
     ] * repetitions:
         raise ContractError(
             "Stage-C capture semantic stamp epochs differ from Stage B"
@@ -886,6 +1126,12 @@ def inspect_capture_content(
         )
     return {
         "validated": True,
+        "contract_profile": profile.name,
+        "evidence_scope": (
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else "SEALED_ACCEPTANCE_INPUT"
+        ),
         "validated_before_output_bag_identity": True,
         "canonical_scope": "synchronous_1_to_1_tracking_outputs",
         "excluded_engineering_smoke_topics": [
@@ -927,6 +1173,15 @@ def execute_replay(
     tracker_config: Path | None = None,
     repository: Path | None = None,
 ) -> dict[str, Any]:
+    profile = stage_b_contract_profile(
+        str(plan.get("contract_profile", DEFAULT_STAGE_B_CONTRACT))
+    )
+    if (
+        bool(plan.get("development_only")) != profile.development_only
+        or bool(plan.get("formal_acceptance_eligible"))
+        == profile.development_only
+    ):
+        raise ContractError("Stage-C plan contract-scope markers differ")
     if output_bag.exists():
         raise FileExistsError(f"refusing to overwrite {output_bag}")
     if not tracker_command:
@@ -1116,13 +1371,14 @@ def execute_replay(
         recorder.interrupt()
         tracker.interrupt()
         counts = metadata_topic_counts(output_bag)
-        capture_frames = EXPECTED_FRAMES * repetitions
+        capture_frames = profile.frames * repetitions
         verify_capture_counts(
             counts, output_topics, expected_frames=capture_frames
         )
         content_contract = inspect_capture_content(
             output_bag,
             repetitions=repetitions,
+            contract_name=profile.name,
         )
         output_bag_identity = bag_identity(output_bag)
         result = dict(plan)
@@ -1139,6 +1395,7 @@ def execute_replay(
                 "capture_completed": True,
                 "accepted_for_evaluation": (
                     capture_role == "formal_evaluation"
+                    and not profile.development_only
                 ),
                 "stage_c_accepted": False,
                 "capture_role": capture_role,
@@ -1160,7 +1417,7 @@ def execute_replay(
                     "playback_rate": playback_rate,
                     "repetitions": repetitions,
                     "player_delay_s": player_delay_s,
-                    "expected_frames_per_repetition": EXPECTED_FRAMES,
+                    "expected_frames_per_repetition": profile.frames,
                     "expected_capture_frames": capture_frames,
                 },
                 "output_bag_identity": output_bag_identity,
@@ -1178,6 +1435,15 @@ def argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stage-b-bag", type=Path, required=True)
     parser.add_argument("--stage-b-manifest", type=Path, required=True)
     parser.add_argument("--stage-b-evaluation", type=Path, required=True)
+    parser.add_argument(
+        "--contract",
+        choices=tuple(sorted(STAGE_B_CONTRACT_PROFILES)),
+        default=DEFAULT_STAGE_B_CONTRACT,
+        help=(
+            "exact Stage-B cohort; development profiles are permanently "
+            "DEVELOPMENT_ONLY and cannot produce formal acceptance"
+        ),
+    )
     parser.add_argument("--output-report", type=Path, required=True)
     parser.add_argument("--output-bag", type=Path)
     parser.add_argument("--plan-only", action="store_true")
@@ -1240,6 +1506,14 @@ def argument_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = argument_parser().parse_args(argv)
     try:
+        source_repository = Path(__file__).resolve().parents[1]
+        validate_stage_b_artifact_paths(
+            contract_name=arguments.contract,
+            repository=source_repository,
+            stage_b_bag=arguments.stage_b_bag,
+            manifest_path=arguments.stage_b_manifest,
+            evaluation_path=arguments.stage_b_evaluation,
+        )
         manifest = _load_json(arguments.stage_b_manifest)
         evaluation = _load_json(arguments.stage_b_evaluation)
         output_topics = tuple(
@@ -1251,6 +1525,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             evaluation=evaluation,
             output_bag=arguments.output_bag,
             output_topics=output_topics,
+            contract_name=arguments.contract,
+            repository=source_repository,
         )
         if arguments.plan_only:
             report = plan
@@ -1309,6 +1585,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             {
                 "output": str(arguments.output_report.resolve()),
                 "execution_status": report["execution_status"],
+                "contract_profile": report["contract_profile"],
+                "evidence_scope": report["evidence_scope"],
                 "capture_completed": report["capture_completed"],
                 "accepted_for_evaluation": report[
                     "accepted_for_evaluation"

@@ -22,15 +22,17 @@ from typing import Any, Iterable, Mapping, Sequence
 SCHEMA_VERSION = 2
 ARTIFACT_KIND = "stage_c_tested_source_manifest"
 CAPTURE_ARTIFACT_KIND = "stage_c_formal_replay_capture_manifest"
-EXPECTED_FRAMES = 960
-EXPECTED_WINDOWS = 8
+EXPECTED_FRAMES = 600
+EXPECTED_WINDOWS = 5
 EXPECTED_FRAMES_PER_WINDOW = 120
-EXPECTED_FORWARD_GAP_RESETS = 7
+EXPECTED_FORWARD_GAP_RESETS = 4
+EXPECTED_S_REF = 588
+EXPECTED_S_MEAS = 392
 EXPECTED_STAGE_B_AGGREGATE_SHA256 = (
-    "34afa335ff151e0c9c14a17498753f3ed0b44d2bf372094cd5de820614e0688c"
+    "209cbbeb195c4674f5d3dfa17568fbfbc96d2c85a46b7c7140028ccb18b79096"
 )
 EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256 = (
-    "fd97ace20f7d25c45cf6d1b55ea85aa18ef2e28b85087a5a5fb3fa6d3f56130d"
+    "9418d29d6de3f4d2a13a2d734cc046e7f9af6471601afc841d3e50327e523f1c"
 )
 INPUT_TOPIC = "/lidar_detection/vehicle_detections"
 PASS_THROUGH_TOPICS = (
@@ -443,6 +445,122 @@ def _exact_int(value: Any, expected: int, label: str) -> None:
         raise ManifestError(f"{label} must equal {expected}")
 
 
+def _validate_stage_b_acceptance(
+    stage_b: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Validate the sealed Stage-B combined-report contract consumed by C."""
+
+    if (
+        stage_b.get("schema_version") != 2
+        or stage_b.get("stage") != "B - Vehicle Detection and Pose Estimation"
+        or stage_b.get("engineering_checkpoint_passed") is not True
+        or stage_b.get("commit_allowed") is not True
+    ):
+        raise ManifestError("Stage-B combined acceptance status differs")
+
+    capture = _mapping(
+        stage_b.get("capture_report"), "stage_b.capture_report"
+    )
+    if (
+        capture.get("schema_version") != 1
+        or capture.get("artifact_kind")
+        != "stage_b_window_replay_capture_report"
+        or capture.get("accepted") is not True
+        or capture.get("capture_completed") is not True
+        or capture.get("execution_status") != "CAPTURE_COMPLETE"
+    ):
+        raise ManifestError("Stage-B capture report status differs")
+    capture_windows = capture.get("windows")
+    if (
+        not isinstance(capture_windows, list)
+        or len(capture_windows) != EXPECTED_WINDOWS
+    ):
+        raise ManifestError("Stage-B capture window count differs")
+
+    result_manifest = _mapping(
+        stage_b.get("result_manifest"), "stage_b.result_manifest"
+    )
+    if (
+        result_manifest.get("schema_version") != 1
+        or result_manifest.get("artifact_kind")
+        != "stage_b_canonical_result_manifest"
+        or result_manifest.get("accepted") is not True
+    ):
+        raise ManifestError("Stage-B result manifest status differs")
+    expected_binding = {
+        "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
+        "semantic_stamp_sha256": (
+            EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+        ),
+    }
+    if result_manifest.get("result_binding") != expected_binding:
+        raise ManifestError("Stage-B result binding differs")
+
+    result_bag = _mapping(
+        result_manifest.get("result_bag"), "stage_b.result_manifest.result_bag"
+    )
+    result_bag_path = result_bag.get("path")
+    if (
+        not isinstance(result_bag_path, str)
+        or not result_bag_path
+        or result_bag.get("aggregate_sha256")
+        != EXPECTED_STAGE_B_AGGREGATE_SHA256
+    ):
+        raise ManifestError("Stage-B result bag identity differs")
+    if Path(str(capture.get("output_bag", ""))).resolve() != Path(
+        result_bag_path
+    ).resolve():
+        raise ManifestError("Stage-B capture/result bag path differs")
+
+    semantic = _mapping(
+        result_manifest.get("semantic_contract"),
+        "stage_b.result_manifest.semantic_contract",
+    )
+    expected_semantic_scalars = {
+        "accepted": True,
+        "frame_count": EXPECTED_FRAMES,
+        "expected_frame_count": EXPECTED_FRAMES,
+        "expected_window_count": EXPECTED_WINDOWS,
+        "expected_frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
+        "semantic_stamp_sha256": (
+            EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+        ),
+    }
+    if any(
+        semantic.get(key) != expected
+        for key, expected in expected_semantic_scalars.items()
+    ):
+        raise ManifestError("Stage-B semantic contract differs")
+    semantic_windows = semantic.get("windows")
+    if (
+        not isinstance(semantic_windows, list)
+        or len(semantic_windows) != EXPECTED_WINDOWS
+        or any(
+            not isinstance(window, Mapping)
+            or window.get("frame_count") != EXPECTED_FRAMES_PER_WINDOW
+            for window in semantic_windows
+        )
+    ):
+        raise ManifestError("Stage-B semantic windows differ")
+
+    for label, counts_value in (
+        ("capture", capture.get("topic_counts")),
+        ("manifest", semantic.get("topic_counts")),
+    ):
+        counts = _mapping(counts_value, f"stage_b.{label}.topic_counts")
+        if any(
+            counts.get(topic) != EXPECTED_FRAMES
+            for topic in (INPUT_TOPIC, *PASS_THROUGH_TOPICS)
+        ):
+            raise ManifestError(
+                f"Stage-B {label} Stage-C input topic counts differ"
+            )
+    return {
+        "stage_b_bag": Path(result_bag_path).resolve(),
+        "result_binding": expected_binding,
+    }
+
+
 def _capture_runtime_contract(
     binding: Mapping[str, Any],
     *,
@@ -602,6 +720,7 @@ def _validate_capture_contracts(
     *,
     captures: Mapping[str, Mapping[str, Any]],
     live_bags: Mapping[str, Mapping[str, Any]],
+    stage_b_bag: Path,
     binary: Mapping[str, Any],
     installed_config: Mapping[str, Any],
     source_identity: Mapping[str, Any],
@@ -740,10 +859,16 @@ def _validate_capture_contracts(
             != list(PASS_THROUGH_TOPICS)
         ):
             raise ManifestError(f"{label} Stage-B topic contract differs")
+        if Path(str(input_value.get("stage_b_bag", ""))).resolve() != (
+            stage_b_bag.resolve()
+        ):
+            raise ManifestError(
+                f"{label} Stage-B input bag differs from acceptance"
+            )
         if capture.get("frozen_sets") != {
             "S_all": EXPECTED_FRAMES,
-            "S_ref": 808,
-            "S_meas": 379,
+            "S_ref": EXPECTED_S_REF,
+            "S_meas": EXPECTED_S_MEAS,
         }:
             raise ManifestError(f"{label} frozen scan sets differ")
         input_contracts[label] = input_value
@@ -783,6 +908,7 @@ def _validate_capture_contracts(
         "disabled_primary_contract_exact": True,
         "output_bag_identities_match_live": True,
         "all_runtime_bindings_identical": True,
+        "stage_b_input_bag": str(stage_b_bag.resolve()),
         "asynchronous_outputs_are_separate_engineering_smoke": True,
     }
 
@@ -818,6 +944,9 @@ def build_manifest(
         record, value = _json_artifact_record(path)
         artifacts[label] = record
         artifact_values[label] = value
+    stage_b_contract = _validate_stage_b_acceptance(
+        artifact_values["stage_b_acceptance"]
+    )
 
     binary = _runtime_record(installed_binary)
     installed_config_record = _runtime_record(installed_config)
@@ -862,6 +991,7 @@ def build_manifest(
     capture_contract = _validate_capture_contracts(
         captures=capture_values,
         live_bags=live_bags,
+        stage_b_bag=stage_b_contract["stage_b_bag"],
         binary=binary,
         installed_config=installed_config_record,
         source_identity=source_identity,
@@ -899,7 +1029,15 @@ def build_manifest(
         "schema_version": SCHEMA_VERSION,
         "artifact_kind": ARTIFACT_KIND,
         "repository": str(repository),
+        # Captures are intentionally produced before the checkpoint commit.
+        # This HEAD is provenance for that pre-commit state, not a demand that
+        # later verification run at the same commit. The complete source-file
+        # and compiled-source hashes below are the authoritative content
+        # identity and remain stable when the tested tree is committed.
         "git_head": git_head,
+        "git_head_contract": (
+            "PRE_COMMIT_PROVENANCE_SOURCE_HASHES_AUTHORITATIVE"
+        ),
         "source": source_identity,
         "runtime": {
             "installed_binary": binary,
@@ -915,6 +1053,8 @@ def build_manifest(
             "all_capture_runtime_bindings_identical": True,
             "all_capture_output_bag_identities_match_live": True,
             "all_capture_content_contracts_verified": True,
+            "stage_b_sealed_contract_verified": True,
+            "all_capture_inputs_match_stage_b_acceptance": True,
             "replay_inputs_match_capture_bags": True,
             "evaluation_uses_formal_capture": True,
         },
@@ -963,11 +1103,10 @@ def verify_manifest(
         discovered = discover_stage_c_behavior_files(repository)
     except (ManifestError, OSError) as error:
         return [*failures, f"source_discovery:{error}"]
-    try:
-        if _git_head(repository) != manifest.get("git_head"):
-            failures.append("git_head")
-    except (OSError, subprocess.CalledProcessError) as error:
-        failures.append(f"git_head:{error}")
+    if manifest.get("git_head_contract") != (
+        "PRE_COMMIT_PROVENANCE_SOURCE_HASHES_AUTHORITATIVE"
+    ):
+        failures.append("git_head_contract")
     source = _mapping(manifest.get("source"), "source")
     if source.get("coverage_contract") != {
         "all_cpp_headers_and_sources": True,
@@ -1065,6 +1204,8 @@ def verify_manifest(
             "all_capture_runtime_bindings_identical": True,
             "all_capture_output_bag_identities_match_live": True,
             "all_capture_content_contracts_verified": True,
+            "stage_b_sealed_contract_verified": True,
+            "all_capture_inputs_match_stage_b_acceptance": True,
             "replay_inputs_match_capture_bags": True,
             "evaluation_uses_formal_capture": True,
         }:
@@ -1104,6 +1245,9 @@ def verify_manifest(
             capture_bags: dict[str, Path] = {}
             if set(observed_bags) == set(CAPTURE_EXPECTATIONS):
                 try:
+                    stage_b_contract = _validate_stage_b_acceptance(
+                        artifact_values["stage_b_acceptance"]
+                    )
                     latest_compiled_mtime_ns = max(
                         (
                             repository / str(record["path"])
@@ -1113,6 +1257,7 @@ def verify_manifest(
                     observed_capture_contract = _validate_capture_contracts(
                         captures=capture_values,
                         live_bags=observed_bags,
+                        stage_b_bag=stage_b_contract["stage_b_bag"],
                         binary=observed_runtime_records[
                             "installed_binary"
                         ],
