@@ -14,11 +14,29 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 SEGMENTATION_CONFIG_SHA256 = (
-    "a3bbce01ea2422a0224ea310cba48128d56926e49393abf5f51fbf5d2e7968ce"
+    "b5fdcb88f32517525023d299b8e1925c16d118ea2a84bc4a68529a3b0d1a718f"
+)
+VEHICLE_DETECTION_CONFIG_PATH = (
+    ROOT / "config/laguna_vehicle_detection.yaml"
 )
 VEHICLE_DETECTION_CONFIG_SHA256 = (
-    "f4bf3f4a400aad6569a65d6d7bfc887ef74222a31a229b998d0c7b5025aa606c"
+    "0bb026f5ed9ced93896ba2fe088c83e9dd722454cc8e140eddd3983139e12554"
 )
+VEHICLE_DETECTION_CONFIG_SIZE_BYTES = 6030
+
+# These timestamps are fixed ordering witnesses for the sealed-evidence
+# chronology contract.  They are deliberately independent of checkout mtimes;
+# config drift is guarded by the content identity above.
+LAUNCH_FIXTURE_LOCAL_STAMP = "2026-07-29-04-43-32-154203"
+LAUNCH_FIXTURE_WALL_START_NS = 1_785_325_412_154_203_000
+VEHICLE_DETECTION_CONFIG_FIXTURE_MTIME_NS = (
+    LAUNCH_FIXTURE_WALL_START_NS - 2_000_000_000
+)
+CALIBRATION_FIXTURE_MTIME_NS = (
+    LAUNCH_FIXTURE_WALL_START_NS - 1_000_000_000
+)
+LAUNCH_FIXTURE_MTIME_NS = LAUNCH_FIXTURE_WALL_START_NS + 100_000_000
+CAPTURE_FIXTURE_MTIME_NS = LAUNCH_FIXTURE_WALL_START_NS + 200_000_000
 
 import assess_stage_b_acceptance as acceptance_module
 from assess_stage_b_acceptance import (
@@ -1169,6 +1187,22 @@ def frozen_config_parameters():
     }
 
 
+def accepted_vehicle_detection_config_evidence():
+    evidence = acceptance_module._vehicle_detection_config_evidence(ROOT)
+    identity = evidence["identity"]
+    assert identity["sha256"] == VEHICLE_DETECTION_CONFIG_SHA256
+    assert identity["size_bytes"] == VEHICLE_DETECTION_CONFIG_SIZE_BYTES
+    assert evidence["config_parameters"] == frozen_config_parameters()
+    return evidence
+
+
+def test_vehicle_detection_config_matches_acceptance_golden():
+    evidence = accepted_vehicle_detection_config_evidence()
+    assert Path(evidence["identity"]["path"]) == (
+        VEHICLE_DETECTION_CONFIG_PATH.resolve()
+    )
+
+
 def capture_report(manifest):
     contract = manifest["semantic_contract"]
     layout = (
@@ -1209,17 +1243,17 @@ def capture_report(manifest):
         "_file_identity": {
             "path": "/evidence/capture.json",
             "size_bytes": 100,
-            "mtime_ns": 1_785_325_581_997_218_000,
+            "mtime_ns": CAPTURE_FIXTURE_MTIME_NS,
             "sha256": "1" * 64,
         },
         "_launch_log_evidence": {
             "identity": {
                 "path": str(launch_path),
                 "size_bytes": 100,
-                "mtime_ns": 1_785_325_581_935_243_104,
+                "mtime_ns": LAUNCH_FIXTURE_MTIME_NS,
                 "sha256": "2" * 64,
             },
-            "wall_start_ns": 1_785_325_412_154_203_000,
+            "wall_start_ns": LAUNCH_FIXTURE_WALL_START_NS,
             "evidence_kind": (
                 "ros2_launch_log_directory_wall_timestamp"
             ),
@@ -1306,16 +1340,18 @@ def center_calibration_report():
         "_file_identity": {
             "path": "/evidence/center_calibration.json",
             "size_bytes": 100,
-            "mtime_ns": 1_785_324_972_102_539_415,
+            "mtime_ns": CALIBRATION_FIXTURE_MTIME_NS,
             "sha256": "3" * 64,
         },
         "_live_vehicle_detection_config": {
             "identity": {
                 "path": str(
-                    (ROOT / "config/laguna_vehicle_detection.yaml").resolve()
+                    VEHICLE_DETECTION_CONFIG_PATH.resolve()
                 ),
-                "size_bytes": 5193,
-                "mtime_ns": 1_785_323_677_814_096_860,
+                "size_bytes": VEHICLE_DETECTION_CONFIG_SIZE_BYTES,
+                "mtime_ns": (
+                    VEHICLE_DETECTION_CONFIG_FIXTURE_MTIME_NS
+                ),
                 "sha256": VEHICLE_DETECTION_CONFIG_SHA256,
             },
             "config_parameters": copy.deepcopy(parameters),
@@ -2555,7 +2591,7 @@ def test_motion_evidence_tampering_fails_closed(
 def test_stage_a_prerequisite_is_latest_accepted_commit() -> None:
     assert (
         REQUIRED_STAGE_A_COMMIT
-        == "dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4"
+        == "bcb152a630e9d3bf5cf933238960a7e5e7650adf"
     )
 
 
@@ -2827,6 +2863,15 @@ def test_cli_exit_codes_and_evidence_hashes(
         "_git_is_ancestor",
         lambda repository, ancestor, descendant: True,
     )
+    config_evidence = accepted_vehicle_detection_config_evidence()
+    config_evidence["identity"]["mtime_ns"] = (
+        VEHICLE_DETECTION_CONFIG_FIXTURE_MTIME_NS
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "_vehicle_detection_config_evidence",
+        lambda repository: copy.deepcopy(config_evidence),
+    )
 
     paths = []
     for name, report in (
@@ -2849,12 +2894,12 @@ def test_cli_exit_codes_and_evidence_hashes(
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(report), encoding="utf-8")
         paths.append(path)
-    calibration_mtime_ns = 1_785_324_972_102_539_415
-    launch_mtime_ns = 1_785_325_581_935_243_104
-    capture_mtime_ns = 1_785_325_581_997_218_000
     os.utime(
         paths[14],
-        ns=(calibration_mtime_ns, calibration_mtime_ns),
+        ns=(
+            CALIBRATION_FIXTURE_MTIME_NS,
+            CALIBRATION_FIXTURE_MTIME_NS,
+        ),
     )
     launch_log = (
         result_bag.parent
@@ -2866,12 +2911,18 @@ def test_cli_exit_codes_and_evidence_hashes(
         (
             "[INFO] [launch]: All log files can be found below "
             "/home/roar/.ros/log/"
-            "2026-07-29-04-43-32-154203-fixture-host-1\n"
+            f"{LAUNCH_FIXTURE_LOCAL_STAMP}-fixture-host-1\n"
         ),
         encoding="utf-8",
     )
-    os.utime(launch_log, ns=(launch_mtime_ns, launch_mtime_ns))
-    os.utime(paths[13], ns=(capture_mtime_ns, capture_mtime_ns))
+    os.utime(
+        launch_log,
+        ns=(LAUNCH_FIXTURE_MTIME_NS, LAUNCH_FIXTURE_MTIME_NS),
+    )
+    os.utime(
+        paths[13],
+        ns=(CAPTURE_FIXTURE_MTIME_NS, CAPTURE_FIXTURE_MTIME_NS),
+    )
     output = tmp_path / "combined.json"
 
     assert (

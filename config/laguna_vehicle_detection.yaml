@@ -99,7 +99,10 @@ laguna_vehicle_detection:
       # hard planar {x,y,psi,W,L} fit. The operational center correction can
       # move retained boxes, so a second pass is required on the final poses.
       # IoU uses only the fixed vehicle footprint above; no height, class,
-      # transponder, or ground-truth field enters the online decision.
+      # transponder, or ground-truth field enters the online decision. The
+      # nonzero overlap threshold preserves lightly overlapping hypotheses
+      # from distinct vehicles while removing strong same-object duplicates.
+      # There is no detection-count or target-count cap.
       oriented_iou_nms_enabled: true
       oriented_iou_threshold: 0.10
       final_pose_oriented_iou_nms_enabled: true

@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "report_kind": "stage_b_compact_acceptance_summary",
   "stage": "B - Vehicle Detection and Pose Estimation",
   "engineering_verdict": "PASS",
@@ -13,318 +13,173 @@
   "comparison_shortfalls": [
     "overall_recall"
   ],
-  "verdict_contract": {
-    "stage_b_commit_requires": "observable Stage B engineering and evidence checks PASS",
-    "stage_c_may_start_only_after_stage_b_commit": true,
-    "section_v_final_acceptance_deferred_to_stage_c": true,
+  "acceptance_scope": {
+    "stage_b_passes": [
+      "online three-LiDAR delivery and output completeness",
+      "near-field detection recall",
+      "planar vehicle pose accuracy",
+      "processing latency",
+      "paper-aligned planar wire contract",
+      "ground-truth-free online inference"
+    ],
+    "deferred_to_stage_c": [
+      "persistence through raw-return blind regions",
+      "M/N rejection of short-lived false candidates",
+      "stable track identity and velocity",
+      "final Section V detection-versus-tracking comparison"
+    ],
     "comparison_shortfall_is_not_relabelled_as_pass": true,
-    "not_observable_is_not_pass": true
+    "candidate_count_is_not_an_acceptance_cap": true,
+    "reason_candidate_count_is_not_a_cap": "The paper explicitly prefers vehicle over-segmentation to under-segmenting nearby real racecars and delegates residual false-candidate rejection to M/N target tracking."
   },
   "paper_dimensional_contract": {
-    "stage_a": "3D points represented by reversible 2D range/elevation/label images",
-    "stage_b_input": "3D cluster points",
+    "stage_a": "3D points represented in reversible 2D range, elevation, and label images",
+    "stage_b_input": "3D segmented cluster points",
     "stage_b_output": "planar {x,y,psi,W,L}",
-    "stage_c": "planar CVTR {x,y,v,course,yaw_rate} with {x,y} measurements",
-    "longest_dimension_interpretation": "XY minimum bounding rectangle",
-    "height_classifier_gate": false
+    "height_classifier_gate": false,
+    "three_dimensional_vehicle_box": false
   },
   "inputs": {
     "decoded_lidar": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
     "raw_reference_bag": "/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
     "fixed_map": {
       "path": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
-      "point_count": 32494754,
       "sha256": "6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9"
     },
-    "target_reference": {
-      "source_topic": "/transponder/in",
-      "converted_topic": "/perception/tracked_objects",
-      "car_id": 10,
-      "semantic_scope": "target-CG pose proxy, not exhaustive point-level semantic ground truth",
-      "known_untracked_observation_vehicle": "Tesla Cybertruck",
-      "scene_model": "open_world"
-    },
     "decoder_reimplemented_here": false,
-    "perception_ws_reused": true,
+    "perception_ws_decoder_reused": true,
     "race_common_extrinsics_reused": true,
-    "map_reanchor_applied": false
-  },
-  "laguna_adaptations": {
-    "robust_size_gate": {
-      "trim_fraction": 0.02,
-      "hard_cap_scale": 1.1
-    },
-    "hard_pose_oriented_iou_nms": {
-      "enabled": true,
-      "threshold": 0.1
-    },
-    "soft_boundary_center": true,
-    "offline_frozen_range_bias": {
-      "enabled": true,
-      "range_domain_m": [
-        12.0,
-        100.0
-      ],
-      "radial_intercept_m": -0.9048396155951788,
-      "radial_slope_per_m": 0.007439964410256283,
-      "tangential_intercept_m": -0.11638297193265519,
-      "tangential_slope_per_m": 0.02439289343425735,
-      "below_minimum_gain": "smoothstep(range/minimum)",
-      "above_maximum_policy": "full gain with fit range clamped"
-    }
-  },
-  "ground_truth_isolation": {
     "online_ground_truth_used": false,
-    "forbidden_online_features": [
-      "transponder or tracked-object message",
-      "target ID",
-      "scenario or window identity",
-      "run offset",
-      "future frame",
-      "reference position or velocity"
-    ],
-    "offline_ground_truth_uses": [
-      "nearest development/acceptance association",
-      "IRLS coefficient fitting",
-      "development and sealed error measurement"
-    ],
-    "sealed_offsets_read_by_calibration": [],
-    "calibration_precedes_sealed_capture": true
+    "cybertruck_has_ground_truth": false
   },
-  "center_calibration": {
-    "development_windows": 13,
-    "fold_strategy": "leave one contiguous whole window out",
-    "baseline": {
-      "matched": 646,
-      "median_position_error_m": 1.0762330214733038,
-      "p95_position_error_m": 3.098520846021921
-    },
-    "out_of_fold": {
-      "matched": 648,
-      "median_position_error_m": 0.48183952954866627,
-      "p95_position_error_m": 1.5432180018934283
-    },
-    "frozen_model_on_development": {
-      "matched": 648,
-      "median_position_error_m": 0.418920553567599,
-      "p95_position_error_m": 1.4676588502504786
-    },
-    "artifact_sha256": "3aa35687e72e164f580ff0eb0e82cdd23ff091bd51a5f2983586b2abd4992087",
-    "development_whitelist_verified": true,
-    "frozen_coefficients_match_live_yaml": true
+  "runtime_binding": {
+    "stage_a_required_commit": "bcb152a630e9d3bf5cf933238960a7e5e7650adf",
+    "segmentation_config_sha256": "b5fdcb88f32517525023d299b8e1925c16d118ea2a84bc4a68529a3b0d1a718f",
+    "vehicle_detection_config_sha256": "0bb026f5ed9ced93896ba2fe088c83e9dd722454cc8e140eddd3983139e12554",
+    "package_prefix": "/home/roar/Documents/Lidar-detection/install_stage_b_safe_v1/lidar_detection",
+    "segmentation_node_sha256": "1e31ef6a5d5dead0ff1e25b3a00e27f9bec12317cbb42ac8f2f9b2c662481ef8",
+    "vehicle_detection_node_sha256": "b15a44fab2d5ce445a62d9d1d09595b83504f6899b5f0aedac1e45a26eae36e1",
+    "stage_c_build_disabled": true,
+    "build_type": "Release"
   },
-  "sealed_replay": {
-    "frames": 600,
+  "sealed_online_replay": {
+    "artifact": "stage_b_artifacts/stage_b_safe_sealed_v1",
     "windows": 5,
     "frames_per_window": 120,
-    "decoded_offsets_s": [
-      526.0,
-      702.0,
-      978.0,
-      1326.0,
-      1476.0
-    ],
-    "all_required_output_topics_have_600_frames": true,
-    "result_bag": {
-      "path": "stage_b_artifacts/stage_b_prod_sealed5_v1",
-      "total_size_bytes": 1413610386,
-      "aggregate_sha256": "209cbbeb195c4674f5d3dfa17568fbfbc96d2c85a46b7c7140028ccb18b79096",
-      "semantic_stamp_sha256": "9418d29d6de3f4d2a13a2d734cc046e7f9af6471601afc841d3e50327e523f1c",
-      "mcap_sha256": "00706df2638a5f120205ed1b813c159410e5ad65d28d806982a5e24f985a091f"
-    },
+    "frames": 600,
+    "stage_a_outputs": 600,
+    "stage_b_inputs": 600,
+    "stage_b_outputs": 600,
+    "diagnostic_samples": 600,
     "runtime_failures": 0,
-    "pending_failures": 0
+    "pending_clouds_at_end": 0,
+    "ros_time_epoch_resets": 0,
+    "result_aggregate_sha256": "f290826c79fa047daa04acba58ca3bd6c069f77bf6a5aca686ac49e1b7a9ca59",
+    "semantic_stamp_sha256": "9418d29d6de3f4d2a13a2d734cc046e7f9af6471601afc841d3e50327e523f1c"
   },
-  "figure_11": {
-    "primary": {
-      "denominator": "S_ref",
-      "eligible": 588,
-      "matched": 392,
-      "recall": 0.6666666666666666,
-      "wilson_95": [
-        0.6275908649228821,
-        0.7035789054249919
-      ],
-      "comparison_threshold": 0.7,
-      "comparison_passed": false
-    },
+  "detection_and_pose": {
+    "eligible_reference_frames": 588,
+    "associated_frames": 387,
+    "overall_recall": 0.6581632653061225,
+    "overall_recall_threshold": 0.7,
+    "overall_recall_passed": false,
+    "overall_wilson_lower": 0.6189089705052799,
+    "overall_wilson_lower_threshold": 0.55,
+    "overall_wilson_lower_passed": true,
     "near_abs_x_le_40_m": {
       "eligible": 167,
-      "matched": 163,
+      "associated": 163,
       "recall": 0.9760479041916168,
-      "wilson_95": [
-        0.9400404624739321,
-        0.9906469777853889
-      ],
-      "comparison_threshold": 0.75,
-      "comparison_passed": true
+      "threshold": 0.75,
+      "passed": true
     },
-    "raw_observability_diagnostics": {
-      "acceptance_gated": false,
-      "may_replace_figure_11_denominator": false,
-      "minimum_1_raw_roi_point": {
-        "eligible": 399,
-        "matched": 386,
-        "recall": 0.9674185463659147
-      },
-      "minimum_10_raw_roi_points": {
-        "eligible": 390,
-        "matched": 384,
-        "recall": 0.9846153846153847
-      }
+    "position_error_m": {
+      "median": 1.016655022297289,
+      "p95": 1.7992953769911817,
+      "maximum": 4.132416252208149
     },
-    "semantic_false_positive_probability": {
-      "status": "NOT_OBSERVABLE",
-      "reason": "outside-id10 candidates are not exhaustively labeled in the known open-world scene"
-    },
-    "open_world_candidate_partition": {
-      "total": 5110,
-      "target_fragments": 207,
-      "ambiguous": 294,
-      "unresolved": 4507,
-      "unresolved_reference": 102,
-      "definite_false_positive": 0,
-      "definite_false_positive_is_semantic_rate": false
-    }
-  },
-  "figure_12": {
-    "matched_scans": 392,
-    "selection": "nearest member of the id=10 target family; ground-truth-assisted and conditional",
-    "radial_position_error_m": {
-      "median": 0.9158204491787945,
-      "p95": 1.7748605017954433,
-      "maximum": 4.132416252208149,
-      "paper_figure_12_quantity": false
-    },
-    "base_link_signed_errors_m": {
-      "x_rel_bias": -0.5827854126248341,
-      "x_rel_absolute_p95": 1.6789102347650258,
-      "y_rel_bias": 0.087881050726564,
-      "y_rel_absolute_p95": 1.2359254728331321
-    },
-    "map_signed_errors_m": {
-      "x_map_bias": 0.10352513443273945,
-      "x_map_absolute_p95": 1.4254206619735919,
-      "y_map_bias": -0.3250146744276267,
-      "y_map_absolute_p95": 1.6436072908152255
+    "map_position_error_m": {
+      "median": 1.0166383222283888,
+      "p95": 1.7992912698733767,
+      "maximum": 4.132391189181192
     },
     "directed_yaw_error_deg": {
-      "median": 1.189340867820484,
-      "p95": 7.848812889774187,
-      "flip_count": 0,
-      "flip_rate": 0.0
+      "median": 1.2281587240424403,
+      "p95": 8.001022685164362,
+      "flip_count": 0
     },
-    "reference_anchor": "target CG",
-    "detection_anchor": "point-cloud-derived fixed-rectangle geometric center",
-    "paper_publishes_numeric_radial_error_limit": false,
-    "velocity_error_available": false,
-    "velocity_error_deferred_to": "Stage C target tracking"
-  },
-  "latency_ms": {
-    "samples": 600,
-    "core_mean": 7.276131296666668,
-    "core_p95": 10.5456286,
-    "core_maximum": 14.229193,
-    "total_mean": 7.277754255,
-    "total_p95": 10.54749625,
-    "total_maximum": 14.230663,
-    "stage_a_p95": 23.0498,
-    "same_frame_a_plus_b_computational_sum": {
-      "mean": 25.886,
-      "p95": 33.578,
-      "maximum": 41.247,
-      "is_measured_end_to_end_latency": false
+    "processing_latency_ms": {
+      "mean": 6.77705794,
+      "p95": 10.00827495,
+      "maximum": 23.453388
+    },
+    "total_latency_ms": {
+      "mean": 6.778605361666666,
+      "p95": 10.00984695,
+      "maximum": 23.455057
     }
   },
-  "motion_distortion": {
-    "paper_negligible_motion_assumption_supported": false,
-    "ego_deskew_applied": true,
-    "ego_deskewed_sets": 600,
-    "ego_deskew_dropped_sets": 0,
-    "target_motion_compensated": false,
-    "s_ref_scans": 588,
-    "scan_span_s_median": 0.099183356,
-    "ego_displacement_removed_p95_m": 1.479051066262107,
-    "uncompensated_target_motion_residual_p95_m": 1.5372389447600767
+  "raw_observability_diagnostic": {
+    "acceptance_gated": false,
+    "reference_frames": 588,
+    "complete_three_lidar_frames": 588,
+    "frames_with_at_least_one_raw_return_in_target_roi": 399,
+    "raw_return_rate": 0.6785714285714286,
+    "interpretation": "A raw ROI return is an observability proxy, not point-level vehicle ground truth. The low raw-return rate explains why Stage C persistence is required and is not used as an online classifier."
+  },
+  "open_world_and_scene_diagnostics": {
+    "detections": 1147,
+    "mean_detections_per_frame": 1.9116666666666666,
+    "maximum_detections_per_frame": 9,
+    "zero_detection_frames": 100,
+    "frames_over_recording_specific_two_external_vehicle_prior": 167,
+    "candidate_partition": {
+      "target_fragments": 111,
+      "ambiguous": 276,
+      "unresolved": 737,
+      "unresolved_reference": 23,
+      "definite_false_positive": 0
+    },
+    "semantic_false_positive_rate_available": false,
+    "reason": "The Cybertruck has no ground truth, so candidates outside the id=10 target family cannot be assigned a semantic false-positive label.",
+    "stage_c_input_obligation": "Stage C must reject short-lived candidates by motion consistency and M/N track management without imposing a global, front, rear, or side target-count cap."
+  },
+  "motion_distortion_diagnostic": {
+    "acceptance_gated": false,
+    "scan_span_p95_s": 0.09918770415000001,
+    "relative_speed_p95_mps": 8.114683125969973,
+    "uncompensated_target_motion_residual_p95_m": 1.5372389447600767,
+    "paper_negligible_relative_motion_assumption_supported": false,
+    "ego_motion_deskew_applied": true,
+    "target_motion_compensated": false
   },
   "wire_contract": {
     "accepted": true,
     "frames": 600,
-    "detections": 5110,
+    "detections": 1147,
     "point_step_bytes": 80,
-    "base_link_planar_z": 0.0,
-    "map_planar_z": 0.0,
-    "vehicle_length_m": 4.8666334,
-    "vehicle_width_m": 2.0241857,
-    "marker_types": [
-      "DELETEALL",
-      "LINE_STRIP",
-      "ARROW"
-    ],
-    "cube_markers": 0
+    "base_link_planar_z_maximum_m": 0.0,
+    "map_planar_z_maximum_m": 0.0,
+    "cube_markers": 0,
+    "line_strip_markers": 1147,
+    "heading_arrow_markers": 1147
   },
   "tests": {
-    "colcon_test_result_summary": {
-      "tests": 437,
-      "errors": 0,
-      "failures": 0,
-      "skipped": 1
-    },
-    "canonical_default_junit": {
-      "registered_suites": 30,
-      "tests": 407,
-      "passed": 406,
-      "skipped": 1
-    },
-    "exact_map_opt_in": {
-      "tests": 1,
-      "passed": 1,
-      "skipped": 0
-    },
-    "asan_ubsan_core": {
-      "registered_suites": 6,
-      "executed_tests": 55,
-      "passed": 55,
-      "expected_real_map_skip": 1,
-      "sanitizer_errors": 0,
-      "leak_reports": 0,
-      "stage_c_build_disabled": true
-    },
-    "stage_c_build_disabled": true,
-    "test_evidence_accepted": true,
-    "all_binaries_fresh_vs_tested_source": true
-  },
-  "source_identity": {
-    "base_commit": "f564c58ce17e79c11aecf4c9837c6e44385b0fae",
-    "stage_a_required_commit": "dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4",
-    "stage_a_required_commit_is_ancestor": true,
-    "file_count": 59,
-    "manifest_sha256": "a5327409afe58715acf81ea383ee809ddef2e2c215cc630f1b648a7bf031940a",
-    "live_recomputed_match": true,
-    "stage_c_sources_in_manifest": false
+    "colcon_summary": "470 tests, 0 errors, 0 failures, 1 skipped",
+    "exact_laguna_map_test": "1 test passed in 2.881 s",
+    "asan_ubsan_stage_b_core": "56 tests, 0 errors, 0 failures, 1 skipped",
+    "stage_c_build_disabled": true
   },
   "evidence": {
-    "engineering_check_group_count": 28,
-    "engineering_failed_check_group_count": 0,
-    "evidence_integrity_complete": true,
-    "full_combined_report": {
-      "local_path": "stage_b_artifacts/stage_b_prod_sealed5_v1_combined_acceptance.json",
-      "size_bytes": 7626472,
-      "sha256": "342822e97853eac0f07fbcfc8978fc6898770c5621dc21780e5cee9ecf7c5262"
-    },
-    "capture_sha256": "cd933fc257fdc534fd34fa8b01fbd4aab559741393fb4ca711594860d51ed750",
-    "calibration_sha256": "3aa35687e72e164f580ff0eb0e82cdd23ff091bd51a5f2983586b2abd4992087",
-    "test_evidence_sha256": "2c9371839670f3ebbd123b2e459ec34ff3287803e43285db97054359faed4315",
-    "tested_source_artifact_sha256": "4f7b50ee7cf8a43ce05e041171e98828fa1efda93c91693c5ed850da3235abc8",
-    "pose_evaluation_sha256": "f1f92ca3df60fc7daa12b474d2f661b0e152e38f9f38b91748ca9d44864cce6c",
-    "raw_observability_sha256": "1fc94b3a5448ad62acb7ad9ea3b9b16d2852a74d4edb14a9aacbb9fdca220082",
-    "open_world_audit_sha256": "5d95599b7719c63373039289d694dbf02cb24bbfd5846bca16844ea3b0d57546",
-    "dimension_sensitivity_sha256": "ed2ec24b260d831670109966344121ab9d9d15e2269fc30b5e9ef3852e9e4ccc",
-    "wire_audit_sha256": "0b4fc3c5adae6fa3cfec73beb6e2ad523ec348806db70b9a0989571534fd9c1e",
-    "motion_distortion_sha256": "af257f868059d57003d8b142e4f4e76cf58b54786614d92eda7a7680e462a1ff",
-    "replay_time_audit_sha256": "b6d643aaad484bc72be77bd35ddae71c97e26a7bb2728f355a10e480c1b57121",
-    "track_reference_audit_sha256": "c52f1cf67304f765a085b7e7fb2c1f9c0f7ad236f45fb80cc7839a106f5a376",
-    "result_manifest_sha256": "1355c2a0631d666af39fb1e90e525942efb8ed1dc227010a7f4b92d4cc4044f9",
-    "sealed_launch_log_sha256": "14e3034a0789e590049007d71e34e1138b4365f268ca4604bf14af00b7b08c99"
+    "capture_sha256": "9cc16d1a60ebc05f493b00b31c605fa7478d4dbba5b1f91d7abbe9341a949797",
+    "result_manifest_sha256": "baa8c619e8bfeadde2acfc9416ed5b90f55850478830ccb9f689cf5814e807a0",
+    "pose_evaluation_sha256": "7af04ef119bc2b7eaf023c456c4e3730f651289c4551e7f45d0d963653192a64",
+    "raw_observability_sha256": "1b56c18dd9b7232697e94deb58709441d6f6562946ddb493aaeefcaea182bd71",
+    "open_world_audit_sha256": "c91e6b4e86a08f847f46cfb5f8d7be1f19f7ea6c3056f9d77eb987ac199119ba",
+    "dimension_sensitivity_sha256": "21962ebb27edcd3634bb088a20521e2bd7465cecb94107ddfe3ea86ff8a88aa4",
+    "wire_audit_sha256": "1fc1b19d5730017fc5f17d961605920fb7b7880f013985bc697a7ddc2f923d3a",
+    "scene_consistency_sha256": "6f49f3b9612f2be882cfdf378f7bb0f90345921538857d1f66ddd3d1e06ea0cf",
+    "motion_distortion_sha256": "f03b66c7ac09f445c5c121b9bf1b8e828d957efad08249049c8bc886da1e8e04",
+    "track_reference_sha256": "d29d717f26d1c208890021f7c807636480aef54e3e52929d64fef7271141545d"
   }
 }

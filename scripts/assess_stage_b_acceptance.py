@@ -120,7 +120,7 @@ FROZEN_CONFIG_PARAMETER_NAMES = (
     "tangential_bias_slope",
 )
 REQUIRED_STAGE_A_COMMIT = (
-    "dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4"
+    "bcb152a630e9d3bf5cf933238960a7e5e7650adf"
 )
 STAGE_B_CORE_PATHS = (
     "CMakeLists.txt",

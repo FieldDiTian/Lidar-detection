@@ -18,6 +18,7 @@ from scripts.run_stage_b_windows import (
     _capture_report,
     _confirm_decoded_player_resumed,
     _decoded_endpoints_ready,
+    _runtime_package_provenance,
     _segmentation_config_provenance,
     _stage_b_launch_command,
     _vehicle_detection_config_provenance,
@@ -26,6 +27,58 @@ from scripts.run_stage_b_windows import (
     main,
     parse_window,
 )
+
+
+def _runtime_package_fixture(tmp_path: Path) -> dict:
+    prefix = tmp_path / "install" / "lidar_detection"
+    binary_directory = prefix / "lib" / "lidar_detection"
+    binary_directory.mkdir(parents=True)
+    executables = {}
+    for name, payload in (
+        ("segmentation_node", b"segmentation"),
+        ("vehicle_detection_node", b"vehicle detection"),
+    ):
+        path = binary_directory / name
+        path.write_bytes(payload)
+        executables[name] = {
+            "invoked_path": str(path),
+            "resolved_path": str(path),
+            "size_bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "hash_kind": "full-file SHA-256",
+        }
+    return {
+        "package": "lidar_detection",
+        "package_prefix": str(prefix),
+        "resolution_command": [
+            "ros2",
+            "pkg",
+            "prefix",
+            "lidar_detection",
+        ],
+        "executables": executables,
+    }
+
+
+def test_runtime_package_provenance_hashes_resolved_executables(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = _runtime_package_fixture(tmp_path)
+
+    def fake_run(command, **kwargs):
+        assert command == ["ros2", "pkg", "prefix", "lidar_detection"]
+        assert kwargs == {
+            "check": True,
+            "capture_output": True,
+            "text": True,
+        }
+        return SimpleNamespace(
+            stdout=expected["package_prefix"] + "\n"
+        )
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    assert _runtime_package_provenance() == expected
 
 
 def test_ready160_time_contract() -> None:
@@ -254,12 +307,16 @@ def test_capture_report_records_exact_config_command_and_windows(
         decoded_bag=tmp_path / "decoded",
         window=[parse_window("214:12"), parse_window("257:12")],
     )
-    report = _capture_report(arguments, provenance)
+    runtime_package = _runtime_package_fixture(tmp_path)
+    report = _capture_report(
+        arguments, provenance, runtime_package=runtime_package
+    )
 
     assert report["runtime_binding"]["segmentation_config"] == provenance
     assert report["runtime_binding"]["vehicle_detection_config"][
         "selection"
     ] == "installed_launch_default"
+    assert report["runtime_binding"]["runtime_package"] == runtime_package
     assert report["runtime_binding"]["launch_command"][-1] == (
         f"stage_a_params_file:={config.resolve()}"
     )
@@ -293,6 +350,12 @@ def test_main_atomically_writes_success_report_with_config_provenance(
     output_report = tmp_path / "reports" / "capture.json"
     counts = {topic: 120 for topic in OUTPUT_TOPICS}
     monkeypatch.setattr(runner, "run", lambda *args, **kwargs: counts)
+    runtime_package = _runtime_package_fixture(tmp_path)
+    monkeypatch.setattr(
+        runner,
+        "_runtime_package_provenance",
+        lambda: runtime_package,
+    )
 
     code = main(
         [
@@ -328,6 +391,7 @@ def test_main_atomically_writes_success_report_with_config_provenance(
     assert report["runtime_binding"]["launch_command"][-1] == (
         f"stage_b_params_file:={stage_b_config.resolve()}"
     )
+    assert report["runtime_binding"]["runtime_package"] == runtime_package
     assert report["topic_counts"] == counts
     assert not list(output_report.parent.glob(".*.tmp"))
 

@@ -690,6 +690,70 @@ TEST(DuplicateSuppression, RejectsInvalidThresholdAndPreservesSingleton) {
                std::invalid_argument);
 }
 
+TEST(DuplicateSuppression, UsesInclusivePhysicalIntersectionBoundary) {
+  constexpr double length = 4.0;
+  constexpr double width = 2.0;
+  constexpr double laguna_threshold = 0.10;
+  const double center_offset =
+      length * (1.0 - laguna_threshold) / (1.0 + laguna_threshold);
+  const auto stronger = detection(1, 0.0, 0.0, 0.0, 100U, 100U, 100U, -1.0);
+  const auto weaker =
+      detection(2, center_offset, 0.0, 0.0, 10U, 10U, 10U, -2.0);
+  const double overlap = oriented_vehicle_iou(
+      stronger.pose_in_base, weaker.pose_in_base, length, width);
+  ASSERT_NEAR(overlap, laguna_threshold, 1.0e-12);
+
+  const auto inclusive =
+      suppress_duplicate_detections({stronger, weaker}, length, width, overlap);
+  ASSERT_EQ(inclusive.size(), 1U);
+  EXPECT_EQ(inclusive.front().cluster_label, 1);
+
+  const auto above = suppress_duplicate_detections(
+      {stronger, weaker}, length, width,
+      std::nextafter(overlap, std::numeric_limits<double>::infinity()));
+  EXPECT_EQ(above.size(), 2U);
+}
+
+TEST(DuplicateSuppression, DoesNotCapNonIntersectingDetectionCount) {
+  constexpr double length = 4.0;
+  constexpr double width = 2.0;
+  const std::vector<VehicleDetection2d> candidates{
+      detection(1, 0.0, 0.0, 0.0, 40U, 40U, 40U, -1.0),
+      detection(2, 4.1, 0.0, 0.0, 30U, 30U, 30U, -2.0),
+      detection(3, 8.2, 0.0, 0.0, 20U, 20U, 20U, -3.0),
+      detection(4, 12.3, 0.0, 0.0, 10U, 10U, 10U, -4.0),
+  };
+
+  const auto retained =
+      suppress_duplicate_detections(candidates, length, width, 0.10);
+  ASSERT_EQ(retained.size(), candidates.size());
+  for (std::size_t index = 0U; index < candidates.size(); ++index) {
+    EXPECT_EQ(retained[index].cluster_label, candidates[index].cluster_label);
+  }
+}
+
+TEST(DuplicateSuppression, PreservesLightlyOverlappingDistinctVehicles) {
+  constexpr double length = 4.0;
+  constexpr double width = 2.0;
+  constexpr double threshold = 0.10;
+  const auto ego_lane =
+      detection(1, 0.0, 0.0, 0.0, 100U, 100U, 100U, -1.0);
+  const auto close_follower =
+      detection(2, 3.8, 0.0, 0.0, 90U, 90U, 90U, -2.0);
+  const auto side_by_side =
+      detection(3, 0.0, 1.9, 0.0, 80U, 80U, 80U, -3.0);
+
+  EXPECT_LT(oriented_vehicle_iou(ego_lane.pose_in_base,
+                                 close_follower.pose_in_base, length, width),
+            threshold);
+  EXPECT_LT(oriented_vehicle_iou(ego_lane.pose_in_base,
+                                 side_by_side.pose_in_base, length, width),
+            threshold);
+  const auto retained = suppress_duplicate_detections(
+      {ego_lane, close_follower, side_by_side}, length, width, threshold);
+  EXPECT_EQ(retained.size(), 3U);
+}
+
 TEST(VehiclePoseEstimator, UsesDisclosedXyLongestDimensionAndTrackFilters) {
   auto track = straight_track();
   VehiclePoseEstimationConfig config;

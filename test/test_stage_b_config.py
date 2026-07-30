@@ -168,6 +168,17 @@ def test_duplicate_suppression_is_planar_and_ground_truth_free(
     assert '"fixed_planar_oriented_iou_after_final_pose"' in node_source
     assert '"fixed_base_link_vehicle_footprint"' in node_source
     assert "transponder" not in node_source.lower()
+    assert not any(
+        forbidden in key.lower()
+        for key in _nested_keys(parameters)
+        for forbidden in (
+            "maximum_detections",
+            "max_detection_count",
+            "maximum_targets",
+            "target_count_cap",
+            "top_n",
+        )
+    )
 
 
 def test_ego_visualization_has_a_dedicated_stable_marker_topic(

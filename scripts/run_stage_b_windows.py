@@ -467,6 +467,48 @@ def _vehicle_detection_config_provenance(
     return _parameter_file_provenance(path, "vehicle detection config")
 
 
+def _runtime_package_provenance() -> dict[str, Any]:
+    """Bind a capture to the installed executables resolved by this shell."""
+
+    completed = subprocess.run(
+        ["ros2", "pkg", "prefix", "lidar_detection"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    prefix_text = completed.stdout.strip()
+    if not prefix_text:
+        raise RuntimeError("ros2 pkg prefix lidar_detection returned no path")
+    package_prefix = Path(prefix_text).resolve(strict=True)
+    executables: dict[str, Any] = {}
+    for name in ("segmentation_node", "vehicle_detection_node"):
+        invoked_path = package_prefix / "lib" / "lidar_detection" / name
+        if not invoked_path.is_file():
+            raise FileNotFoundError(
+                f"installed lidar_detection executable is missing: "
+                f"{invoked_path}"
+            )
+        resolved_path = invoked_path.resolve(strict=True)
+        executables[name] = {
+            "invoked_path": str(invoked_path),
+            "resolved_path": str(resolved_path),
+            "size_bytes": resolved_path.stat().st_size,
+            "sha256": _file_sha256(resolved_path),
+            "hash_kind": "full-file SHA-256",
+        }
+    return {
+        "package": "lidar_detection",
+        "package_prefix": str(package_prefix),
+        "resolution_command": [
+            "ros2",
+            "pkg",
+            "prefix",
+            "lidar_detection",
+        ],
+        "executables": executables,
+    }
+
+
 def _stage_b_launch_command(
     segmentation_config: Mapping[str, Any],
     vehicle_detection_config: Mapping[str, Any] | None = None,
@@ -510,9 +552,12 @@ def _capture_report(
     arguments: argparse.Namespace,
     segmentation_config: Mapping[str, Any],
     vehicle_detection_config: Mapping[str, Any] | None = None,
+    runtime_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if vehicle_detection_config is None:
         vehicle_detection_config = _vehicle_detection_config_provenance(None)
+    if runtime_package is None:
+        runtime_package = _runtime_package_provenance()
     repository = arguments.repository.resolve()
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
@@ -534,6 +579,7 @@ def _capture_report(
         "runtime_binding": {
             "segmentation_config": dict(segmentation_config),
             "vehicle_detection_config": dict(vehicle_detection_config),
+            "runtime_package": dict(runtime_package),
             "launch_command": list(
                 _stage_b_launch_command(
                     segmentation_config, vehicle_detection_config
@@ -884,8 +930,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         vehicle_detection_config = _vehicle_detection_config_provenance(
             arguments.stage_b_config
         )
+        runtime_package = _runtime_package_provenance()
         report = _capture_report(
-            arguments, segmentation_config, vehicle_detection_config
+            arguments,
+            segmentation_config,
+            vehicle_detection_config,
+            runtime_package,
         )
         counts = run(
             arguments,
