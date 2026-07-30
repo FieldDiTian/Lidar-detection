@@ -60,6 +60,14 @@ RAW_POSTROLL_S = 2.199588
 # expected publisher/subscriber graph to remain complete for this wall-time
 # interval while both players are paused.
 DECODED_ENDPOINT_STABILITY_S = 2.5
+# The formal result contains the full clustered cloud in addition to compact
+# diagnostics and tracks.  A 512 MiB rosbag2 cache fills about 45 s into this
+# Laguna window; flushing it stalls the recorder callback and makes the MCAP
+# receive timestamps show a false ~400 ms output outage even though an
+# independent live subscriber remains continuous.  Keep a complete 60 s
+# capture in memory and flush only after SIGINT so arrival-time audits measure
+# the online publishers, not a mid-run recorder-cache rollover.
+RECORDER_CACHE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
 
 RAW_TOPICS = (
     "/localization/global/odom",
@@ -460,7 +468,7 @@ def _start_recorder(
         "--storage-preset-profile",
         "zstd_fast",
         "--max-cache-size",
-        "536870912",
+        str(RECORDER_CACHE_SIZE_BYTES),
         "--disable-keyboard-controls",
         "--node-name",
         node_name,
@@ -900,6 +908,12 @@ def _capture_report(
                 + ("/C" if pipeline == "stage-c" else "")
                 + " publisher/subscriber edge remain visible while both "
                 "players are paused before volatile PointCloud2 release"
+            ),
+            "recorder_cache_size_bytes": RECORDER_CACHE_SIZE_BYTES,
+            "recorder_cache_contract": (
+                "large enough to avoid a mid-window rosbag2 cache flush; "
+                "result MCAP receive-time gaps must represent the live "
+                "publisher path rather than recorder I/O"
             ),
             "recorded_output_topics": list(
                 _pipeline_output_topics(pipeline)

@@ -63,6 +63,50 @@ Continuous-flow capture:
 - moving-clock rate P05/P95: 0.989814x/1.010581x
 - no tracker epoch reset, adapter error, or processing error
 
+### Terminal replay recheck
+
+The backend was rechecked after the frontend was frozen.  A one-player
+multi-input experiment was deliberately rejected: globally ordered raw and
+LiDAR messages do not provide the future odometry bracket required to deskew
+the complete scan, and the run emitted `unbracketed_pose` diagnostics.  The
+accepted runtime therefore keeps the two immutable input bags separate, uses
+only the raw player as the `/clock` publisher, pre-fills the causal odometry
+model, and releases the decoded player only after all three reliable DDS
+edges are stable.
+
+The first recheck also identified a measurement artifact rather than a
+publisher outage.  The result recorder's former 512 MiB cache filled about
+45 s into the window and paused its own callbacks for about 416 ms while an
+independent live `/lidar_detection/tracked_vehicles` subscriber remained near
+10 Hz.  The runner now uses a 2 GiB cache so the evidence MCAP is flushed only
+after the online window has ended.
+
+Fresh post-fix evidence:
+
+`stage_c_artifacts/stage_c_live_original_terminal_recheck60_cache2g_v1`
+
+- exact same A/B/C component and parameter-file SHA-256 values as the formal
+  five-window result
+- 600 semantic frames over 59.900 s
+- all 17 A/B/C output topics: 600 messages each
+- all segmentation, detection, and tracking diagnostics: level 0
+- motion-compensation drops, synchronization drops, queue drops, pending
+  overflows, adapter errors, processing errors, and epoch resets: 0
+- semantic interval median/minimum/maximum:
+  99.999998/99.997958/100.001198 ms
+- maximum evidence-recorder arrival gap: 147.822 ms
+- evidence-recorder arrival gaps above 150 ms: 0
+- moving-clock rate median/P05/P95:
+  0.999977x/0.990166x/1.010151x
+- canonical target-count histogram: `0:116, 1:71, 2:413`; the maximum of two
+  remains an observed Laguna result, not a count cap
+- minimum separation when two canonical targets exist: 17.084 m
+- full A/B/C compute latency mean/median/P95/max:
+  30.289/30.003/36.714/90.558 ms
+- offline replay clock minus canonical semantic stamp
+  median/P95/max: 79.572/89.596/139.560 ms; this includes replay odometry
+  headroom and is not the algorithm compute latency
+
 ## Stage B result
 
 The scan-end Stage B evaluator processed all 600 frames and 1,133 detection

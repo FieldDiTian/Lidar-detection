@@ -683,6 +683,13 @@ def test_capture_report_records_exact_config_command_and_windows(
         runner.DECODED_ENDPOINT_STABILITY_S
     )
     assert runner.DECODED_ENDPOINT_STABILITY_S >= 2.5
+    assert report["runtime_binding"]["recorder_cache_size_bytes"] == (
+        runner.RECORDER_CACHE_SIZE_BYTES
+    )
+    assert runner.RECORDER_CACHE_SIZE_BYTES >= 2 * 1024 * 1024 * 1024
+    assert "mid-window rosbag2 cache flush" in report["runtime_binding"][
+        "recorder_cache_contract"
+    ]
     assert report["runtime_binding"]["recorded_visualization_topics"] == list(
         runner.VISUALIZATION_TOPICS
     )
