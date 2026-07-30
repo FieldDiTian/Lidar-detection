@@ -94,6 +94,20 @@ laguna_target_tracking:
       # Used only if a caller explicitly opts into fastest_ui_only.
       primary_speed_hysteresis_mps: 0.5
 
+      # Dedicated truth-free UI slots. Only confirmed tracks associated in the
+      # current frame may enter a slot. A selected track may display its CVTR
+      # coasting estimate for 0.30 sensor-time seconds without advancing the
+      # slot's last-seen time. Incumbents receive a five-frame minimum tenure;
+      # replacement then requires the same challenger to exceed the weakest
+      # incumbent's truth-free quality score by 0.30 for two frames.
+      ui_targets_enabled: true
+      ui_targets_maximum_tracks: 2
+      ui_targets_hold_s: 0.30
+      ui_targets_minimum_incumbent_frames: 5
+      ui_targets_challenger_frames: 2
+      ui_targets_challenger_score_margin: 0.30
+      ui_targets_maximum_misses: 2
+
     visualization:
       # Stage C draws a position ring plus a course/velocity arrow. It does not
       # rotate a vehicle rectangle by course, because the paper explicitly
@@ -123,6 +137,12 @@ laguna_target_tracking:
       # never changes canonical confirmed/all outputs or the M/N lifecycle.
       low_latency_tracks_topic: /lidar_detection/tracked_vehicles_low_latency
       low_latency_markers_topic: /lidar_detection/tracked_vehicle_low_latency_markers
+
+      # At most two stable external-target UI slots. These reuse the canonical
+      # PointCloud2 state schema and confirmed marker semantics on dedicated
+      # topics; they are excluded from formal CVTR output counts and latency.
+      ui_selected_tracks_topic: /lidar_detection/tracked_vehicles_ui_selected
+      ui_selected_markers_topic: /lidar_detection/tracked_vehicle_ui_selected_markers
 
       # Optional Foxglove convenience topics. With the default disabled mode,
       # speed is NaN, availability is false, and no Odometry is invented.

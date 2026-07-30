@@ -71,6 +71,12 @@ PointCloud2 exact_stage_b_cloud(std::uint32_t width = 2U) {
   cloud.is_dense = true;
 
   for (std::size_t index = 0U; index < width; ++index) {
+    write_value(cloud, index, 0U,
+                static_cast<float>(5.0 + static_cast<double>(index)));
+    write_value(cloud, index, 4U,
+                static_cast<float>(-1.0 - static_cast<double>(index)));
+    write_value(cloud, index, 16U, 4.8F);
+    write_value(cloud, index, 20U, 2.0F);
     write_value(cloud, index, 24U,
                 static_cast<float>(10.25 + static_cast<double>(index)));
     write_value(cloud, index, 28U,
@@ -97,6 +103,30 @@ TEST(VehicleDetectionMeasurementAdapter,
   EXPECT_DOUBLE_EQ(measurements[1].y, -3.5);
   EXPECT_EQ(measurements[1].source_index, 1);
   EXPECT_EQ(measurements[1].point_count, 21U);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     ParsesUiMetadataWithoutChangingCanonicalMeasurements) {
+  const auto cloud = exact_stage_b_cloud();
+  const auto measurements = VehicleDetectionMeasurementAdapter{}.adapt(cloud);
+  const auto metadata =
+      VehicleDetectionMeasurementAdapter{}.adapt_ui_metadata(cloud);
+  ASSERT_EQ(metadata.size(), measurements.size());
+  EXPECT_EQ(metadata[0].source_index, measurements[0].source_index);
+  EXPECT_DOUBLE_EQ(metadata[0].relative_x_m, 5.0);
+  EXPECT_DOUBLE_EQ(metadata[0].relative_y_m, -1.0);
+  EXPECT_NEAR(metadata[0].body_yaw_in_map_rad, 0.1, 1.0e-6);
+  EXPECT_NEAR(metadata[0].length_m, 4.8, 1.0e-6);
+  EXPECT_DOUBLE_EQ(metadata[0].width_m, 2.0);
+
+  auto invalid_geometry = cloud;
+  write_value(invalid_geometry, 0U, 32U,
+              std::numeric_limits<float>::quiet_NaN());
+  EXPECT_NO_THROW(
+      (void)VehicleDetectionMeasurementAdapter{}.adapt(invalid_geometry));
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt_ui_metadata(
+                   invalid_geometry),
+               std::invalid_argument);
 }
 
 TEST(VehicleDetectionMeasurementAdapter,

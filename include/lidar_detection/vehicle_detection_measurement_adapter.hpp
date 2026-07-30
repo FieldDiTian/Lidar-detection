@@ -6,6 +6,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 
 #include "lidar_detection/cvtr_tracker.hpp"
+#include "lidar_detection/stable_ui_target_selector.hpp"
 
 namespace lidar_detection {
 
@@ -33,6 +34,12 @@ public:
   /// index in the input message.
   [[nodiscard]] std::vector<CvtrMeasurement>
   adapt(const sensor_msgs::msg::PointCloud2 &cloud) const;
+
+  /// Parse display-only relative position and body geometry from the same
+  /// fail-closed Stage B cloud. This metadata must never enter CvtrTracker's
+  /// position-only measurement or association model.
+  [[nodiscard]] std::vector<StableUiTargetDetectionMetadata>
+  adapt_ui_metadata(const sensor_msgs::msg::PointCloud2 &cloud) const;
 };
 
 } // namespace lidar_detection

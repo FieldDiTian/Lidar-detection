@@ -191,6 +191,7 @@ target_link_libraries(lidar_detection_core
 if(LIDAR_DETECTION_BUILD_STAGE_C)
   add_library(lidar_detection_stage_c_core
     src/cvtr_tracker.cpp
+    src/stable_ui_target_selector.cpp
     src/vehicle_detection_measurement_adapter.cpp
   )
   target_include_directories(lidar_detection_stage_c_core
@@ -417,6 +418,16 @@ if(BUILD_TESTING)
     )
     if(TARGET test_cvtr_tracker)
       target_link_libraries(test_cvtr_tracker lidar_detection_stage_c_core)
+    endif()
+
+    ament_add_gtest(test_stable_ui_target_selector
+      test/test_stable_ui_target_selector.cpp
+    )
+    if(TARGET test_stable_ui_target_selector)
+      target_link_libraries(
+        test_stable_ui_target_selector
+        lidar_detection_stage_c_core
+      )
     endif()
 
     ament_add_gtest(test_vehicle_detection_measurement_adapter

@@ -18,8 +18,13 @@ using PointCloud2 = sensor_msgs::msg::PointCloud2;
 using PointField = sensor_msgs::msg::PointField;
 
 constexpr std::uint32_t kStageBPointStep = 80U;
+constexpr std::uint32_t kBaseXOffset = 0U;
+constexpr std::uint32_t kBaseYOffset = 4U;
+constexpr std::uint32_t kLengthOffset = 16U;
+constexpr std::uint32_t kWidthOffset = 20U;
 constexpr std::uint32_t kMapXOffset = 24U;
 constexpr std::uint32_t kMapYOffset = 28U;
+constexpr std::uint32_t kMapYawOffset = 32U;
 constexpr std::uint32_t kPointCountOffset = 44U;
 constexpr std::uint32_t kNanosecondsPerSecond = 1000000000U;
 
@@ -171,6 +176,43 @@ VehicleDetectionMeasurementAdapter::adapt(const PointCloud2 &cloud) const {
         map_x, map_y, static_cast<std::int32_t>(index), point_count});
   }
   return measurements;
+}
+
+std::vector<StableUiTargetDetectionMetadata>
+VehicleDetectionMeasurementAdapter::adapt_ui_metadata(
+    const PointCloud2 &cloud) const {
+  (void)stamp_nanoseconds(cloud);
+  validate_schema_and_storage(cloud);
+
+  std::vector<StableUiTargetDetectionMetadata> metadata;
+  metadata.reserve(static_cast<std::size_t>(cloud.width));
+  for (std::size_t index = 0U; index < cloud.width; ++index) {
+    const auto *point =
+        cloud.data.data() + index * static_cast<std::size_t>(kStageBPointStep);
+    const auto relative_x_m =
+        static_cast<double>(read_value<float>(point, kBaseXOffset));
+    const auto relative_y_m =
+        static_cast<double>(read_value<float>(point, kBaseYOffset));
+    const auto body_yaw_in_map_rad =
+        static_cast<double>(read_value<float>(point, kMapYawOffset));
+    const auto length_m =
+        static_cast<double>(read_value<float>(point, kLengthOffset));
+    const auto width_m =
+        static_cast<double>(read_value<float>(point, kWidthOffset));
+    const std::array<double, 5U> values{
+        relative_x_m, relative_y_m, body_yaw_in_map_rad, length_m, width_m};
+    if (!std::all_of(values.begin(), values.end(),
+                     [](double value) { return std::isfinite(value); }) ||
+        length_m <= 0.0 || width_m <= 0.0) {
+      throw std::invalid_argument(
+          "Stage B UI metadata requires finite relative pose/body geometry "
+          "and positive dimensions");
+    }
+    metadata.push_back(StableUiTargetDetectionMetadata{
+        static_cast<std::int32_t>(index), relative_x_m, relative_y_m,
+        body_yaw_in_map_rad, length_m, width_m});
+  }
+  return metadata;
 }
 
 } // namespace lidar_detection

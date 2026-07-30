@@ -119,6 +119,12 @@ def test_canonical_and_debug_output_topics_have_separate_contracts(
         "low_latency_markers_topic": (
             "/lidar_detection/tracked_vehicle_low_latency_markers"
         ),
+        "ui_selected_tracks_topic": (
+            "/lidar_detection/tracked_vehicles_ui_selected"
+        ),
+        "ui_selected_markers_topic": (
+            "/lidar_detection/tracked_vehicle_ui_selected_markers"
+        ),
         "prediction_topic": (
             "/lidar_detection/tracked_vehicles_prediction"
         ),
@@ -151,6 +157,42 @@ def test_canonical_and_debug_output_topics_have_separate_contracts(
     )
     assert parameters["selection"]["primary_mode"] == "disabled"
     assert '"primary_truth_assisted", "false"' in node_source
+    assert parameters["selection"]["ui_targets_enabled"] is True
+    assert parameters["selection"]["ui_targets_maximum_tracks"] == 2
+    assert parameters["selection"]["ui_targets_hold_s"] == pytest.approx(0.30)
+    assert (
+        parameters["selection"]["ui_targets_minimum_incumbent_frames"] == 5
+    )
+    assert parameters["selection"]["ui_targets_challenger_frames"] == 2
+    assert parameters["selection"][
+        "ui_targets_challenger_score_margin"
+    ] == pytest.approx(0.30)
+    assert parameters["selection"]["ui_targets_maximum_misses"] == 2
+    assert {
+        "selection.ui_targets_enabled",
+        "selection.ui_targets_maximum_tracks",
+        "selection.ui_targets_hold_s",
+        "selection.ui_targets_minimum_incumbent_frames",
+        "selection.ui_targets_challenger_frames",
+        "selection.ui_targets_challenger_score_margin",
+        "selection.ui_targets_maximum_misses",
+        "outputs.ui_selected_tracks_topic",
+        "outputs.ui_selected_markers_topic",
+    }.issubset(_declared_parameters(node_source))
+    assert "StableUiTargetSelector" in node_source
+    assert "publish_ui_selected_outputs" in node_source
+    assert node_source.index("latency_publisher_->publish(latency)") < (
+        node_source.index("publish_ui_selected_outputs")
+    )
+    assert "make_markers(header, selected_tracks)" in node_source
+    assert '"ui_selection_truth_assisted", "false"' in node_source
+    assert (
+        '"ui_selection_canonical_outputs_changed", "false"' in node_source
+    )
+    assert '"ui_selection_in_formal_latency", "false"' in node_source
+    assert "stage_c_ui_selected_body_box" in node_source
+    assert "LATEST_FRESH_STAGE_B_DETECTION" in node_source
+    assert "STAGE_B_MAP_YAW_DISTINCT_FROM_CVTR_COURSE" in node_source
 
 
 def test_visualization_never_presents_course_as_body_heading(

@@ -34,6 +34,7 @@
 #include "lidar_detection/cvtr_tracker.hpp"
 #include "lidar_detection/prediction_horizon_guard.hpp"
 #include "lidar_detection/sensor_time_epoch_guard.hpp"
+#include "lidar_detection/stable_ui_target_selector.hpp"
 #include "lidar_detection/vehicle_detection_measurement_adapter.hpp"
 
 namespace lidar_detection {
@@ -138,6 +139,13 @@ public:
   TargetTrackingNode() : Node("laguna_target_tracking") {
     const auto tracker_config = load_parameters();
     tracker_ = std::make_unique<CvtrTracker>(tracker_config);
+    ui_target_selector_ = std::make_unique<StableUiTargetSelector>(
+        StableUiTargetSelectorConfig{ui_targets_maximum_tracks_,
+                                     ui_targets_hold_s_,
+                                     ui_targets_minimum_incumbent_frames_,
+                                     ui_targets_challenger_frames_,
+                                     ui_targets_challenger_score_margin_,
+                                     ui_targets_maximum_misses_});
     const auto maximum_gap_ns = static_cast<std::int64_t>(
         std::llround(maximum_measurement_gap_s_ * 1.0e9));
     if (maximum_gap_ns <= 0) {
@@ -190,6 +198,12 @@ private:
     low_latency_markers_topic_ = declare_parameter<std::string>(
         "outputs.low_latency_markers_topic",
         "/lidar_detection/tracked_vehicle_low_latency_markers");
+    ui_selected_tracks_topic_ = declare_parameter<std::string>(
+        "outputs.ui_selected_tracks_topic",
+        "/lidar_detection/tracked_vehicles_ui_selected");
+    ui_selected_markers_topic_ = declare_parameter<std::string>(
+        "outputs.ui_selected_markers_topic",
+        "/lidar_detection/tracked_vehicle_ui_selected_markers");
     primary_odometry_topic_ = declare_parameter<std::string>(
         "outputs.primary_odometry_topic",
         "/lidar_detection/primary_track_odometry");
@@ -218,6 +232,36 @@ private:
         "selection.primary_mode", "disabled");
     primary_speed_hysteresis_mps_ = declare_parameter<double>(
         "selection.primary_speed_hysteresis_mps", 0.5);
+    ui_targets_enabled_ =
+        declare_parameter<bool>("selection.ui_targets_enabled", true);
+    const auto ui_targets_maximum_tracks = declare_parameter<std::int64_t>(
+        "selection.ui_targets_maximum_tracks", 2);
+    if (ui_targets_maximum_tracks <= 0 || ui_targets_maximum_tracks > 2) {
+      throw std::invalid_argument(
+          "selection.ui_targets_maximum_tracks must be in [1,2]");
+    }
+    ui_targets_maximum_tracks_ =
+        static_cast<std::size_t>(ui_targets_maximum_tracks);
+    ui_targets_hold_s_ =
+        declare_parameter<double>("selection.ui_targets_hold_s", 0.30);
+    ui_targets_minimum_incumbent_frames_ =
+        positive_size(declare_parameter<std::int64_t>(
+                          "selection.ui_targets_minimum_incumbent_frames", 5),
+                      "selection.ui_targets_minimum_incumbent_frames");
+    ui_targets_challenger_frames_ =
+        positive_size(declare_parameter<std::int64_t>(
+                          "selection.ui_targets_challenger_frames", 2),
+                      "selection.ui_targets_challenger_frames");
+    ui_targets_challenger_score_margin_ = declare_parameter<double>(
+        "selection.ui_targets_challenger_score_margin", 0.30);
+    const auto ui_targets_maximum_misses = declare_parameter<std::int64_t>(
+        "selection.ui_targets_maximum_misses", 2);
+    if (ui_targets_maximum_misses < 0) {
+      throw std::invalid_argument(
+          "selection.ui_targets_maximum_misses must be nonnegative");
+    }
+    ui_targets_maximum_misses_ =
+        static_cast<std::size_t>(ui_targets_maximum_misses);
     position_ring_radius_m_ =
         declare_parameter<double>("visualization.position_ring_radius_m", 1.0);
     velocity_horizon_s_ =
@@ -255,9 +299,25 @@ private:
       throw std::invalid_argument(
           "selection.primary_mode must be disabled or fastest_ui_only");
     }
+    if (!std::isfinite(ui_targets_hold_s_) || ui_targets_hold_s_ < 0.0) {
+      throw std::invalid_argument(
+          "selection.ui_targets_hold_s must be finite and nonnegative");
+    }
+    if (!std::isfinite(ui_targets_challenger_score_margin_) ||
+        ui_targets_challenger_score_margin_ < 0.0) {
+      throw std::invalid_argument(
+          "selection.ui_targets_challenger_score_margin must be finite and "
+          "nonnegative");
+    }
     if (input_topic_.empty() || map_frame_.empty()) {
       throw std::invalid_argument(
           "Stage C input topic and map frame must not be empty");
+    }
+    if (ui_targets_enabled_ &&
+        (ui_selected_tracks_topic_.empty() ||
+         ui_selected_markers_topic_.empty())) {
+      throw std::invalid_argument(
+          "enabled UI-selected output topics must not be empty");
     }
 
     CvtrTrackerConfig config;
@@ -357,6 +417,14 @@ private:
     low_latency_markers_publisher_ =
         create_publisher<visualization_msgs::msg::MarkerArray>(
             low_latency_markers_topic_, rclcpp::QoS(2U).reliable());
+    if (ui_targets_enabled_) {
+      ui_selected_tracks_publisher_ =
+          create_publisher<sensor_msgs::msg::PointCloud2>(
+              ui_selected_tracks_topic_, rclcpp::QoS(10U).reliable());
+      ui_selected_markers_publisher_ =
+          create_publisher<visualization_msgs::msg::MarkerArray>(
+              ui_selected_markers_topic_, rclcpp::QoS(2U).reliable());
+    }
     primary_odometry_publisher_ = create_publisher<nav_msgs::msg::Odometry>(
         primary_odometry_topic_, rclcpp::QoS(10U).reliable());
     primary_speed_publisher_ = create_publisher<std_msgs::msg::Float64>(
@@ -531,15 +599,28 @@ private:
     std_msgs::msg::Float64 latency;
     latency.data = latency_ms;
     latency_publisher_->publish(latency);
+
+    StableUiTargetSelection ui_selection;
+    try {
+      ui_selection = publish_ui_selected_outputs(
+          cloud, measurement_stamp_s, all_tracks);
+      ui_selection_replacements_ += ui_selection.replacements;
+    } catch (const std::exception &error) {
+      ++ui_selection_errors_;
+      ui_target_selector_->reset();
+      RCLCPP_ERROR(get_logger(), "UI target selection failed: %s",
+                   error.what());
+    }
     publish_diagnostics(cloud.header, diagnostic_level, outcome, reset_reason,
                         measurement_stamp_s, step_stats,
                         confirmed_tracks.size(), low_latency_tracks.size(),
-                        primary_index, latency_ms);
+                        primary_index, ui_selection, latency_ms);
   }
 
   void reset_filter_state() {
     tracker_->reset();
     primary_track_id_.reset();
+    ui_target_selector_->reset();
     prediction_horizon_guard_->reset();
   }
 
@@ -987,6 +1068,89 @@ private:
         make_low_latency_markers(header, fresh_tracks));
   }
 
+  visualization_msgs::msg::MarkerArray make_ui_selected_markers(
+      const std_msgs::msg::Header &header,
+      const StableUiTargetSelection &selection,
+      const std::vector<CvtrTrackEstimate> &selected_tracks) const {
+    auto markers = make_markers(header, selected_tracks);
+    const auto marker_lifetime =
+        static_cast<builtin_interfaces::msg::Duration>(
+            rclcpp::Duration::from_seconds(marker_lifetime_s_));
+    for (const auto &selected : selection.tracks) {
+      visualization_msgs::msg::Marker body;
+      body.header = header;
+      body.header.frame_id = map_frame_;
+      body.ns = "stage_c_ui_selected_body_box";
+      body.id = static_cast<std::int32_t>(
+          selected.estimate.id %
+          static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()));
+      body.type = visualization_msgs::msg::Marker::LINE_STRIP;
+      body.action = visualization_msgs::msg::Marker::ADD;
+      body.lifetime = marker_lifetime;
+      body.pose.orientation.w = 1.0;
+      body.scale.x = marker_line_width_m_;
+      body.color.r = 0.05F;
+      body.color.g = 0.95F;
+      body.color.b = 0.30F;
+      body.color.a = 1.0F;
+
+      // The cached Stage B map_yaw is measured body heading. CVTR course is a
+      // distinct motion-state direction and remains the velocity-arrow angle.
+      const double cosine = std::cos(selected.body.yaw_in_map_rad);
+      const double sine = std::sin(selected.body.yaw_in_map_rad);
+      const double half_length = 0.5 * selected.body.length_m;
+      const double half_width = 0.5 * selected.body.width_m;
+      const std::array<std::pair<double, double>, 5U> corners{{
+          {half_length, half_width},
+          {half_length, -half_width},
+          {-half_length, -half_width},
+          {-half_length, half_width},
+          {half_length, half_width},
+      }};
+      for (const auto &[longitudinal, lateral] : corners) {
+        geometry_msgs::msg::Point point;
+        point.x = selected.estimate.x + cosine * longitudinal - sine * lateral;
+        point.y = selected.estimate.y + sine * longitudinal + cosine * lateral;
+        point.z = 0.04;
+        body.points.push_back(point);
+      }
+      markers.markers.push_back(std::move(body));
+    }
+    return markers;
+  }
+
+  StableUiTargetSelection publish_ui_selected_outputs(
+      const sensor_msgs::msg::PointCloud2 &detection_cloud,
+      std::optional<double> measurement_stamp_s,
+      const std::vector<CvtrTrackEstimate> &all_tracks) {
+    StableUiTargetSelection selection;
+    selection.reserved_slots = ui_target_selector_->reserved_slot_count();
+    if (!ui_targets_enabled_) {
+      return selection;
+    }
+    if (measurement_stamp_s.has_value()) {
+      const auto detection_metadata =
+          adapter_.adapt_ui_metadata(detection_cloud);
+      selection = ui_target_selector_->select(
+          sensor_time_guard_->epoch(), *measurement_stamp_s, all_tracks,
+          detection_metadata);
+    }
+
+    std::vector<CvtrTrackEstimate> selected_tracks;
+    selected_tracks.reserve(selection.tracks.size());
+    for (const auto &selected : selection.tracks) {
+      selected_tracks.push_back(selected.estimate);
+    }
+    ui_selected_tracks_publisher_->publish(
+        make_track_cloud(detection_cloud.header, selected_tracks));
+    // Reuse the confirmed marker contract, then add a body rectangle centered
+    // on CVTR x/y with the last fresh Stage B body yaw and fixed dimensions.
+    ui_selected_markers_publisher_->publish(
+        make_ui_selected_markers(detection_cloud.header, selection,
+                                 selected_tracks));
+    return selection;
+  }
+
   void publish_diagnostics(const std_msgs::msg::Header &header,
                            std::uint8_t level, const std::string &outcome,
                            const std::string &reset_reason,
@@ -995,6 +1159,7 @@ private:
                            std::size_t confirmed_output_tracks,
                            std::size_t low_latency_output_tracks,
                            std::optional<std::size_t> primary_index,
+                           const StableUiTargetSelection &ui_selection,
                            double latency_ms) {
     diagnostic_msgs::msg::DiagnosticArray message;
     message.header = header;
@@ -1091,6 +1256,67 @@ private:
     add_value(status, "low_latency_fresh", "associated-current-frame");
     add_value(status, "low_latency_tracks_topic", low_latency_tracks_topic_);
     add_value(status, "low_latency_markers_topic", low_latency_markers_topic_);
+    add_value(status, "ui_selected_output_tracks",
+              value_string(ui_selection.tracks.size()));
+    const auto ui_selected_fresh_tracks = static_cast<std::size_t>(
+        std::count_if(ui_selection.tracks.begin(), ui_selection.tracks.end(),
+                      [](const StableUiSelectedTrack &track) {
+                        return track.fresh;
+                      }));
+    add_value(status, "ui_selected_fresh_tracks",
+              value_string(ui_selected_fresh_tracks));
+    add_value(status, "ui_selected_coasting_tracks",
+              value_string(ui_selection.tracks.size() -
+                           ui_selected_fresh_tracks));
+    add_value(status, "ui_selected_reserved_slots",
+              value_string(ui_selection.reserved_slots));
+    std::ostringstream ui_selected_track_ids;
+    for (std::size_t index = 0U; index < ui_selection.tracks.size(); ++index) {
+      if (index > 0U) {
+        ui_selected_track_ids << ',';
+      }
+      ui_selected_track_ids << sensor_time_guard_->epoch() << ':'
+                            << ui_selection.tracks[index].estimate.id;
+    }
+    add_value(status, "ui_selected_track_ids",
+              ui_selection.tracks.empty() ? "none"
+                                          : ui_selected_track_ids.str());
+    add_value(status, "ui_selection_enabled",
+              bool_string(ui_targets_enabled_));
+    add_value(status, "ui_selection_maximum_tracks",
+              value_string(ui_targets_maximum_tracks_));
+    add_value(status, "ui_selection_hold_s",
+              value_string(ui_targets_hold_s_));
+    add_value(status, "ui_selection_minimum_incumbent_frames",
+              value_string(ui_targets_minimum_incumbent_frames_));
+    add_value(status, "ui_selection_challenger_frames",
+              value_string(ui_targets_challenger_frames_));
+    add_value(status, "ui_selection_challenger_score_margin",
+              value_string(ui_targets_challenger_score_margin_));
+    add_value(status, "ui_selection_maximum_misses",
+              value_string(ui_targets_maximum_misses_));
+    add_value(
+        status, "ui_selection_score",
+        "2*associated+1.5*window_hit_ratio+lifetime_hit_ratio+"
+        "0.75*maturity-0.15*min(misses,5)-0.25*log1p(pos_cov_trace/5)"
+        "-near_ego_penalty-far_range_penalty");
+    add_value(status, "ui_selection_candidate_contract",
+              "CONFIRMED_AND_ASSOCIATED_CURRENT_FRAME");
+    add_value(status, "ui_selection_replacements_frame",
+              value_string(ui_selection.replacements));
+    add_value(status, "ui_selection_replacements_total",
+              value_string(ui_selection_replacements_));
+    add_value(status, "ui_selection_truth_assisted", "false");
+    add_value(status, "ui_selection_canonical_outputs_changed", "false");
+    add_value(status, "ui_selection_in_formal_latency", "false");
+    add_value(status, "ui_body_geometry_source",
+              "LATEST_FRESH_STAGE_B_DETECTION");
+    add_value(status, "ui_body_heading_semantics",
+              "STAGE_B_MAP_YAW_DISTINCT_FROM_CVTR_COURSE");
+    add_value(status, "ui_selection_errors",
+              value_string(ui_selection_errors_));
+    add_value(status, "ui_selected_tracks_topic", ui_selected_tracks_topic_);
+    add_value(status, "ui_selected_markers_topic", ui_selected_markers_topic_);
     add_value(status, "publication_clock", "SENSOR_HEADER_TIME");
     add_value(status, "timer_prediction_enabled",
               bool_string(prediction_enabled_));
@@ -1137,6 +1363,8 @@ private:
   std::string markers_topic_;
   std::string low_latency_tracks_topic_;
   std::string low_latency_markers_topic_;
+  std::string ui_selected_tracks_topic_;
+  std::string ui_selected_markers_topic_;
   std::string primary_odometry_topic_;
   std::string primary_speed_topic_;
   std::string primary_available_topic_;
@@ -1150,6 +1378,13 @@ private:
   double maximum_prediction_extrapolation_s_{0.5};
   std::string primary_selection_mode_{"disabled"};
   double primary_speed_hysteresis_mps_{0.5};
+  bool ui_targets_enabled_{true};
+  std::size_t ui_targets_maximum_tracks_{2U};
+  double ui_targets_hold_s_{0.30};
+  std::size_t ui_targets_minimum_incumbent_frames_{5U};
+  std::size_t ui_targets_challenger_frames_{2U};
+  double ui_targets_challenger_score_margin_{0.30};
+  std::size_t ui_targets_maximum_misses_{2U};
   double position_ring_radius_m_{1.0};
   double velocity_horizon_s_{0.5};
   double maximum_arrow_length_m_{20.0};
@@ -1159,6 +1394,7 @@ private:
 
   VehicleDetectionMeasurementAdapter adapter_;
   std::unique_ptr<CvtrTracker> tracker_;
+  std::unique_ptr<StableUiTargetSelector> ui_target_selector_;
   std::unique_ptr<SensorTimeEpochGuard> sensor_time_guard_;
   std::unique_ptr<PredictionHorizonGuard> prediction_horizon_guard_;
   std::optional<std::uint32_t> primary_track_id_;
@@ -1171,6 +1407,8 @@ private:
   std::uint64_t prediction_expiration_clear_frames_{0U};
   std::optional<std::int64_t> last_prediction_stamp_ns_;
   std::size_t last_prediction_track_count_{0U};
+  std::uint64_t ui_selection_errors_{0U};
+  std::uint64_t ui_selection_replacements_{0U};
 
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr
       detection_subscription_;
@@ -1185,6 +1423,10 @@ private:
       low_latency_tracks_publisher_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
       low_latency_markers_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
+      ui_selected_tracks_publisher_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
+      ui_selected_markers_publisher_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr
       primary_odometry_publisher_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr primary_speed_publisher_;
