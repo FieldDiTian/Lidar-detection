@@ -411,6 +411,8 @@ install(
     scripts/assess_stage_c_acceptance.py
     scripts/build_stage_b_result_manifest.py
     scripts/build_foxglove_demo_bag.py
+    scripts/laguna_gt_overlay_node.py
+    scripts/laguna_track_box_overlay_node.py
     scripts/audit_laguna_assumptions.py
     scripts/audit_stage_a_ground_pair_guard.py
     scripts/audit_stage_b_false_positive_proxy.py
@@ -642,6 +644,18 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_b_result_manifest
     test/test_stage_b_result_manifest.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_laguna_gt_overlay_node
+    test/test_laguna_gt_overlay_node.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_laguna_track_box_overlay_node
+    test/test_laguna_track_box_overlay_node.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_laguna_foxglove_online
+    test/test_laguna_foxglove_online.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   if(LIDAR_DETECTION_BUILD_STAGE_C)

@@ -1,0 +1,262 @@
+{
+  "configById": {
+    "3D!laguna_online_review": {
+      "cameraState": {
+        "distance": 240,
+        "perspective": false,
+        "phi": 82,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOffset": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "thetaOffset": 0,
+        "fovy": 45,
+        "near": 0.01,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "followTf": "base_link",
+      "fixedFrame": "map",
+      "scene": {
+        "transforms": {
+          "visible": false,
+          "showLabel": false
+        },
+        "syncCamera": false
+      },
+      "topics": {
+        "/bmp/actual_path": {
+          "visible": true,
+          "lineWidth": 0.16
+        },
+        "/bmp/left_boundary": {
+          "visible": true,
+          "lineWidth": 0.16
+        },
+        "/bmp/right_boundary": {
+          "visible": true,
+          "lineWidth": 0.16
+        },
+        "/lidar_detection/ego_vehicle_markers": {
+          "visible": true,
+          "showOutlines": true,
+          "namespaces": {
+            "ego_vehicle_body": {
+              "visible": true
+            },
+            "ego_vehicle_heading": {
+              "visible": false
+            },
+            "ego_vehicle_label": {
+              "visible": false
+            }
+          }
+        },
+        "/reference/id10_markers": {
+          "visible": true,
+          "showOutlines": true,
+          "namespaces": {
+            "reference_id10_transponder_box": {
+              "visible": true
+            },
+            "reference_id10_body_heading": {
+              "visible": false
+            },
+            "reference_id10_velocity": {
+              "visible": true
+            },
+            "reference_id10_label": {
+              "visible": true
+            }
+          }
+        },
+        "/lidar_detection/frontend/canonical_track_boxes": {
+          "visible": true,
+          "showOutlines": true,
+          "namespaces": {
+            "canonical_track_body_box": {
+              "visible": true
+            },
+            "canonical_track_box_label": {
+              "visible": true
+            }
+          }
+        },
+        "/lidar_detection/tracked_vehicle_markers": {
+          "visible": true,
+          "showOutlines": true,
+          "namespaces": {
+            "stage_c_position_ring": {
+              "visible": true
+            },
+            "stage_c_velocity": {
+              "visible": true
+            },
+            "stage_c_speed_label": {
+              "visible": false
+            }
+          }
+        }
+      },
+      "layers": {
+        "laguna_online_grid": {
+          "type": "foxglove.Grid",
+          "visible": true,
+          "drawBehind": true,
+          "instanceId": "laguna-online-review-grid",
+          "layerId": "foxglove.Grid",
+          "size": 2000,
+          "divisions": 100,
+          "lineWidth": 1,
+          "color": "#48566b80",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "synchronize": false,
+      "imageMode": {},
+      "foxglovePanelTitle": "Laguna ONLINE — ego, id10 GT and canonical tracks"
+    },
+    "Plot!canonical_positions": {
+      "title": "Plot",
+      "paths": [
+        {
+          "value": "/lidar_detection/tracked_vehicle_poses.poses[:].position.x",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "label": "canonical x (m)",
+          "color": "#bd45ff"
+        },
+        {
+          "value": "/lidar_detection/tracked_vehicle_poses.poses[:].position.y",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "label": "canonical y (m)",
+          "color": "#6f7dff"
+        }
+      ],
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 260,
+      "followingViewWidth": 30,
+      "foxglovePanelTitle": "Canonical track position"
+    },
+    "Plot!pipeline_latency": {
+      "title": "Plot",
+      "paths": [
+        {
+          "value": "/lidar_detection/segmentation_latency_ms.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "Stage A",
+          "color": "#17bebb"
+        },
+        {
+          "value": "/lidar_detection/vehicle_detection_latency_ms.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "Stage B",
+          "color": "#ff9f1c"
+        },
+        {
+          "value": "/lidar_detection/target_tracking_latency_ms.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "Stage C",
+          "color": "#bd45ff"
+        }
+      ],
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 260,
+      "followingViewWidth": 30,
+      "minYValue": 0,
+      "maxYValue": 100,
+      "foxglovePanelTitle": "A/B/C compute latency (ms)"
+    },
+    "RawMessages!diagnostics": {
+      "topicPath": "/lidar_detection/target_tracking_diagnostics",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "foxglovePanelTitle": "Tracking diagnostics"
+    },
+    "Tab!laguna_online": {
+      "activeTabIdx": 0,
+      "tabs": [
+        {
+          "title": "Online detection review",
+          "layout": {
+            "first": "3D!laguna_online_review",
+            "second": {
+              "first": "Plot!canonical_positions",
+              "second": "Plot!pipeline_latency",
+              "direction": "column",
+              "splitPercentage": 50
+            },
+            "direction": "row",
+            "splitPercentage": 68
+          }
+        },
+        {
+          "title": "Diagnostics",
+          "layout": "RawMessages!diagnostics"
+        }
+      ]
+    }
+  },
+  "globalVariables": {
+    "fixed_frame": "map",
+    "ego_policy": "Render exactly one stable ego_vehicle_body box; no vehicle model",
+    "canonical_policy": "Render every Stage-C canonical confirmed track; no target-count cap",
+    "body_heading_policy": "Canonical body boxes use the last Stage-B body yaw selected by the online Stage-C source_index; CVTR course is never used as body heading",
+    "reference_policy": "Only id10 has runtime GT visualization; GT never enters Stage A, B, C, association, filtering, or output selection",
+    "open_world_policy": "Cybertruck and every non-id10 object have no GT and remain open-world canonical tracks",
+    "transport_policy": "The bridge whitelist excludes every PointCloud2 input and output; decoded LiDAR remains backend input only"
+  },
+  "layout": "Tab!laguna_online",
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1,
+    "messageOrder": "receiveTime"
+  }
+}
