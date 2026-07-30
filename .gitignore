@@ -1,6 +1,9 @@
 build/
+build_*/
 install/
+install_*/
 log/
+log_*/
 .pytest_cache/
 __pycache__/
 *.pyc
