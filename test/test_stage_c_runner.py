@@ -146,6 +146,40 @@ def test_frozen_stage_b_contract_is_exact() -> None:
     ).resolve()
 
 
+def test_safe_sealed_stage_b_contract_is_formal_and_exact() -> None:
+    contract_name = "safe-sealed5-v1"
+    profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    manifest = json.loads(
+        (ROOT / profile.manifest_relative_path).read_text(encoding="utf-8")
+    )
+    evaluation = json.loads(
+        (ROOT / profile.evaluation_relative_path).read_text(encoding="utf-8")
+    )
+
+    contract = validate_stage_b_contract(
+        manifest,
+        evaluation,
+        contract_name=contract_name,
+    )
+
+    assert contract["contract_profile"] == contract_name
+    assert contract["temporal_contract"] == LEGACY_TEMPORAL_CONTRACT
+    assert contract["evidence_scope"] == "SEALED_ACCEPTANCE_INPUT"
+    assert contract["development_only"] is False
+    assert contract["formal_acceptance_eligible"] is True
+    assert contract["sets"] == {
+        "S_all": 600,
+        "S_ref": 588,
+        "S_meas": 387,
+    }
+    assert tuple(
+        window["S_ref"] for window in contract["windows"]
+    ) == profile.s_ref_by_window
+    assert tuple(
+        window["S_meas"] for window in contract["windows"]
+    ) == profile.s_meas_by_window
+
+
 def test_profiles_explicitly_bind_their_temporal_wire() -> None:
     assert STAGE_B_CONTRACT_PROFILES
     assert STAGE_B_CONTRACT_PROFILES[

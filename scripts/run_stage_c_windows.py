@@ -135,6 +135,35 @@ STAGE_B_CONTRACT_PROFILES = {
         s_ref_by_window=(120, 116, 118, 114, 120),
         s_meas_by_window=(120, 9, 33, 111, 119),
     ),
+    "safe-sealed5-v1": StageBContractProfile(
+        name="safe-sealed5-v1",
+        development_only=False,
+        aggregate_sha256=(
+            "f290826c79fa047daa04acba58ca3bd6c"
+            "069f77bf6a5aca686ac49e1b7a9ca59"
+        ),
+        semantic_stamp_sha256=(
+            "9418d29d6de3f4d2a13a2d734cc046e"
+            "7f9af6471601afc841d3e50327e523f1c"
+        ),
+        bag_relative_path=(
+            Path("stage_b_artifacts") / "stage_b_safe_sealed_v1"
+        ),
+        manifest_relative_path=Path(
+            "stage_b_artifacts/stage_b_safe_sealed_v1_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_b_artifacts/stage_b_safe_sealed_v1_evaluation.json"
+        ),
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=588,
+        s_meas=387,
+        s_ref_by_window=(120, 116, 118, 114, 120),
+        s_meas_by_window=(120, 8, 30, 111, 118),
+    ),
     "online-scan-end5-v1": StageBContractProfile(
         name="online-scan-end5-v1",
         development_only=False,
