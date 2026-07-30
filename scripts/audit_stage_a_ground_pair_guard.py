@@ -21,6 +21,7 @@ import json
 import math
 from pathlib import Path
 import statistics
+import struct
 import sys
 from typing import Any, Mapping, Sequence
 
@@ -35,6 +36,30 @@ GROUND_PAIR_OBSERVABILITY_POLICY = (
     "minimum_3d_connecting_vector_distance"
 )
 SENSORS = ("front", "left", "right")
+
+LEGACY_TEMPORAL_CONTRACT = "legacy-header"
+SCAN_END_TEMPORAL_CONTRACT = "scan-end-offset-v1"
+TEMPORAL_CONTRACTS = (
+    LEGACY_TEMPORAL_CONTRACT,
+    SCAN_END_TEMPORAL_CONTRACT,
+)
+SCAN_END_MAXIMUM_PAST_OFFSET_S = 0.12
+SCAN_END_FUTURE_TOLERANCE_S = 1.0e-9
+
+FLOAT32 = 7
+INT32 = 5
+LEGACY_CLUSTER_POINT_STEP = 16
+SCAN_END_CLUSTER_POINT_STEP = 20
+LEGACY_CLUSTER_FIELDS = (
+    ("x", 0, FLOAT32, 1),
+    ("y", 4, FLOAT32, 1),
+    ("z", 8, FLOAT32, 1),
+    ("label", 12, INT32, 1),
+)
+SCAN_END_CLUSTER_FIELDS = (
+    *LEGACY_CLUSTER_FIELDS,
+    ("relative_time_s", 16, FLOAT32, 1),
+)
 
 
 @dataclass(frozen=True)
@@ -79,7 +104,114 @@ def _stamp_ns(message: Any) -> int:
     )
 
 
-def read_run(path: Path) -> dict[int, RunFrame]:
+def _validate_temporal_contract(value: str) -> str:
+    contract = str(value)
+    if contract not in TEMPORAL_CONTRACTS:
+        raise ValueError(
+            f"unsupported Stage A temporal contract {contract!r}"
+        )
+    return contract
+
+
+def _cluster_wire_contract(
+    temporal_contract: str,
+) -> tuple[int, tuple[tuple[str, int, int, int], ...]]:
+    contract = _validate_temporal_contract(temporal_contract)
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        return SCAN_END_CLUSTER_POINT_STEP, SCAN_END_CLUSTER_FIELDS
+    return LEGACY_CLUSTER_POINT_STEP, LEGACY_CLUSTER_FIELDS
+
+
+def _validate_scan_end_relative_time_s(value: Any, context: str) -> float:
+    relative_time_s = float(value)
+    if not math.isfinite(relative_time_s):
+        raise ValueError(f"{context}: relative_time_s must be finite")
+    if relative_time_s > SCAN_END_FUTURE_TOLERANCE_S:
+        raise ValueError(
+            f"{context}: scan-end relative_time_s is in the future"
+        )
+    if (
+        relative_time_s
+        < -SCAN_END_MAXIMUM_PAST_OFFSET_S
+        - SCAN_END_FUTURE_TOLERANCE_S
+    ):
+        raise ValueError(
+            f"{context}: scan-end relative_time_s exceeds "
+            "the maximum past offset"
+        )
+    return min(0.0, relative_time_s)
+
+
+def _cluster_cloud_evidence(
+    message: Any,
+    temporal_contract: str,
+    context: str,
+) -> tuple[Counter[bytes], int, str]:
+    contract = _validate_temporal_contract(temporal_contract)
+    expected_point_step, expected_fields = _cluster_wire_contract(contract)
+    actual_fields = tuple(
+        (
+            str(field.name),
+            int(field.offset),
+            int(field.datatype),
+            int(field.count),
+        )
+        for field in message.fields
+    )
+    width = int(message.width)
+    height = int(message.height)
+    point_step = int(message.point_step)
+    row_step = int(message.row_step)
+    expected_row_step = width * expected_point_step
+    if height != 1:
+        raise ValueError(f"{context}: clustered cloud height must equal 1")
+    if bool(message.is_bigendian):
+        raise ValueError(f"{context}: clustered cloud must be little-endian")
+    if not bool(message.is_dense):
+        raise ValueError(
+            f"{context}: clustered cloud must retain is_dense=true"
+        )
+    if actual_fields != expected_fields:
+        raise ValueError(
+            f"{context}: clustered cloud fields differ from the exact "
+            f"{contract} publisher schema"
+        )
+    if point_step != expected_point_step:
+        raise ValueError(
+            f"{context}: {contract} clustered cloud point_step must equal "
+            f"{expected_point_step}"
+        )
+    if row_step != expected_row_step:
+        raise ValueError(
+            f"{context}: clustered cloud row_step {row_step} != "
+            f"{expected_row_step}"
+        )
+    if len(message.data) != expected_row_step:
+        raise ValueError(
+            f"{context}: clustered cloud data size {len(message.data)} != "
+            f"{expected_row_step}"
+        )
+
+    payload = bytes(message.data)
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        for index in range(width):
+            offset = index * expected_point_step + 16
+            relative_time_s = struct.unpack_from("<f", payload, offset)[0]
+            _validate_scan_end_relative_time_s(
+                relative_time_s, f"{context} point={index}"
+            )
+    xyz = Counter(
+        payload[offset : offset + 12]
+        for offset in range(0, len(payload), expected_point_step)
+    )
+    return xyz, width, hashlib.sha256(payload).hexdigest()
+
+
+def read_run(
+    path: Path,
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT,
+) -> dict[int, RunFrame]:
+    contract = _validate_temporal_contract(temporal_contract)
     path = path.resolve()
     if not (path / "metadata.yaml").is_file():
         raise ValueError(f"finalized rosbag2 directory is missing: {path}")
@@ -132,30 +264,14 @@ def read_run(path: Path) -> dict[int, RunFrame]:
         else:
             if "xyz" in frame:
                 raise ValueError(f"{path}: duplicate cloud stamp {stamp}")
-            if (
-                int(message.height) != 1
-                or int(message.point_step) != 16
-                or len(message.data)
-                != int(message.width) * int(message.point_step)
-            ):
-                raise ValueError(
-                    f"{path}: invalid clustered cloud at stamp {stamp}"
-                )
-            xyz = Counter(
-                bytes(
-                    message.data[
-                        offset : offset + 12
-                    ]
-                )
-                for offset in range(
-                    0, len(message.data), int(message.point_step)
-                )
+            xyz, cloud_width, cloud_data_sha256 = _cluster_cloud_evidence(
+                message,
+                contract,
+                f"{path}: clustered cloud stamp {stamp}",
             )
             frame["xyz"] = xyz
-            frame["cloud_width"] = int(message.width)
-            frame["cloud_data_sha256"] = hashlib.sha256(
-                bytes(message.data)
-            ).hexdigest()
+            frame["cloud_width"] = cloud_width
+            frame["cloud_data_sha256"] = cloud_data_sha256
 
     output: dict[int, RunFrame] = {}
     for stamp, frame in sorted(partial.items()):
@@ -692,6 +808,15 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--qos-profile", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
+        "--temporal-contract",
+        choices=TEMPORAL_CONTRACTS,
+        default=LEGACY_TEMPORAL_CONTRACT,
+        help=(
+            "legacy 16-byte clustered points or strict 20-byte scan-end "
+            "points with per-point relative_time_s"
+        ),
+    )
+    parser.add_argument(
         "--minimum-frames",
         type=_non_negative_int,
         default=AuditThresholds.minimum_frames,
@@ -735,14 +860,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     try:
+        contract = _validate_temporal_contract(arguments.temporal_contract)
         report = analyze_runs(
-            read_run(arguments.baseline),
-            read_run(arguments.guarded),
+            read_run(arguments.baseline, contract),
+            read_run(arguments.guarded, contract),
             thresholds,
             zero_threshold_reference=read_run(
-                arguments.zero_threshold_reference
+                arguments.zero_threshold_reference, contract
             ),
         )
+        point_step, fields = _cluster_wire_contract(contract)
+        report["temporal_contract"] = {
+            "name": contract,
+            "cluster_point_step": point_step,
+            "cluster_fields": [list(field) for field in fields],
+            "frame_header_reference": (
+                "scan_end"
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else "legacy_header"
+            ),
+        }
         report["source_window"] = source_window_contract(
             arguments.source_bag,
             arguments.source_start_offset_s,

@@ -1,9 +1,11 @@
 #include "lidar_detection/stage_a_cluster_adapter.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -18,21 +20,27 @@ namespace {
 // Keeping the dense table bounded prevents a single large int32 label from
 // turning into an allocation proportional to the label value.
 constexpr std::size_t kMaximumDenseLabelSlots = 1U << 16U;
+constexpr std::uint32_t kStageAPointStep = 20U;
+constexpr std::uint32_t kXOffset = 0U;
+constexpr std::uint32_t kYOffset = 4U;
+constexpr std::uint32_t kZOffset = 8U;
+constexpr std::uint32_t kLabelOffset = 12U;
+constexpr std::uint32_t kRelativeTimeOffset = 16U;
 
-sensor_msgs::msg::PointField
-required_field(const sensor_msgs::msg::PointCloud2 &cloud,
-               const std::string &name, std::uint8_t datatype) {
-  for (const auto &field : cloud.fields) {
-    if (field.name == name) {
-      if (field.datatype != datatype || field.count != 1U) {
-        throw std::invalid_argument("Stage A field '" + name +
-                                    "' has the wrong datatype/count");
-      }
-      return field;
-    }
-  }
-  throw std::invalid_argument("Stage A cloud is missing field '" + name + "'");
-}
+struct ExpectedField {
+  const char *name;
+  std::uint32_t offset;
+  std::uint8_t datatype;
+};
+
+constexpr std::array<ExpectedField, 5U> kExpectedFields{{
+    {"x", kXOffset, sensor_msgs::msg::PointField::FLOAT32},
+    {"y", kYOffset, sensor_msgs::msg::PointField::FLOAT32},
+    {"z", kZOffset, sensor_msgs::msg::PointField::FLOAT32},
+    {"label", kLabelOffset, sensor_msgs::msg::PointField::INT32},
+    {"relative_time_s", kRelativeTimeOffset,
+     sensor_msgs::msg::PointField::FLOAT32},
+}};
 
 template <typename Value>
 Value read_value(const std::uint8_t *point, std::uint32_t offset) {
@@ -41,12 +49,55 @@ Value read_value(const std::uint8_t *point, std::uint32_t offset) {
   return value;
 }
 
-void validate_offset(const sensor_msgs::msg::PointField &field,
-                     std::uint32_t point_step, std::size_t value_size) {
-  if (field.offset > point_step ||
-      value_size > static_cast<std::size_t>(point_step - field.offset)) {
-    throw std::invalid_argument("Stage A field '" + field.name +
-                                "' exceeds point_step");
+void validate_schema_and_storage(const sensor_msgs::msg::PointCloud2 &cloud) {
+  if (cloud.is_bigendian) {
+    throw std::invalid_argument(
+        "big-endian Stage A PointCloud2 is not supported");
+  }
+  if (cloud.height != 1U) {
+    throw std::invalid_argument(
+        "Stage A cluster cloud must be an unorganized height=1 cloud");
+  }
+  if (!cloud.is_dense) {
+    throw std::invalid_argument(
+        "Stage A cluster cloud must retain the dense publisher contract");
+  }
+  if (cloud.point_step != kStageAPointStep) {
+    throw std::invalid_argument(
+        "Stage A cluster cloud point_step must equal 20 bytes");
+  }
+  if (cloud.fields.size() != kExpectedFields.size()) {
+    throw std::invalid_argument(
+        "Stage A cluster cloud field count does not match the publisher");
+  }
+  for (std::size_t index = 0U; index < kExpectedFields.size(); ++index) {
+    const auto &actual = cloud.fields[index];
+    const auto &expected = kExpectedFields[index];
+    if (actual.name != expected.name || actual.offset != expected.offset ||
+        actual.datatype != expected.datatype || actual.count != 1U) {
+      throw std::invalid_argument(
+          "Stage A cluster cloud field mismatch at index " +
+          std::to_string(index) + " ('" + expected.name + "')");
+    }
+  }
+
+  const auto width = static_cast<std::size_t>(cloud.width);
+  if (width > std::numeric_limits<std::size_t>::max() /
+                  static_cast<std::size_t>(kStageAPointStep)) {
+    throw std::invalid_argument(
+        "Stage A cluster cloud dimensions overflow size_t");
+  }
+  const auto expected_row_step =
+      width * static_cast<std::size_t>(kStageAPointStep);
+  if (expected_row_step >
+          static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()) ||
+      cloud.row_step != static_cast<std::uint32_t>(expected_row_step)) {
+    throw std::invalid_argument(
+        "Stage A cluster cloud row_step must equal width * point_step");
+  }
+  if (cloud.data.size() != expected_row_step) {
+    throw std::invalid_argument(
+        "Stage A cluster cloud data size does not match its dimensions");
   }
 }
 
@@ -54,40 +105,14 @@ void validate_offset(const sensor_msgs::msg::PointField &field,
 
 StageAClusterAdapterResult
 StageAClusterAdapter::adapt(const sensor_msgs::msg::PointCloud2 &cloud) const {
-  using sensor_msgs::msg::PointField;
-  if (cloud.is_bigendian) {
-    throw std::invalid_argument(
-        "big-endian Stage A PointCloud2 is not supported");
-  }
-  if (cloud.height == 0U || cloud.width == 0U) {
-    StageAClusterAdapterResult empty;
-    empty.frame_id = cloud.header.frame_id;
-    return empty;
-  }
-  if (cloud.point_step == 0U) {
-    throw std::invalid_argument("Stage A point_step must be positive");
-  }
-  const std::size_t minimum_row_step =
-      static_cast<std::size_t>(cloud.point_step) * cloud.width;
-  if (cloud.row_step < minimum_row_step ||
-      cloud.data.size() <
-          static_cast<std::size_t>(cloud.row_step) * cloud.height) {
-    throw std::invalid_argument("Stage A cloud data/row_step is truncated");
-  }
-
-  const auto x_field = required_field(cloud, "x", PointField::FLOAT32);
-  const auto y_field = required_field(cloud, "y", PointField::FLOAT32);
-  const auto z_field = required_field(cloud, "z", PointField::FLOAT32);
-  const auto label_field = required_field(cloud, "label", PointField::INT32);
-  validate_offset(x_field, cloud.point_step, sizeof(float));
-  validate_offset(y_field, cloud.point_step, sizeof(float));
-  validate_offset(z_field, cloud.point_step, sizeof(float));
-  validate_offset(label_field, cloud.point_step, sizeof(std::int32_t));
+  validate_schema_and_storage(cloud);
 
   StageAClusterAdapterResult result;
   result.frame_id = cloud.header.frame_id;
-  result.stats.input_points =
-      static_cast<std::size_t>(cloud.width) * cloud.height;
+  result.stats.input_points = static_cast<std::size_t>(cloud.width);
+  if (cloud.width == 0U) {
+    return result;
+  }
 
   // The accepted Stage A output uses dense nonnegative labels. Count those
   // labels while validating the cloud, then reserve every cluster exactly
@@ -96,40 +121,46 @@ StageAClusterAdapter::adapt(const sensor_msgs::msg::PointCloud2 &cloud) const {
   const auto dense_slot_limit =
       std::min(result.stats.input_points, kMaximumDenseLabelSlots);
   std::vector<std::size_t> dense_point_counts;
+  std::vector<double> dense_time_sums;
   bool dense_candidate = true;
-  for (std::uint32_t row = 0U; row < cloud.height; ++row) {
-    const auto *row_data =
-        cloud.data.data() + static_cast<std::size_t>(row) * cloud.row_step;
-    for (std::uint32_t column = 0U; column < cloud.width; ++column) {
-      const auto *point =
-          row_data + static_cast<std::size_t>(column) * cloud.point_step;
-      const auto label = read_value<std::int32_t>(point, label_field.offset);
-      if (label < 0) {
-        ++result.stats.ignored_negative_labels;
+  for (std::uint32_t column = 0U; column < cloud.width; ++column) {
+    const auto *point =
+        cloud.data.data() + static_cast<std::size_t>(column) * kStageAPointStep;
+    const auto label = read_value<std::int32_t>(point, kLabelOffset);
+    if (label < 0) {
+      ++result.stats.ignored_negative_labels;
+      continue;
+    }
+    const Point3d xyz{
+        static_cast<double>(read_value<float>(point, kXOffset)),
+        static_cast<double>(read_value<float>(point, kYOffset)),
+        static_cast<double>(read_value<float>(point, kZOffset))};
+    const auto relative_time_s =
+        static_cast<double>(read_value<float>(point, kRelativeTimeOffset));
+    if (!std::isfinite(xyz.x) || !std::isfinite(xyz.y) ||
+        !std::isfinite(xyz.z)) {
+      throw std::invalid_argument(
+          "Stage A cluster cloud contains non-finite XYZ");
+    }
+    if (!std::isfinite(relative_time_s)) {
+      throw std::invalid_argument(
+          "Stage A cluster cloud contains non-finite relative_time_s");
+    }
+    ++result.stats.cluster_points;
+    if (dense_candidate) {
+      const auto label_index = static_cast<std::size_t>(label);
+      if (label_index >= dense_slot_limit) {
+        dense_candidate = false;
+        dense_point_counts.clear();
+        dense_time_sums.clear();
         continue;
       }
-      const Point3d xyz{
-          static_cast<double>(read_value<float>(point, x_field.offset)),
-          static_cast<double>(read_value<float>(point, y_field.offset)),
-          static_cast<double>(read_value<float>(point, z_field.offset))};
-      if (!std::isfinite(xyz.x) || !std::isfinite(xyz.y) ||
-          !std::isfinite(xyz.z)) {
-        throw std::invalid_argument(
-            "Stage A cluster cloud contains non-finite XYZ");
+      if (label_index >= dense_point_counts.size()) {
+        dense_point_counts.resize(label_index + 1U, 0U);
+        dense_time_sums.resize(label_index + 1U, 0.0);
       }
-      ++result.stats.cluster_points;
-      if (dense_candidate) {
-        const auto label_index = static_cast<std::size_t>(label);
-        if (label_index >= dense_slot_limit) {
-          dense_candidate = false;
-          dense_point_counts.clear();
-          continue;
-        }
-        if (label_index >= dense_point_counts.size()) {
-          dense_point_counts.resize(label_index + 1U, 0U);
-        }
-        ++dense_point_counts[label_index];
-      }
+      ++dense_point_counts[label_index];
+      dense_time_sums[label_index] += relative_time_s;
     }
   }
 
@@ -145,49 +176,54 @@ StageAClusterAdapter::adapt(const sensor_msgs::msg::PointCloud2 &cloud) const {
       ClusterObservation cluster;
       cluster.label = static_cast<std::int32_t>(label);
       cluster.points.reserve(dense_point_counts[label]);
+      cluster.mean_relative_time_s =
+          dense_time_sums[label] /
+          static_cast<double>(dense_point_counts[label]);
       result.clusters.push_back(std::move(cluster));
     }
 
-    for (std::uint32_t row = 0U; row < cloud.height; ++row) {
-      const auto *row_data =
-          cloud.data.data() + static_cast<std::size_t>(row) * cloud.row_step;
-      for (std::uint32_t column = 0U; column < cloud.width; ++column) {
-        const auto *point =
-            row_data + static_cast<std::size_t>(column) * cloud.point_step;
-        const auto label = read_value<std::int32_t>(point, label_field.offset);
-        if (label < 0) {
-          continue;
-        }
-        result.clusters[static_cast<std::size_t>(label)].points.push_back(
-            {static_cast<double>(read_value<float>(point, x_field.offset)),
-             static_cast<double>(read_value<float>(point, y_field.offset)),
-             static_cast<double>(read_value<float>(point, z_field.offset))});
+    for (std::uint32_t column = 0U; column < cloud.width; ++column) {
+      const auto *point = cloud.data.data() +
+                          static_cast<std::size_t>(column) * kStageAPointStep;
+      const auto label = read_value<std::int32_t>(point, kLabelOffset);
+      if (label < 0) {
+        continue;
       }
+      result.clusters[static_cast<std::size_t>(label)].points.push_back(
+          {static_cast<double>(read_value<float>(point, kXOffset)),
+           static_cast<double>(read_value<float>(point, kYOffset)),
+           static_cast<double>(read_value<float>(point, kZOffset))});
     }
   } else {
-    std::map<std::int32_t, std::vector<Point3d>> grouped;
-    for (std::uint32_t row = 0U; row < cloud.height; ++row) {
-      const auto *row_data =
-          cloud.data.data() + static_cast<std::size_t>(row) * cloud.row_step;
-      for (std::uint32_t column = 0U; column < cloud.width; ++column) {
-        const auto *point =
-            row_data + static_cast<std::size_t>(column) * cloud.point_step;
-        const auto label = read_value<std::int32_t>(point, label_field.offset);
-        if (label < 0) {
-          continue;
-        }
-        grouped[label].push_back(
-            {static_cast<double>(read_value<float>(point, x_field.offset)),
-             static_cast<double>(read_value<float>(point, y_field.offset)),
-             static_cast<double>(read_value<float>(point, z_field.offset))});
+    struct ClusterAccumulator {
+      std::vector<Point3d> points;
+      double relative_time_sum_s{0.0};
+    };
+    std::map<std::int32_t, ClusterAccumulator> grouped;
+    for (std::uint32_t column = 0U; column < cloud.width; ++column) {
+      const auto *point = cloud.data.data() +
+                          static_cast<std::size_t>(column) * kStageAPointStep;
+      const auto label = read_value<std::int32_t>(point, kLabelOffset);
+      if (label < 0) {
+        continue;
       }
+      auto &cluster = grouped[label];
+      cluster.points.push_back(
+          {static_cast<double>(read_value<float>(point, kXOffset)),
+           static_cast<double>(read_value<float>(point, kYOffset)),
+           static_cast<double>(read_value<float>(point, kZOffset))});
+      cluster.relative_time_sum_s +=
+          static_cast<double>(read_value<float>(point, kRelativeTimeOffset));
     }
 
     result.clusters.reserve(grouped.size());
-    for (auto &[label, points] : grouped) {
+    for (auto &[label, accumulator] : grouped) {
       ClusterObservation cluster;
       cluster.label = label;
-      cluster.points = std::move(points);
+      cluster.mean_relative_time_s =
+          accumulator.relative_time_sum_s /
+          static_cast<double>(accumulator.points.size());
+      cluster.points = std::move(accumulator.points);
       result.clusters.push_back(std::move(cluster));
     }
   }

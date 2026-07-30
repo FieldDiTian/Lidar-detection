@@ -48,6 +48,7 @@ using Clock = std::chrono::steady_clock;
 using diagnostic_msgs::msg::DiagnosticStatus;
 
 constexpr double kPi = 3.141592653589793238462643383279502884;
+constexpr double kMeasurementTimeBoundaryToleranceS = 1.0e-9;
 
 sensor_msgs::msg::PointField point_field(const std::string &name,
                                          std::uint32_t offset,
@@ -80,6 +81,20 @@ template <typename ValueT> std::string value_string(ValueT value) {
 }
 
 std::string bool_string(bool value) { return value ? "true" : "false"; }
+
+std::string canonical_reportability_quality_hit_contract(
+    const CvtrTrackerConfig &config) {
+  const auto full_support =
+      config.canonical_reportability_full_support_minimum_point_count;
+  const auto partial_support =
+      config.canonical_reportability_partial_support_minimum_point_count;
+  const auto partial_area =
+      config
+          .canonical_reportability_partial_support_minimum_observed_area_m2;
+  return "POINTS_GE_" + value_string(full_support) + "_OR_POINTS_GE_" +
+         value_string(partial_support) + "_AND_OBSERVED_AREA_GE_" +
+         value_string(partial_area) + "M2";
+}
 
 geometry_msgs::msg::Quaternion yaw_quaternion(double yaw) {
   geometry_msgs::msg::Quaternion quaternion;
@@ -133,8 +148,21 @@ struct TrackingCounters {
   std::uint64_t released_associated_measurements{0U};
   std::uint64_t tracks_created{0U};
   std::uint64_t tracks_deleted{0U};
+  std::uint64_t measurement_time_offsets{0U};
+  std::uint64_t measurement_time_past_applied{0U};
+  std::uint64_t measurement_time_future_clamped{0U};
   std::uint64_t primary_output_frames{0U};
   double maximum_latency_ms{0.0};
+};
+
+struct MeasurementTimingFrameStats {
+  std::size_t offsets{0U};
+  std::size_t past_applied{0U};
+  std::size_t future_clamped{0U};
+  double raw_minimum_s{std::numeric_limits<double>::infinity()};
+  double raw_maximum_s{-std::numeric_limits<double>::infinity()};
+  double applied_minimum_s{std::numeric_limits<double>::infinity()};
+  double applied_maximum_s{-std::numeric_limits<double>::infinity()};
 };
 
 } // namespace
@@ -175,11 +203,15 @@ public:
     RCLCPP_INFO(
         get_logger(),
         "Stage C ready: paper CVTR [x,y,v,course,yaw_rate], position-only "
-        "updates, M/N=%zu/%zu/%zu, sensor-gap reset %.3f s; publication is "
+        "updates, M/N=%zu/%zu/%zu, canonical reportability=%s, sensor-gap "
+        "reset %.3f s; publication is "
         "measurement-driven with a separate non-mutating ROS-time prediction "
         "topic (%s at %.1f Hz, max %.3f s); primary UI selection=%s",
         tracker_config.management_window, tracker_config.confirmation_hits,
-        tracker_config.elimination_hits, maximum_measurement_gap_s_,
+        tracker_config.elimination_hits,
+        tracker_config.canonical_reportability_enabled ? "enabled"
+                                                       : "disabled",
+        maximum_measurement_gap_s_,
         prediction_enabled_ ? "enabled" : "disabled", prediction_rate_hz_,
         maximum_prediction_extrapolation_s_,
         primary_selection_mode_.c_str());
@@ -231,6 +263,11 @@ private:
 
     maximum_measurement_gap_s_ =
         declare_parameter<double>("timing.maximum_measurement_gap_s", 0.5);
+    cluster_mean_measurement_time_enabled_ = declare_parameter<bool>(
+        "timing.cluster_mean_measurement_time.enabled", false);
+    maximum_absolute_cluster_mean_offset_s_ = declare_parameter<double>(
+        "timing.cluster_mean_measurement_time.maximum_absolute_offset_s",
+        0.12);
     prediction_enabled_ = declare_parameter<bool>("prediction.enabled", true);
     prediction_rate_hz_ = declare_parameter<double>("prediction.rate_hz", 20.0);
     maximum_prediction_extrapolation_s_ =
@@ -300,6 +337,12 @@ private:
       throw std::invalid_argument(
           "selection.primary_speed_hysteresis_mps must be finite and "
           "nonnegative");
+    }
+    if (!std::isfinite(maximum_absolute_cluster_mean_offset_s_) ||
+        maximum_absolute_cluster_mean_offset_s_ <= 0.0) {
+      throw std::invalid_argument(
+          "timing.cluster_mean_measurement_time.maximum_absolute_offset_s "
+          "must be finite and positive");
     }
     if (primary_selection_mode_ != "disabled" &&
         primary_selection_mode_ != "fastest_ui_only") {
@@ -380,6 +423,38 @@ private:
                           "tracker.elimination_hits",
                           static_cast<std::int64_t>(config.elimination_hits)),
                       "tracker.elimination_hits");
+    config.canonical_reportability_enabled = declare_parameter<bool>(
+        "tracker.canonical_reportability.enabled",
+        config.canonical_reportability_enabled);
+    config.canonical_reportability_required_quality_hits =
+        positive_size(
+            declare_parameter<std::int64_t>(
+                "tracker.canonical_reportability.required_quality_hits",
+                static_cast<std::int64_t>(
+                    config.canonical_reportability_required_quality_hits)),
+            "tracker.canonical_reportability.required_quality_hits");
+    config.canonical_reportability_full_support_minimum_point_count =
+        positive_size(
+            declare_parameter<std::int64_t>(
+                "tracker.canonical_reportability.full_support_minimum_point_count",
+                static_cast<std::int64_t>(
+                    config
+                        .canonical_reportability_full_support_minimum_point_count)),
+            "tracker.canonical_reportability.full_support_minimum_point_count");
+    config.canonical_reportability_partial_support_minimum_point_count =
+        positive_size(
+            declare_parameter<std::int64_t>(
+                "tracker.canonical_reportability.partial_support_minimum_point_count",
+                static_cast<std::int64_t>(
+                    config
+                        .canonical_reportability_partial_support_minimum_point_count)),
+            "tracker.canonical_reportability.partial_support_minimum_point_count");
+    config
+        .canonical_reportability_partial_support_minimum_observed_area_m2 =
+        declare_parameter<double>(
+            "tracker.canonical_reportability.partial_support_minimum_observed_area_m2",
+            config
+                .canonical_reportability_partial_support_minimum_observed_area_m2);
     config.initial_covariance_diagonal =
         parameter_array(*this, "tracker.initial_covariance_diagonal",
                         config.initial_covariance_diagonal);
@@ -421,6 +496,62 @@ private:
         "tracker.bootstrap_maximum_speed_mps",
         config.bootstrap_maximum_speed_mps);
     return config;
+  }
+
+  MeasurementTimingFrameStats apply_measurement_timing(
+      const sensor_msgs::msg::PointCloud2 &cloud,
+      std::vector<CvtrMeasurement> &measurements) const {
+    const auto timing = adapter_.adapt_measurement_timing(cloud);
+    if (timing.size() != measurements.size()) {
+      throw std::invalid_argument(
+          "Stage B measurement timing count differs from position count");
+    }
+
+    MeasurementTimingFrameStats stats;
+    stats.offsets = timing.size();
+    for (std::size_t index = 0U; index < timing.size(); ++index) {
+      if (timing[index].source_index != measurements[index].source_index) {
+        throw std::invalid_argument(
+            "Stage B measurement timing source order differs from position "
+            "order");
+      }
+      const double raw_offset_s = timing[index].measurement_time_offset_s;
+      if (std::abs(raw_offset_s) >
+          maximum_absolute_cluster_mean_offset_s_) {
+        throw std::invalid_argument(
+            "Stage B cluster mean measurement-time offset exceeds the "
+            "configured scan bound");
+      }
+      stats.raw_minimum_s = std::min(stats.raw_minimum_s, raw_offset_s);
+      stats.raw_maximum_s = std::max(stats.raw_maximum_s, raw_offset_s);
+    }
+
+    for (std::size_t index = 0U; index < timing.size(); ++index) {
+      const double raw_offset_s = timing[index].measurement_time_offset_s;
+      double applied_offset_s = 0.0;
+      if (cluster_mean_measurement_time_enabled_) {
+        if (raw_offset_s < 0.0) {
+          applied_offset_s = raw_offset_s;
+          ++stats.past_applied;
+        } else if (raw_offset_s > 0.0) {
+          if (raw_offset_s > kMeasurementTimeBoundaryToleranceS) {
+            throw std::invalid_argument(
+                "Stage B measurement time is later than the scan-end "
+                "reference");
+          }
+          // Float32 wire conversion may retain a sub-nanosecond positive
+          // boundary artifact. Clamp only that explicit tolerance; a real
+          // future measurement fails closed above.
+          ++stats.future_clamped;
+        }
+      }
+      measurements[index].time_offset_s = applied_offset_s;
+      stats.applied_minimum_s =
+          std::min(stats.applied_minimum_s, applied_offset_s);
+      stats.applied_maximum_s =
+          std::max(stats.applied_maximum_s, applied_offset_s);
+    }
+    return stats;
   }
 
   void create_publishers() {
@@ -490,10 +621,11 @@ private:
 
   void publish_prediction() {
     ++prediction_timer_ticks_;
-    const auto filter_stamp_s = tracker_->stamp_s();
+    const auto filter_stamp_ns = tracker_->stamp_nanoseconds();
     const auto measurement_stamp_ns =
         sensor_time_guard_->last_stamp_nanoseconds();
-    if (!filter_stamp_s.has_value() || !measurement_stamp_ns.has_value()) {
+    if (!filter_stamp_ns.has_value() ||
+        !measurement_stamp_ns.has_value()) {
       ++prediction_skipped_no_state_;
       return;
     }
@@ -529,13 +661,12 @@ private:
       return;
     }
     const auto prediction_stamp_ns = decision.publication_stamp_ns;
-    const double prediction_stamp_s =
-        static_cast<double>(prediction_stamp_ns) / 1.0e9;
 
-    // predicted_estimates() clones each track. It cannot update posterior
-    // state, association history, hit counters, or the M/N lifecycle.
+    // Prediction clones each track. It cannot update posterior state,
+    // association history, hit counters, or the M/N lifecycle.
     const auto predictions =
-        tracker_->predicted_estimates(prediction_stamp_s, true);
+        tracker_->predicted_estimates_nanoseconds(
+            prediction_stamp_ns, true);
     std_msgs::msg::Header header;
     header.stamp =
         rclcpp::Time(prediction_stamp_ns, get_clock()->get_clock_type());
@@ -557,17 +688,31 @@ private:
     std::string outcome = "OK";
     std::string reset_reason = "none";
     std::optional<double> measurement_stamp_s;
+    MeasurementTimingFrameStats measurement_timing;
 
     try {
-      const auto measurements = adapter_.adapt(cloud);
+      auto measurements = adapter_.adapt(cloud);
+      measurement_timing = apply_measurement_timing(cloud, measurements);
       const auto measurement_stamp_ns =
           VehicleDetectionMeasurementAdapter::stamp_nanoseconds(cloud);
       measurement_stamp_s =
           VehicleDetectionMeasurementAdapter::stamp_seconds(cloud);
-      const auto epoch_update =
-          sensor_time_guard_->observe(measurement_stamp_ns);
+      const auto epoch_transaction =
+          sensor_time_guard_->preview(measurement_stamp_ns);
+      const auto &epoch_update = epoch_transaction.update();
+
+      // A backward jump or configured gap must begin with an empty tracker,
+      // but the live epoch state cannot be destroyed until the proposed frame
+      // has passed every fallible tracker check. Step a fresh candidate and
+      // install it only after success.
       if (epoch_update.reset_required) {
-        reset_filter_state();
+        auto next_tracker =
+            std::make_unique<CvtrTracker>(tracker_->config());
+        step_stats =
+            next_tracker->step_nanoseconds(measurement_stamp_ns, measurements);
+        (void)sensor_time_guard_->commit(epoch_transaction);
+        tracker_ = std::move(next_tracker);
+        reset_epoch_dependent_state();
         diagnostic_level = DiagnosticStatus::WARN;
         if (epoch_update.observation == SensorTimeObservation::kBackwardJump) {
           ++counters_.backward_time_resets;
@@ -578,11 +723,16 @@ private:
           reset_reason = "measurement_gap";
           outcome = "tracker reset after configured sensor-time gap";
         }
+      } else {
+        // Empty Stage B frames are deliberately stepped: they are misses in
+        // the paper's M/N lifecycle, rather than invisible transport gaps.
+        // Commit the sensor timestamp only after tracker validation and state
+        // transition both succeed.
+        step_stats =
+            tracker_->step_nanoseconds(measurement_stamp_ns, measurements);
+        (void)sensor_time_guard_->commit(epoch_transaction);
       }
 
-      // Empty Stage B frames are deliberately stepped: they are misses in the
-      // paper's M/N lifecycle, rather than invisible transport gaps.
-      step_stats = tracker_->step(*measurement_stamp_s, measurements);
       all_tracks = tracker_->estimates(false);
       confirmed_tracks = tracker_->estimates(true);
       ++counters_.valid_frames;
@@ -594,6 +744,11 @@ private:
           step_stats.released_associated_measurements;
       counters_.tracks_created += step_stats.created_tracks;
       counters_.tracks_deleted += step_stats.deleted_tracks;
+      counters_.measurement_time_offsets += measurement_timing.offsets;
+      counters_.measurement_time_past_applied +=
+          measurement_timing.past_applied;
+      counters_.measurement_time_future_clamped +=
+          measurement_timing.future_clamped;
     } catch (const std::invalid_argument &error) {
       ++counters_.adapter_errors;
       diagnostic_level = DiagnosticStatus::ERROR;
@@ -636,16 +791,20 @@ private:
                    error.what());
     }
     publish_diagnostics(cloud.header, diagnostic_level, outcome, reset_reason,
-                        measurement_stamp_s, step_stats,
+                        measurement_stamp_s, measurement_timing, step_stats,
                         confirmed_tracks.size(), low_latency_tracks.size(),
                         primary_index, ui_selection, latency_ms);
   }
 
-  void reset_filter_state() {
-    tracker_->reset();
+  void reset_epoch_dependent_state() {
     primary_track_id_.reset();
     ui_target_selector_->reset();
     prediction_horizon_guard_->reset();
+  }
+
+  void reset_filter_state() {
+    tracker_->reset();
+    reset_epoch_dependent_state();
   }
 
   std::optional<std::size_t>
@@ -1179,6 +1338,7 @@ private:
                            std::uint8_t level, const std::string &outcome,
                            const std::string &reset_reason,
                            std::optional<double> measurement_stamp_s,
+                           const MeasurementTimingFrameStats &measurement_timing,
                            const CvtrStepStats &step_stats,
                            std::size_t confirmed_output_tracks,
                            std::size_t low_latency_output_tracks,
@@ -1209,6 +1369,49 @@ private:
               measurement_stamp_s.has_value()
                   ? value_string(*measurement_stamp_s)
                   : "unavailable");
+    add_value(status, "cluster_mean_measurement_time_enabled",
+              bool_string(cluster_mean_measurement_time_enabled_));
+    add_value(status, "measurement_time_source",
+              "STAGE_A_CLUSTER_POINT_ARITHMETIC_MEAN");
+    add_value(status, "measurement_time_reference",
+              "COMMON_DESKEW_HEADER_STAMP");
+    add_value(status, "measurement_time_future_policy",
+              "REJECT_GT_1NS_CLAMP_BOUNDARY");
+    add_value(status, "measurement_time_maximum_absolute_offset_s",
+              value_string(maximum_absolute_cluster_mean_offset_s_));
+    add_value(status, "measurement_time_offsets_frame",
+              value_string(measurement_timing.offsets));
+    add_value(status, "measurement_time_offsets_total",
+              value_string(counters_.measurement_time_offsets));
+    add_value(status, "measurement_time_past_applied_frame",
+              value_string(measurement_timing.past_applied));
+    add_value(status, "measurement_time_past_applied_total",
+              value_string(counters_.measurement_time_past_applied));
+    add_value(status, "measurement_time_future_clamped_frame",
+              value_string(measurement_timing.future_clamped));
+    add_value(status, "measurement_time_future_clamped_total",
+              value_string(counters_.measurement_time_future_clamped));
+    add_value(
+        status, "measurement_time_raw_minimum_s",
+        measurement_timing.offsets > 0U
+            ? value_string(measurement_timing.raw_minimum_s)
+            : "unavailable");
+    add_value(
+        status, "measurement_time_raw_maximum_s",
+        measurement_timing.offsets > 0U
+            ? value_string(measurement_timing.raw_maximum_s)
+            : "unavailable");
+    add_value(
+        status, "measurement_time_applied_minimum_s",
+        measurement_timing.offsets > 0U
+            ? value_string(measurement_timing.applied_minimum_s)
+            : "unavailable");
+    add_value(
+        status, "measurement_time_applied_maximum_s",
+        measurement_timing.offsets > 0U
+            ? value_string(measurement_timing.applied_maximum_s)
+            : "unavailable");
+    add_value(status, "measurement_time_truth_assisted", "false");
     add_value(status, "input_measurements_frame",
               value_string(step_stats.input_measurements));
     add_value(status, "input_measurements_total",
@@ -1242,6 +1445,12 @@ private:
               value_string(step_stats.confirmed_tracks));
     add_value(status, "confirmed_output_tracks",
               value_string(confirmed_output_tracks));
+    add_value(
+        status, "confirmed_nonreportable_tracks",
+        value_string(
+            step_stats.confirmed_tracks >= confirmed_output_tracks
+                ? step_stats.confirmed_tracks - confirmed_output_tracks
+                : 0U));
     add_value(status, "low_latency_output_tracks",
               value_string(low_latency_output_tracks));
     add_value(status, "primary_available",
@@ -1289,6 +1498,42 @@ private:
     add_value(status, "point_count_maximum_noise_scale",
               value_string(
                   tracker_->config().point_count_maximum_noise_scale));
+    add_value(
+        status, "canonical_reportability_enabled",
+        bool_string(
+            tracker_->config().canonical_reportability_enabled));
+    add_value(
+        status, "canonical_reportability_required_quality_hits",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_required_quality_hits));
+    add_value(
+        status,
+        "canonical_reportability_full_support_minimum_point_count",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_full_support_minimum_point_count));
+    add_value(
+        status,
+        "canonical_reportability_partial_support_minimum_point_count",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_partial_support_minimum_point_count));
+    add_value(
+        status,
+        "canonical_reportability_partial_support_minimum_observed_area_m2",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_partial_support_minimum_observed_area_m2));
+    add_value(status, "canonical_reportability_policy",
+              "PER_TRACK_PERMANENT_QUALITY_HIT_LATCH");
+    add_value(
+        status, "canonical_reportability_quality_hit",
+        canonical_reportability_quality_hit_contract(tracker_->config()));
+    add_value(status, "canonical_reportability_truth_assisted", "false");
+    add_value(status, "canonical_reportability_track_count_limited", "false");
+    add_value(status, "canonical_reportability_course_used", "false");
+    add_value(status, "canonical_reportability_body_heading_used", "false");
     add_value(status, "body_heading_measurement_used", "false");
     add_value(status, "cluster_label_used_as_track_id", "false");
     add_value(
@@ -1296,7 +1541,8 @@ private:
         value_string(
             tracker_->config().bootstrap_maximum_model_residual_m));
     add_value(status, "output_is_planar", "true");
-    add_value(status, "canonical_output_lifecycle", "CONFIRMED_ONLY");
+    add_value(status, "canonical_output_lifecycle",
+              "CONFIRMED_AND_REPORTABLE");
     add_value(status, "low_latency_ui_only", "true");
     add_value(status, "low_latency_truth_assisted", "false");
     add_value(status, "low_latency_fresh", "associated-current-frame");
@@ -1419,6 +1665,8 @@ private:
   std::string prediction_topic_;
 
   double maximum_measurement_gap_s_{0.5};
+  bool cluster_mean_measurement_time_enabled_{false};
+  double maximum_absolute_cluster_mean_offset_s_{0.12};
   bool prediction_enabled_{true};
   double prediction_rate_hz_{20.0};
   double maximum_prediction_extrapolation_s_{0.5};

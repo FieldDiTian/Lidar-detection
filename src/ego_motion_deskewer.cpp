@@ -12,6 +12,10 @@ namespace lidar_detection {
 namespace {
 
 constexpr double kNanosecondsPerSecond = 1.0e9;
+constexpr long double kNanosecondsPerSecondLongDouble = 1.0e9L;
+constexpr long double kInt64MinimumLongDouble = -9223372036854775808.0L;
+constexpr long double kInt64MaximumExclusiveLongDouble =
+    9223372036854775808.0L;
 constexpr double kQuaternionNormMinimum = 1.0e-12;
 constexpr double kRigidTolerance = 1.0e-9;
 
@@ -44,21 +48,41 @@ bool normalized_pose(const Pose3d &input, Pose3d &output) {
   return true;
 }
 
+bool rounded_int64(long double value, std::int64_t &output) {
+  if (!std::isfinite(value)) {
+    return false;
+  }
+  const long double rounded = std::round(value);
+  // The half-open limits are exact even on platforms where converting
+  // INT64_MAX to floating point rounds it up to 2^63. Never call llround
+  // before proving that the rounded value is representable.
+  if (rounded < kInt64MinimumLongDouble ||
+      rounded >= kInt64MaximumExclusiveLongDouble) {
+    return false;
+  }
+  output = static_cast<std::int64_t>(rounded);
+  return true;
+}
+
+bool positive_duration_nanoseconds(double duration_s, std::int64_t &output) {
+  return std::isfinite(duration_s) && duration_s > 0.0 &&
+         rounded_int64(static_cast<long double>(duration_s) *
+                           kNanosecondsPerSecondLongDouble,
+                       output) &&
+         output > 0;
+}
+
 bool capture_stamp(std::int64_t header_stamp_ns, double relative_time_s,
                    std::int64_t &output) {
   if (header_stamp_ns < 0 || !std::isfinite(relative_time_s)) {
     return false;
   }
-  const double relative_ns = relative_time_s * kNanosecondsPerSecond;
-  if (!std::isfinite(relative_ns) ||
-      relative_ns <
-          static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
-      relative_ns >
-          static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+  std::int64_t relative_ns_rounded = 0;
+  if (!rounded_int64(static_cast<long double>(relative_time_s) *
+                         kNanosecondsPerSecondLongDouble,
+                     relative_ns_rounded)) {
     return false;
   }
-  const auto relative_ns_rounded =
-      static_cast<std::int64_t>(std::llround(relative_ns));
   if ((relative_ns_rounded > 0 &&
        header_stamp_ns >
            std::numeric_limits<std::int64_t>::max() -
@@ -188,14 +212,22 @@ failure_result(EgoMotionDeskewFailure failure,
 
 EgoMotionDeskewer::EgoMotionDeskewer(EgoMotionDeskewConfig config)
     : config_(std::move(config)) {
-  if (!std::isfinite(config_.maximum_pose_side_gap_s) ||
-      config_.maximum_pose_side_gap_s <= 0.0) {
+  if (!positive_duration_nanoseconds(config_.maximum_pose_side_gap_s,
+                                     maximum_pose_side_gap_ns_)) {
     throw std::invalid_argument(
-        "maximum_pose_side_gap_s must be finite and positive");
+        "maximum_pose_side_gap_s must be a finite, positive int64-ns "
+        "duration");
   }
-  if (!std::isfinite(config_.bucket_width_s) ||
-      config_.bucket_width_s <= 0.0) {
-    throw std::invalid_argument("bucket_width_s must be finite and positive");
+  if (!positive_duration_nanoseconds(config_.maximum_capture_span_s,
+                                     maximum_capture_span_ns_)) {
+    throw std::invalid_argument(
+        "maximum_capture_span_s must be a finite, positive int64-ns "
+        "duration");
+  }
+  if (!positive_duration_nanoseconds(config_.bucket_width_s,
+                                     bucket_width_ns_)) {
+    throw std::invalid_argument(
+        "bucket_width_s must be a finite, positive int64-ns duration");
   }
   if (!valid_rigid_transform(config_.transform_base_cg)) {
     throw std::invalid_argument("transform_base_cg must be a finite rigid pose");
@@ -211,6 +243,7 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
   }
 
   bool saw_point = false;
+  bool saw_capture_bound = false;
   std::vector<std::vector<std::int64_t>> capture_stamps_by_sensor;
   capture_stamps_by_sensor.reserve(sensors.size());
   for (const auto &sensor : sensors) {
@@ -219,6 +252,49 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
     }
     if (!valid_rigid_transform(sensor.transform_base_sensor)) {
       return failure_result(EgoMotionDeskewFailure::kInvalidTransform, result);
+    }
+    const bool has_minimum_emitted_ray_time =
+        sensor.minimum_emitted_ray_relative_time_s.has_value();
+    const bool has_maximum_emitted_ray_time =
+        sensor.maximum_emitted_ray_relative_time_s.has_value();
+    if (has_minimum_emitted_ray_time != has_maximum_emitted_ray_time) {
+      return failure_result(EgoMotionDeskewFailure::kInvalidRelativeTime,
+                            result);
+    }
+    std::optional<std::int64_t> sensor_minimum_capture_stamp_ns;
+    std::optional<std::int64_t> sensor_maximum_capture_stamp_ns;
+    if (has_minimum_emitted_ray_time) {
+      const double minimum_relative_time_s =
+          *sensor.minimum_emitted_ray_relative_time_s;
+      const double maximum_relative_time_s =
+          *sensor.maximum_emitted_ray_relative_time_s;
+      if (!std::isfinite(minimum_relative_time_s) ||
+          !std::isfinite(maximum_relative_time_s) ||
+          minimum_relative_time_s > maximum_relative_time_s) {
+        return failure_result(EgoMotionDeskewFailure::kInvalidRelativeTime,
+                              result);
+      }
+      std::int64_t minimum_stamp_ns = 0;
+      std::int64_t maximum_stamp_ns = 0;
+      if (!capture_stamp(sensor.header_stamp_ns, minimum_relative_time_s,
+                         minimum_stamp_ns) ||
+          !capture_stamp(sensor.header_stamp_ns, maximum_relative_time_s,
+                         maximum_stamp_ns)) {
+        return failure_result(EgoMotionDeskewFailure::kTimestampOverflow,
+                              result);
+      }
+      sensor_minimum_capture_stamp_ns = minimum_stamp_ns;
+      sensor_maximum_capture_stamp_ns = maximum_stamp_ns;
+      if (!saw_capture_bound) {
+        result.minimum_capture_stamp_ns = minimum_stamp_ns;
+        result.maximum_capture_stamp_ns = maximum_stamp_ns;
+        saw_capture_bound = true;
+      } else {
+        result.minimum_capture_stamp_ns =
+            std::min(result.minimum_capture_stamp_ns, minimum_stamp_ns);
+        result.maximum_capture_stamp_ns =
+            std::max(result.maximum_capture_stamp_ns, maximum_stamp_ns);
+      }
     }
     std::vector<std::int64_t> capture_stamps;
     capture_stamps.reserve(sensor.points->size());
@@ -238,11 +314,18 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
         return failure_result(EgoMotionDeskewFailure::kTimestampOverflow,
                               result);
       }
+      if (sensor_minimum_capture_stamp_ns.has_value() &&
+          (stamp_ns < *sensor_minimum_capture_stamp_ns ||
+           stamp_ns > *sensor_maximum_capture_stamp_ns)) {
+        return failure_result(EgoMotionDeskewFailure::kInvalidRelativeTime,
+                              result);
+      }
       capture_stamps.push_back(stamp_ns);
-      if (!saw_point) {
+      saw_point = true;
+      if (!saw_capture_bound) {
         result.minimum_capture_stamp_ns = stamp_ns;
         result.maximum_capture_stamp_ns = stamp_ns;
-        saw_point = true;
+        saw_capture_bound = true;
       } else {
         result.minimum_capture_stamp_ns =
             std::min(result.minimum_capture_stamp_ns, stamp_ns);
@@ -252,12 +335,36 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
     }
     capture_stamps_by_sensor.push_back(std::move(capture_stamps));
   }
-  if (!saw_point) {
+  if (!saw_capture_bound ||
+      result.maximum_capture_stamp_ns < result.minimum_capture_stamp_ns) {
     return failure_result(EgoMotionDeskewFailure::kNoPoints, result);
   }
-  result.reference_stamp_ns =
-      result.minimum_capture_stamp_ns +
-      (result.maximum_capture_stamp_ns - result.minimum_capture_stamp_ns) / 2;
+  // Unsigned subtraction yields the exact distance over the full int64 domain
+  // without ever evaluating an overflowing signed max-min expression.
+  const std::uint64_t capture_span_ns =
+      static_cast<std::uint64_t>(result.maximum_capture_stamp_ns) -
+      static_cast<std::uint64_t>(result.minimum_capture_stamp_ns);
+  if (capture_span_ns >
+      static_cast<std::uint64_t>(maximum_capture_span_ns_)) {
+    return failure_result(EgoMotionDeskewFailure::kInvalidRelativeTime, result);
+  }
+  result.capture_span_ns = capture_span_ns;
+  switch (config_.reference_time) {
+  case EgoMotionDeskewReferenceTime::kScanMidpoint:
+    result.reference_stamp_ns =
+        result.minimum_capture_stamp_ns +
+        static_cast<std::int64_t>(capture_span_ns / 2U);
+    break;
+  case EgoMotionDeskewReferenceTime::kScanEnd:
+    result.reference_stamp_ns = result.maximum_capture_stamp_ns;
+    break;
+  }
+  result.capture_interval_valid = true;
+  if (!saw_point) {
+    // The physical scan interval remains meaningful even when every emitted
+    // ray is a no-return. Preserve it for the dropped empty cloud's header.
+    return failure_result(EgoMotionDeskewFailure::kNoPoints, result);
+  }
 
   if (map_to_cg_samples.empty()) {
     return failure_result(EgoMotionDeskewFailure::kNoPoseSamples, result);
@@ -273,17 +380,9 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
     ordered_poses[sample.stamp_ns] = std::move(pose);
   }
 
-  const auto maximum_side_gap_ns = static_cast<std::int64_t>(
-      std::llround(config_.maximum_pose_side_gap_s * 1.0e9));
-  const auto bucket_width_ns = static_cast<std::int64_t>(
-      std::llround(config_.bucket_width_s * 1.0e9));
-  if (maximum_side_gap_ns <= 0 || bucket_width_ns <= 0) {
-    return failure_result(EgoMotionDeskewFailure::kTimestampOverflow, result);
-  }
-
   const auto reference =
       interpolate(ordered_poses, result.reference_stamp_ns,
-                  maximum_side_gap_ns);
+                  maximum_pose_side_gap_ns_);
   if (!reference.valid) {
     result.maximum_before_gap_s = reference.before_gap_s;
     result.maximum_after_gap_s = reference.after_gap_s;
@@ -300,13 +399,14 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
       transform_map_base_reference.inverse();
 
   const auto relative_bucket_index =
-      [bucket_width_ns, &result](std::int64_t capture_stamp_ns) {
+      [this, &result](std::int64_t capture_stamp_ns) {
         const auto delta = capture_stamp_ns - result.reference_stamp_ns;
         const bool negative = delta < 0;
         const auto magnitude = negative ? -delta : delta;
-        auto bucket = magnitude / bucket_width_ns;
-        const auto remainder = magnitude % bucket_width_ns;
-        const auto rounding_threshold = (bucket_width_ns + 1) / 2;
+        auto bucket = magnitude / bucket_width_ns_;
+        const auto remainder = magnitude % bucket_width_ns_;
+        const auto rounding_threshold =
+            bucket_width_ns_ / 2 + bucket_width_ns_ % 2;
         if (remainder >= rounding_threshold) {
           ++bucket;
         }
@@ -328,20 +428,29 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
     return failure_result(EgoMotionDeskewFailure::kTimestampOverflow, result);
   }
   result.bucket_count = static_cast<std::size_t>(bucket_span);
+  if (result.bucket_count >
+      static_cast<std::size_t>(std::numeric_limits<std::uint16_t>::max())) {
+    // Reject before reserving or materializing an attacker-sized bucket
+    // vector. Per-point bucket offsets use this same fixed-width bound.
+    return failure_result(EgoMotionDeskewFailure::kTimestampOverflow, result);
+  }
 
   const auto bucket_stamp =
-      [bucket_width_ns, &result](std::int64_t bucket) {
+      [this, &result](std::int64_t bucket) {
         const long double requested =
             static_cast<long double>(result.reference_stamp_ns) +
             static_cast<long double>(bucket) *
-                static_cast<long double>(bucket_width_ns);
-        const long double clamped =
-            std::max(static_cast<long double>(
-                         result.minimum_capture_stamp_ns),
-                     std::min(static_cast<long double>(
-                                  result.maximum_capture_stamp_ns),
-                              requested));
-        return static_cast<std::int64_t>(std::llround(clamped));
+                static_cast<long double>(bucket_width_ns_);
+        if (requested <=
+            static_cast<long double>(result.minimum_capture_stamp_ns)) {
+          return result.minimum_capture_stamp_ns;
+        }
+        if (requested >=
+            static_cast<long double>(result.maximum_capture_stamp_ns)) {
+          return result.maximum_capture_stamp_ns;
+        }
+        // The open interval is strictly inside int64 by construction.
+        return static_cast<std::int64_t>(std::round(requested));
       };
 
   std::vector<Eigen::Isometry3d> motion_by_bucket;
@@ -350,7 +459,8 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
        ++bucket) {
     const auto center_stamp_ns = bucket_stamp(bucket);
     const auto capture =
-        interpolate(ordered_poses, center_stamp_ns, maximum_side_gap_ns);
+        interpolate(ordered_poses, center_stamp_ns,
+                    maximum_pose_side_gap_ns_);
     result.maximum_before_gap_s =
         std::max(result.maximum_before_gap_s, capture.before_gap_s);
     result.maximum_after_gap_s =
@@ -370,29 +480,11 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
   // per-point no-extrapolation/side-gap semantics without O(P log P) sorting.
   std::vector<std::vector<std::uint16_t>> bucket_offsets_by_sensor;
   bucket_offsets_by_sensor.reserve(sensors.size());
-  std::vector<double> relative_time_shifts;
-  relative_time_shifts.reserve(sensors.size());
   for (std::size_t sensor_index = 0U; sensor_index < sensors.size();
        ++sensor_index) {
-    const auto &sensor = sensors[sensor_index];
     const auto &capture_stamps = capture_stamps_by_sensor[sensor_index];
     std::vector<std::uint16_t> bucket_offsets;
     bucket_offsets.reserve(capture_stamps.size());
-    if (result.bucket_count >
-        static_cast<std::size_t>(
-            std::numeric_limits<std::uint16_t>::max())) {
-      return failure_result(EgoMotionDeskewFailure::kTimestampOverflow,
-                            result);
-    }
-    const double relative_time_shift =
-        static_cast<double>(sensor.header_stamp_ns -
-                            result.reference_stamp_ns) /
-        kNanosecondsPerSecond;
-    if (!std::isfinite(relative_time_shift)) {
-      return failure_result(EgoMotionDeskewFailure::kTimestampOverflow,
-                            result);
-    }
-    relative_time_shifts.push_back(relative_time_shift);
     auto after = ordered_poses.begin();
     std::int64_t previous_capture_stamp_ns = 0;
     bool saw_sensor_point = false;
@@ -435,8 +527,8 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
         result.maximum_odometry_sample_gap_s =
             std::max(result.maximum_odometry_sample_gap_s,
                      static_cast<double>(gap_ns) / 1.0e9);
-        if (before_gap_ns > maximum_side_gap_ns ||
-            after_gap_ns > maximum_side_gap_ns) {
+        if (before_gap_ns > maximum_pose_side_gap_ns_ ||
+            after_gap_ns > maximum_pose_side_gap_ns_) {
           return failure_result(EgoMotionDeskewFailure::kPoseSideGap, result);
         }
       }
@@ -475,14 +567,19 @@ EgoMotionDeskewResult EgoMotionDeskewer::deskew(
     auto &sensor = sensors[sensor_index];
     std::size_t point_index = 0U;
     for (auto &point : *sensor.points) {
+      const auto capture_stamp_ns =
+          capture_stamps_by_sensor[sensor_index][point_index];
       const auto bucket_offset =
           bucket_offsets_by_sensor[sensor_index][point_index++];
       transforms_by_sensor[sensor_index][bucket_offset].apply(point);
       // Keep the absolute capture instant invariant while changing the header
-      // to the common reference timestamp. Negative relative times before the
-      // midpoint are intentional.
+      // to the common reference timestamp. Reconstruct from the already
+      // validated integer capture stamp instead of adding floating-point
+      // offsets; scan-end mode therefore cannot invent a future point time.
       point.relative_time_s =
-          point.relative_time_s + relative_time_shifts[sensor_index];
+          static_cast<double>(capture_stamp_ns -
+                              result.reference_stamp_ns) /
+          kNanosecondsPerSecond;
     }
   }
 

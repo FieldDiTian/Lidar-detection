@@ -30,6 +30,9 @@ struct Pose2d {
 struct ClusterObservation {
   std::int32_t label{-1};
   std::vector<Point3d> points;
+  /// Arithmetic mean of the cluster points' capture-time offsets relative to
+  /// the common Stage A output/header reference stamp.
+  double mean_relative_time_s{0.0};
 };
 
 struct MinimumBoundingRectangle2d {
@@ -107,6 +110,9 @@ enum class HeadingSource : std::uint8_t {
 
 struct VehicleDetection2d {
   std::int32_t cluster_label{-1};
+  /// Capture-time offset of the source cluster relative to this frame's
+  /// common Stage B output/header reference stamp.
+  double measurement_time_offset_s{0.0};
   Pose2d pose_in_base;
   Pose2d pose_in_map;
   Point2d soft_boundary_center_in_base;

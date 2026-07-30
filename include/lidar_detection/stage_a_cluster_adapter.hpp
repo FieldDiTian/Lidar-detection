@@ -25,7 +25,9 @@ struct StageAClusterAdapterResult {
 
 /// Parse the exact PointCloud2 boundary published by this package's accepted
 /// Stage A. This is an adapter for an already-decoded/segmented ROS message;
-/// it is intentionally not a LiDAR or PCAP decoder.
+/// it is intentionally not a LiDAR or PCAP decoder. The compact schema is
+/// x/y/z FLOAT32, label INT32, and relative_time_s FLOAT32 with a 20-byte
+/// point_step.
 class StageAClusterAdapter {
 public:
   StageAClusterAdapterResult

@@ -768,6 +768,7 @@ TEST(VehiclePoseEstimator, UsesDisclosedXyLongestDimensionAndTrackFilters) {
 
   ClusterObservation vehicle;
   vehicle.label = 7;
+  vehicle.mean_relative_time_s = -0.024;
   const auto planar = rectangle_perimeter(4.0, 1.8, 0.0, 11.0, 0.0);
   for (std::size_t index = 0U; index < planar.size(); ++index) {
     // Deliberately enormous height span: the paper estimator is planar and
@@ -793,10 +794,36 @@ TEST(VehiclePoseEstimator, UsesDisclosedXyLongestDimensionAndTrackFilters) {
                                          Pose2d{1.0, 0.0, 0.0});
   ASSERT_EQ(result.detections.size(), 1U);
   EXPECT_EQ(result.detections.front().cluster_label, 7);
+  EXPECT_DOUBLE_EQ(result.detections.front().measurement_time_offset_s,
+                   -0.024);
   EXPECT_EQ(result.stats.rejected_size, 1U);
   EXPECT_EQ(result.stats.rejected_track, 1U);
   EXPECT_EQ(result.stats.reference_selected, 1U);
   EXPECT_EQ(result.stats.variance_selected, 0U);
+}
+
+TEST(VehiclePoseEstimator, RejectsNonFiniteClusterMeasurementTime) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.vehicle_length_m = 4.8;
+  config.vehicle_width_m = 2.0;
+  config.ego_rear_to_cg_x_m = 1.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  ClusterObservation cluster;
+  cluster.label = 23;
+  cluster.mean_relative_time_s =
+      std::numeric_limits<double>::quiet_NaN();
+  for (const auto &point :
+       rectangle_perimeter(4.0, 1.8, 0.0, 11.0, 0.0)) {
+    cluster.points.push_back(Point3d{point.x, point.y, 0.0});
+  }
+
+  const auto result =
+      estimator.estimate({cluster}, Pose2d{1.0, 0.0, 0.0});
+  EXPECT_TRUE(result.detections.empty());
+  EXPECT_EQ(result.stats.rejected_non_finite, 1U);
 }
 
 TEST(VehiclePoseEstimator, ReportsDegenerateXyRectangleAsPoseFitRejection) {

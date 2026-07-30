@@ -5,8 +5,10 @@ The audit reads every message from the two published visualization topics in an
 existing MCAP bag.  It does not inspect source code, rerun detection, or infer
 3D boxes.  The checks are deliberately byte/message level:
 
-* every detection cloud has the exact 80-byte schema and ``base_link`` frame;
+* every detection cloud has the explicitly selected exact legacy 80-byte or
+  scan-end 84-byte schema and ``base_link`` frame;
 * every published detection has exactly zero Z and the fixed vehicle L/W;
+* scan-end detections carry a finite, causal measurement-time offset;
 * every marker array starts by clearing the previous frame and contains one
   planar ``LINE_STRIP`` plus one planar ``ARROW`` per detection;
 * no marker in the bag has type ``CUBE``.
@@ -49,8 +51,18 @@ MARKER_LINE_STRIP = 4
 MARKER_ADD = 0
 MARKER_DELETEALL = 3
 
-DETECTION_POINT_STEP = 80
-DETECTION_FIELDS = (
+LEGACY_TEMPORAL_CONTRACT = "legacy-header"
+SCAN_END_TEMPORAL_CONTRACT = "scan-end-offset-v1"
+TEMPORAL_CONTRACTS = (
+    LEGACY_TEMPORAL_CONTRACT,
+    SCAN_END_TEMPORAL_CONTRACT,
+)
+SCAN_END_MAXIMUM_PAST_OFFSET_S = 0.12
+SCAN_END_FUTURE_TOLERANCE_S = 1.0e-9
+
+LEGACY_DETECTION_POINT_STEP = 80
+SCAN_END_DETECTION_POINT_STEP = 84
+LEGACY_DETECTION_FIELDS = (
     ("x", 0, FLOAT32, 1),
     ("y", 4, FLOAT32, 1),
     ("z", 8, FLOAT32, 1),
@@ -72,6 +84,15 @@ DETECTION_FIELDS = (
     ("track_lateral", 72, FLOAT32, 1),
     ("track_half_width", 76, FLOAT32, 1),
 )
+SCAN_END_DETECTION_FIELDS = (
+    *LEGACY_DETECTION_FIELDS,
+    ("measurement_time_offset_s", 80, FLOAT32, 1),
+)
+
+# Backward-compatible names retain the legacy wire meaning. Selection is never
+# inferred from these aliases or from an observed point_step.
+DETECTION_POINT_STEP = LEGACY_DETECTION_POINT_STEP
+DETECTION_FIELDS = LEGACY_DETECTION_FIELDS
 
 
 @dataclass(frozen=True)
@@ -82,8 +103,10 @@ class WireConfig:
     vehicle_length_m: float = 4.8666334
     vehicle_width_m: float = 2.0241857
     float_tolerance: float = 1.0e-6
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT
 
     def validate(self) -> None:
+        _validate_temporal_contract(self.temporal_contract)
         if self.expected_frames <= 0:
             raise ValueError("expected_frames must be positive")
         if not self.frame_id:
@@ -136,6 +159,8 @@ class WireAuditState:
     observed_lengths: Counter[float] = field(default_factory=Counter)
     observed_widths: Counter[float] = field(default_factory=Counter)
     maximum_absolute_detection_z_m: float = 0.0
+    minimum_measurement_time_offset_s: float | None = None
+    maximum_measurement_time_offset_s: float | None = None
 
     marker_frames: int = 0
     marker_messages: int = 0
@@ -186,6 +211,24 @@ def _field_contract(message: Any) -> tuple[tuple[str, int, int, int], ...]:
     )
 
 
+def _validate_temporal_contract(value: str) -> str:
+    contract = str(value)
+    if contract not in TEMPORAL_CONTRACTS:
+        raise ValueError(
+            f"unsupported Stage B temporal contract {contract!r}"
+        )
+    return contract
+
+
+def _detection_wire_contract(
+    temporal_contract: str,
+) -> tuple[int, tuple[tuple[str, int, int, int], ...]]:
+    contract = _validate_temporal_contract(temporal_contract)
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        return SCAN_END_DETECTION_POINT_STEP, SCAN_END_DETECTION_FIELDS
+    return LEGACY_DETECTION_POINT_STEP, LEGACY_DETECTION_FIELDS
+
+
 def validate_detection_cloud(
     cloud: Any,
     config: WireConfig,
@@ -195,6 +238,8 @@ def validate_detection_cloud(
 ) -> None:
     """Validate one detection PointCloud2 and update aggregate evidence."""
 
+    contract = _validate_temporal_contract(config.temporal_contract)
+    expected_point_step, expected_fields = _detection_wire_contract(contract)
     state.detection_frames += 1
     frame_id = str(cloud.header.frame_id)
     semantic_stamp = stamp_ns(cloud.header.stamp)
@@ -233,10 +278,13 @@ def validate_detection_cloud(
         state.failures.add(
             "detection_not_dense", f"sequence={sequence}"
         )
-    if point_step != DETECTION_POINT_STEP:
+    if point_step != expected_point_step:
         state.failures.add(
             "detection_point_step",
-            f"sequence={sequence} value={point_step}",
+            (
+                f"sequence={sequence} value={point_step} "
+                f"expected={expected_point_step} contract={contract}"
+            ),
         )
     if row_step != point_step * width:
         state.failures.add(
@@ -257,10 +305,13 @@ def validate_detection_cloud(
         )
 
     actual_fields = _field_contract(cloud)
-    if actual_fields != DETECTION_FIELDS:
+    if actual_fields != expected_fields:
         state.failures.add(
             "detection_field_schema",
-            f"sequence={sequence} value={actual_fields!r}",
+            (
+                f"sequence={sequence} value={actual_fields!r} "
+                f"expected={expected_fields!r} contract={contract}"
+            ),
         )
 
     if semantic_stamp not in state.detection_points_by_stamp:
@@ -268,21 +319,27 @@ def validate_detection_cloud(
 
     storage_valid = (
         height == 1
-        and point_step == DETECTION_POINT_STEP
+        and point_step == expected_point_step
         and row_step == point_step * width
         and len(cloud.data) == expected_bytes
-        and actual_fields == DETECTION_FIELDS
+        and actual_fields == expected_fields
         and not bool(cloud.is_bigendian)
+        and bool(cloud.is_dense)
     )
     if not storage_valid or point_count == 0:
         return
 
+    names = ["x", "y", "z", "length", "width"]
+    offsets = [0, 4, 8, 16, 20]
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        names.append("measurement_time_offset_s")
+        offsets.append(80)
     dtype = np.dtype(
         {
-            "names": ["x", "y", "z", "length", "width"],
-            "formats": ["<f4"] * 5,
-            "offsets": [0, 4, 8, 16, 20],
-            "itemsize": DETECTION_POINT_STEP,
+            "names": names,
+            "formats": ["<f4"] * len(names),
+            "offsets": offsets,
+            "itemsize": expected_point_step,
         }
     )
     points = np.frombuffer(cloud.data, dtype=dtype, count=point_count)
@@ -329,6 +386,57 @@ def validate_detection_cloud(
         state.observed_lengths[float(value)] += int(count)
     for value, count in zip(*np.unique(widths, return_counts=True)):
         state.observed_widths[float(value)] += int(count)
+
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        measurement_offsets = np.asarray(
+            points["measurement_time_offset_s"], dtype=np.float64
+        )
+        finite_offsets = measurement_offsets[
+            np.isfinite(measurement_offsets)
+        ]
+        if len(finite_offsets):
+            minimum = float(np.min(finite_offsets))
+            maximum = float(np.max(finite_offsets))
+            state.minimum_measurement_time_offset_s = (
+                minimum
+                if state.minimum_measurement_time_offset_s is None
+                else min(state.minimum_measurement_time_offset_s, minimum)
+            )
+            state.maximum_measurement_time_offset_s = (
+                maximum
+                if state.maximum_measurement_time_offset_s is None
+                else max(state.maximum_measurement_time_offset_s, maximum)
+            )
+        non_finite = int(
+            np.count_nonzero(~np.isfinite(measurement_offsets))
+        )
+        if non_finite:
+            state.failures.add(
+                "detection_measurement_time_offset_non_finite",
+                f"sequence={sequence} points={non_finite}",
+            )
+        future = int(
+            np.count_nonzero(
+                measurement_offsets > SCAN_END_FUTURE_TOLERANCE_S
+            )
+        )
+        if future:
+            state.failures.add(
+                "detection_measurement_time_offset_future",
+                f"sequence={sequence} points={future}",
+            )
+        too_old = int(
+            np.count_nonzero(
+                measurement_offsets
+                < -SCAN_END_MAXIMUM_PAST_OFFSET_S
+                - SCAN_END_FUTURE_TOLERANCE_S
+            )
+        )
+        if too_old:
+            state.failures.add(
+                "detection_measurement_time_offset_too_old",
+                f"sequence={sequence} points={too_old}",
+            )
 
 
 def _finite_planar_position(position: Any) -> bool:
@@ -861,19 +969,44 @@ def build_report(
     *,
     source: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    contract = _validate_temporal_contract(config.temporal_contract)
+    detection_point_step, detection_fields = _detection_wire_contract(contract)
     failures = state.failures.as_list()
     return {
         "schema_version": 1,
         "audit": "stage_b_planar_wire_and_marker_contract",
         "accepted": not failures,
         "source": dict(source or {}),
+        "temporal_contract": {
+            "name": contract,
+            "frame_header_reference": (
+                "scan_end"
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else "legacy_header"
+            ),
+            "measurement_time_offset_field": (
+                "measurement_time_offset_s"
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else None
+            ),
+            "maximum_past_offset_s": (
+                SCAN_END_MAXIMUM_PAST_OFFSET_S
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else 0.0
+            ),
+            "future_tolerance_s": (
+                SCAN_END_FUTURE_TOLERANCE_S
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else 0.0
+            ),
+        },
         "expected": {
             "frames_per_topic": config.expected_frames,
             "frame_id": config.frame_id,
             "map_frame_id": config.map_frame_id,
             "vehicle_length_m": config.vehicle_length_m,
             "vehicle_width_m": config.vehicle_width_m,
-            "detection_point_step": DETECTION_POINT_STEP,
+            "detection_point_step": detection_point_step,
             "detection_fields": [
                 {
                     "name": name,
@@ -881,7 +1014,7 @@ def build_report(
                     "datatype": datatype,
                     "count": count,
                 }
-                for name, offset, datatype, count in DETECTION_FIELDS
+                for name, offset, datatype, count in detection_fields
             ],
             "marker_semantics": [
                 "DELETEALL",
@@ -907,6 +1040,10 @@ def build_report(
                 "maximum_absolute_z_m": (
                     state.maximum_absolute_detection_z_m
                 ),
+                "measurement_time_offset_s": {
+                    "minimum": state.minimum_measurement_time_offset_s,
+                    "maximum": state.maximum_measurement_time_offset_s,
+                },
             },
             "markers": {
                 "topic": MARKER_TOPIC,
@@ -1078,6 +1215,15 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--expected-frames", type=int, default=960)
+    parser.add_argument(
+        "--temporal-contract",
+        choices=TEMPORAL_CONTRACTS,
+        default=LEGACY_TEMPORAL_CONTRACT,
+        help=(
+            "legacy 80-byte detections or strict 84-byte scan-end "
+            "detections with per-object measurement_time_offset_s"
+        ),
+    )
     parser.add_argument("--frame-id", default="base_link")
     parser.add_argument("--map-frame-id", default="map")
     parser.add_argument("--vehicle-length-m", type=float, default=4.8666334)
@@ -1092,6 +1238,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.bag,
             WireConfig(
                 expected_frames=arguments.expected_frames,
+                temporal_contract=arguments.temporal_contract,
                 frame_id=arguments.frame_id,
                 map_frame_id=arguments.map_frame_id,
                 vehicle_length_m=arguments.vehicle_length_m,

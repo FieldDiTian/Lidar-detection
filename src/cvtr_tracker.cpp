@@ -14,6 +14,45 @@ namespace lidar_detection {
 namespace {
 
 constexpr double kPi = 3.141592653589793238462643383279502884;
+constexpr double kMeasurementTimeToleranceS = 1.0e-9;
+constexpr std::int64_t kMeasurementTimeToleranceNs = 1;
+constexpr long double kNanosecondsPerSecond = 1.0e9L;
+
+std::int64_t seconds_to_nanoseconds(double seconds, const char *name) {
+  if (!std::isfinite(seconds)) {
+    throw std::invalid_argument(std::string(name) + " must be finite");
+  }
+  const long double nanoseconds =
+      static_cast<long double>(seconds) * kNanosecondsPerSecond;
+  if (nanoseconds <
+          static_cast<long double>(std::numeric_limits<std::int64_t>::min()) ||
+      nanoseconds >
+          static_cast<long double>(std::numeric_limits<std::int64_t>::max())) {
+    throw std::invalid_argument(std::string(name) +
+                                " is outside int64 nanosecond range");
+  }
+  return static_cast<std::int64_t>(std::llround(nanoseconds));
+}
+
+std::int64_t elapsed_nanoseconds(std::int64_t earlier_ns,
+                                 std::int64_t later_ns,
+                                 const char *name) {
+  if (later_ns < earlier_ns) {
+    throw std::invalid_argument(std::string(name) + " moved backward");
+  }
+  if (earlier_ns < 0 &&
+      later_ns > std::numeric_limits<std::int64_t>::max() + earlier_ns) {
+    throw std::invalid_argument(std::string(name) +
+                                " interval exceeds int64 nanoseconds");
+  }
+  return later_ns - earlier_ns;
+}
+
+double seconds_from_nanoseconds(std::int64_t nanoseconds) {
+  return static_cast<double>(nanoseconds) /
+         static_cast<double>(kNanosecondsPerSecond);
+}
+
 bool finite_positive(double value) {
   return std::isfinite(value) && value > 0.0;
 }
@@ -123,6 +162,23 @@ void CvtrTracker::validate_config() const {
     throw std::invalid_argument(
         "elimination hits must be lower than confirmation hits");
   }
+  if (config_.canonical_reportability_required_quality_hits == 0U ||
+      config_
+              .canonical_reportability_full_support_minimum_point_count ==
+          0U ||
+      config_
+              .canonical_reportability_partial_support_minimum_point_count ==
+          0U ||
+      config_
+              .canonical_reportability_partial_support_minimum_point_count >
+          config_
+              .canonical_reportability_full_support_minimum_point_count ||
+      !finite_positive(
+          config_
+              .canonical_reportability_partial_support_minimum_observed_area_m2)) {
+    throw std::invalid_argument(
+        "canonical reportability thresholds must be positive and ordered");
+  }
   if (!std::isfinite(config_.initial_speed_mps) ||
       config_.initial_speed_mps < 0.0 ||
       !std::isfinite(config_.initial_course_rad) ||
@@ -173,22 +229,28 @@ void CvtrTracker::validate_config() const {
 
 void CvtrTracker::validate_measurement(
     const CvtrMeasurement &measurement) const {
-  if (!std::isfinite(measurement.x) || !std::isfinite(measurement.y)) {
-    throw std::invalid_argument("CVTR x/y measurement must be finite");
+  if (!std::isfinite(measurement.x) ||
+      !std::isfinite(measurement.y) ||
+      !std::isfinite(measurement.observed_length_m) ||
+      !std::isfinite(measurement.observed_width_m) ||
+      measurement.observed_length_m < 0.0 ||
+      measurement.observed_width_m < 0.0 ||
+      !std::isfinite(measurement.time_offset_s)) {
+    throw std::invalid_argument(
+        "CVTR position, observed extent, and time-offset measurement must "
+        "be finite with nonnegative extent");
   }
 }
 
-void CvtrTracker::predict_track(Track &track, double stamp_s) const {
-  if (!std::isfinite(stamp_s)) {
-    throw std::invalid_argument("prediction stamp must be finite");
-  }
-  const double dt = stamp_s - track.stamp_s;
-  if (dt < 0.0) {
-    throw std::invalid_argument("CVTR prediction time moved backward");
-  }
-  if (dt == 0.0) {
+void CvtrTracker::predict_track(Track &track,
+                                std::int64_t stamp_ns) const {
+  const auto dt_ns =
+      elapsed_nanoseconds(track.stamp_ns, stamp_ns,
+                          "CVTR prediction time");
+  if (dt_ns == 0) {
     return;
   }
+  const double dt = seconds_from_nanoseconds(dt_ns);
 
   const double x = track.state(0);
   const double y = track.state(1);
@@ -254,7 +316,7 @@ void CvtrTracker::predict_track(Track &track, double stamp_s) const {
   track.covariance =
       jacobian * track.covariance * jacobian.transpose() +
       process_scale * process_noise_;
-  track.stamp_s = stamp_s;
+  track.stamp_ns = stamp_ns;
   canonicalize_speed(track);
   symmetrize_and_validate(track);
 }
@@ -340,31 +402,72 @@ double CvtrTracker::measurement_update_noise_scale(
                     config_.point_count_maximum_noise_scale);
 }
 
+bool CvtrTracker::is_reportability_quality_hit(
+    const CvtrMeasurement &measurement) const {
+  if (static_cast<std::size_t>(measurement.point_count) >=
+      config_
+          .canonical_reportability_full_support_minimum_point_count) {
+    return true;
+  }
+  if (static_cast<std::size_t>(measurement.point_count) <
+      config_
+          .canonical_reportability_partial_support_minimum_point_count) {
+    return false;
+  }
+  const double observed_area_m2 =
+      measurement.observed_length_m * measurement.observed_width_m;
+  return std::isfinite(observed_area_m2) &&
+         observed_area_m2 >=
+         config_
+             .canonical_reportability_partial_support_minimum_observed_area_m2;
+}
+
+void CvtrTracker::update_reportability(
+    Track &track, const CvtrMeasurement &measurement) const {
+  if (!config_.canonical_reportability_enabled) {
+    track.reportable = true;
+    return;
+  }
+  if (track.reportable ||
+      !is_reportability_quality_hit(measurement)) {
+    return;
+  }
+  if (track.reportability_quality_hits <
+      config_.canonical_reportability_required_quality_hits) {
+    ++track.reportability_quality_hits;
+  }
+  if (track.reportability_quality_hits >=
+      config_.canonical_reportability_required_quality_hits) {
+    track.reportable = true;
+  }
+}
+
 void CvtrTracker::update_track(Track &track,
                                const CvtrMeasurement &measurement,
                                double squared_innovation) const {
   if (!track.kinematics_initialized) {
     auto &samples = track.initialization_samples;
     if (!samples.empty()) {
-      const double sample_gap = track.stamp_s - samples.back().stamp_s;
+      const double sample_gap = seconds_from_nanoseconds(
+          elapsed_nanoseconds(samples.back().stamp_ns, track.stamp_ns,
+                              "CVTR bootstrap sample time"));
       if (sample_gap > config_.bootstrap_maximum_sample_gap_s) {
         samples.clear();
-      } else if (sample_gap < 0.0) {
-        throw std::runtime_error(
-            "bootstrap sample time moved backward");
       }
     }
 
     const Track::InitializationSample sample{
-        track.stamp_s, measurement.x, measurement.y};
+        track.stamp_ns, measurement.x, measurement.y};
     if (!samples.empty() &&
-        sample.stamp_s == samples.back().stamp_s) {
+        sample.stamp_ns == samples.back().stamp_ns) {
       samples.back() = sample;
     } else {
       samples.push_back(sample);
     }
     while (!samples.empty() &&
-           sample.stamp_s - samples.front().stamp_s >
+           seconds_from_nanoseconds(elapsed_nanoseconds(
+               samples.front().stamp_ns, sample.stamp_ns,
+               "CVTR bootstrap sample age")) >
                config_.bootstrap_maximum_sample_age_s) {
       samples.pop_front();
     }
@@ -425,8 +528,9 @@ bool CvtrTracker::try_initialize_kinematics(Track &track) const {
   if (samples.size() < config_.bootstrap_minimum_samples) {
     return false;
   }
-  const double span_s =
-      samples.back().stamp_s - samples.front().stamp_s;
+  const double span_s = seconds_from_nanoseconds(elapsed_nanoseconds(
+      samples.front().stamp_ns, samples.back().stamp_ns,
+      "CVTR bootstrap sample span"));
   if (span_s < config_.bootstrap_minimum_span_s) {
     return false;
   }
@@ -440,8 +544,9 @@ bool CvtrTracker::try_initialize_kinematics(Track &track) const {
   for (std::size_t first = 0U; first < samples.size(); ++first) {
     for (std::size_t second = first + 1U; second < samples.size();
          ++second) {
-      const double dt =
-          samples[second].stamp_s - samples[first].stamp_s;
+      const double dt = seconds_from_nanoseconds(elapsed_nanoseconds(
+          samples[first].stamp_ns, samples[second].stamp_ns,
+          "CVTR bootstrap pair time"));
       if (dt < config_.bootstrap_minimum_dt_s) {
         continue;
       }
@@ -457,13 +562,15 @@ bool CvtrTracker::try_initialize_kinematics(Track &track) const {
 
   const double velocity_x = median(std::move(x_slopes));
   const double velocity_y = median(std::move(y_slopes));
-  const double reference_stamp_s = samples.back().stamp_s;
+  const std::int64_t reference_stamp_ns = samples.back().stamp_ns;
   std::vector<double> x_intercepts;
   std::vector<double> y_intercepts;
   x_intercepts.reserve(samples.size());
   y_intercepts.reserve(samples.size());
   for (const auto &sample : samples) {
-    const double relative_time = sample.stamp_s - reference_stamp_s;
+    const double relative_time = -seconds_from_nanoseconds(
+        elapsed_nanoseconds(sample.stamp_ns, reference_stamp_ns,
+                            "CVTR bootstrap reference time"));
     x_intercepts.push_back(sample.x - velocity_x * relative_time);
     y_intercepts.push_back(sample.y - velocity_y * relative_time);
   }
@@ -475,7 +582,9 @@ bool CvtrTracker::try_initialize_kinematics(Track &track) const {
   // initialization residual. A contaminated recent window is allowed to age
   // out; it is never converted into a hard velocity.
   for (const auto &sample : samples) {
-    const double relative_time = sample.stamp_s - reference_stamp_s;
+    const double relative_time = -seconds_from_nanoseconds(
+        elapsed_nanoseconds(sample.stamp_ns, reference_stamp_ns,
+                            "CVTR bootstrap residual time"));
     const double residual_x =
         sample.x - (reference_x + velocity_x * relative_time);
     const double residual_y =
@@ -547,7 +656,7 @@ void CvtrTracker::symmetrize_and_validate(Track &track) const {
 }
 
 CvtrTracker::Track CvtrTracker::make_track(
-    double stamp_s, const CvtrMeasurement &measurement) {
+    std::int64_t stamp_ns, const CvtrMeasurement &measurement) {
   Track track;
   // Fail before mutation so an exhausted tracker can never wrap and later
   // publish the reserved identifier zero.
@@ -557,7 +666,7 @@ CvtrTracker::Track CvtrTracker::make_track(
   }
   track.id = next_track_id_;
   ++next_track_id_;
-  track.stamp_s = stamp_s;
+  track.stamp_ns = stamp_ns;
   track.state << measurement.x, measurement.y,
       config_.initial_speed_mps, wrap_angle(config_.initial_course_rad),
       config_.initial_yaw_rate_radps;
@@ -570,11 +679,13 @@ CvtrTracker::Track CvtrTracker::make_track(
   track.association_history.push_back(true);
   track.initialization_samples.push_back(
       Track::InitializationSample{
-          stamp_s, measurement.x, measurement.y});
+          stamp_ns, measurement.x, measurement.y});
   track.age_iterations = 1U;
   track.total_hits = 1U;
   track.associated_this_iteration = true;
   track.source_index = measurement.source_index;
+  track.reportable = !config_.canonical_reportability_enabled;
+  update_reportability(track, measurement);
   symmetrize_and_validate(track);
   return track;
 }
@@ -669,21 +780,61 @@ std::vector<std::size_t> CvtrTracker::minimum_cost_assignment(
 
 CvtrStepStats CvtrTracker::step(
     double stamp_s, const std::vector<CvtrMeasurement> &measurements) {
-  if (!std::isfinite(stamp_s)) {
-    throw std::invalid_argument("CVTR step stamp must be finite");
-  }
-  if (stamp_s_.has_value() && stamp_s < *stamp_s_) {
+  return step_nanoseconds(
+      seconds_to_nanoseconds(stamp_s, "CVTR step stamp"), measurements);
+}
+
+CvtrStepStats CvtrTracker::step_nanoseconds(
+    std::int64_t stamp_ns,
+    const std::vector<CvtrMeasurement> &measurements) {
+  if (stamp_ns_.has_value() && stamp_ns < *stamp_ns_) {
     throw std::invalid_argument("CVTR measurement time moved backward");
   }
+  std::vector<std::int64_t> measurement_stamps;
+  measurement_stamps.reserve(measurements.size());
   for (const auto &measurement : measurements) {
     validate_measurement(measurement);
+    if (measurement.time_offset_s > kMeasurementTimeToleranceS) {
+      throw std::invalid_argument(
+          "CVTR measurement time is later than its frame stamp");
+    }
+    std::int64_t offset_ns = seconds_to_nanoseconds(
+        measurement.time_offset_s, "CVTR measurement time offset");
+    if (offset_ns > kMeasurementTimeToleranceNs) {
+      throw std::invalid_argument(
+          "CVTR measurement time is later than its frame stamp");
+    }
+    // A positive offset no larger than the explicit one-nanosecond causal
+    // boundary is a wire-quantization artifact. It is clamped before integer
+    // addition, so INT64_MAX frame stamps remain well-defined.
+    if (offset_ns > 0) {
+      offset_ns = 0;
+    }
+    if (offset_ns < 0 &&
+        stamp_ns <
+            std::numeric_limits<std::int64_t>::min() - offset_ns) {
+      throw std::invalid_argument(
+          "CVTR measurement stamp is outside int64 nanosecond range");
+    }
+    std::int64_t measurement_stamp_ns = stamp_ns + offset_ns;
+    if (stamp_ns_.has_value() &&
+        measurement_stamp_ns < *stamp_ns_) {
+      const auto causal_lag_ns = elapsed_nanoseconds(
+          measurement_stamp_ns, *stamp_ns_,
+          "CVTR measurement causality");
+      if (causal_lag_ns > kMeasurementTimeToleranceNs) {
+        throw std::invalid_argument(
+            "CVTR measurement time predates tracker state");
+      }
+      measurement_stamp_ns = *stamp_ns_;
+    }
+    measurement_stamps.push_back(measurement_stamp_ns);
   }
 
   CvtrStepStats stats;
   stats.input_measurements = measurements.size();
   stats.tracks_before = tracks_.size();
   for (auto &track : tracks_) {
-    predict_track(track, stamp_s);
     track.associated_this_iteration = false;
     track.source_index = -1;
     track.innovation_squared = 0.0;
@@ -709,15 +860,23 @@ CvtrStepStats CvtrTracker::step(
        ++track_index) {
     for (std::size_t measurement_index = 0U;
          measurement_index < measurement_count; ++measurement_index) {
+      // Pair prediction needs only the filter state. Avoid copying bounded
+      // M/N and bootstrap histories for every edge in the O(T*M) cost matrix.
+      const auto &source = tracks_[track_index];
+      Track predicted;
+      predicted.stamp_ns = source.stamp_ns;
+      predicted.state = source.state;
+      predicted.covariance = source.covariance;
+      predict_track(predicted, measurement_stamps[measurement_index]);
       const auto metrics =
-          association_metrics(tracks_[track_index],
+          association_metrics(predicted,
                               measurements[measurement_index]);
       const double distance = metrics.squared_mahalanobis_distance;
       innovations[track_index][measurement_index] = distance;
       if (distance <= config_.mahalanobis_gate_squared) {
         feasible[track_index][measurement_index] = true;
         const double cost = normalized_association_cost(
-            tracks_[track_index], metrics);
+            source, metrics);
         costs[track_index][measurement_index] =
             std::min(cost, invalid_assignment_cost);
         if (cost >= 2.0) {
@@ -767,11 +926,15 @@ CvtrStepStats CvtrTracker::step(
     if (associated) {
       const std::size_t measurement_index =
           *matched_measurements[track_index];
+      predict_track(track, measurement_stamps[measurement_index]);
       update_track(track, measurements[measurement_index],
                    innovations[track_index][measurement_index]);
+      update_reportability(track, measurements[measurement_index]);
+      predict_track(track, stamp_ns);
       ++track.total_hits;
       track.consecutive_misses = 0U;
     } else {
+      predict_track(track, stamp_ns);
       ++track.consecutive_misses;
     }
     ++track.age_iterations;
@@ -816,7 +979,11 @@ CvtrStepStats CvtrTracker::step(
     if (measurement_used[measurement_index]) {
       continue;
     }
-    tracks_.push_back(make_track(stamp_s, measurements[measurement_index]));
+    Track track =
+        make_track(measurement_stamps[measurement_index],
+                   measurements[measurement_index]);
+    predict_track(track, stamp_ns);
+    tracks_.push_back(std::move(track));
     stats.created_track_ids.push_back(tracks_.back().id);
   }
   stats.created_tracks = stats.created_track_ids.size();
@@ -832,7 +999,7 @@ CvtrStepStats CvtrTracker::step(
       ++stats.tentative_tracks;
     }
   }
-  stamp_s_ = stamp_s;
+  stamp_ns_ = stamp_ns;
   return stats;
 }
 
@@ -840,7 +1007,8 @@ CvtrTrackEstimate CvtrTracker::make_estimate(const Track &track) const {
   CvtrTrackEstimate estimate;
   estimate.id = track.id;
   estimate.lifecycle = track.lifecycle;
-  estimate.stamp_s = track.stamp_s;
+  estimate.stamp_ns = track.stamp_ns;
+  estimate.stamp_s = seconds_from_nanoseconds(track.stamp_ns);
   estimate.x = track.state(0);
   estimate.y = track.state(1);
   estimate.speed_mps = track.state(2);
@@ -863,6 +1031,9 @@ CvtrTrackEstimate CvtrTracker::make_estimate(const Track &track) const {
       track.associated_this_iteration;
   estimate.source_index = track.source_index;
   estimate.innovation_squared = track.innovation_squared;
+  estimate.reportability_quality_hits =
+      track.reportability_quality_hits;
+  estimate.reportable = track.reportable;
   return estimate;
 }
 
@@ -872,7 +1043,8 @@ std::vector<CvtrTrackEstimate> CvtrTracker::estimates(
   output.reserve(tracks_.size());
   for (const auto &track : tracks_) {
     if (confirmed_only &&
-        track.lifecycle != TrackLifecycle::kConfirmed) {
+        (track.lifecycle != TrackLifecycle::kConfirmed ||
+         !track.reportable)) {
       continue;
     }
     output.push_back(make_estimate(track));
@@ -882,21 +1054,27 @@ std::vector<CvtrTrackEstimate> CvtrTracker::estimates(
 
 std::vector<CvtrTrackEstimate> CvtrTracker::predicted_estimates(
     double stamp_s, bool confirmed_only) const {
-  if (!std::isfinite(stamp_s)) {
-    throw std::invalid_argument("publication stamp must be finite");
-  }
-  if (stamp_s_.has_value() && stamp_s < *stamp_s_) {
+  return predicted_estimates_nanoseconds(
+      seconds_to_nanoseconds(stamp_s, "publication stamp"),
+      confirmed_only);
+}
+
+std::vector<CvtrTrackEstimate>
+CvtrTracker::predicted_estimates_nanoseconds(
+    std::int64_t stamp_ns, bool confirmed_only) const {
+  if (stamp_ns_.has_value() && stamp_ns < *stamp_ns_) {
     throw std::invalid_argument("CVTR publication time moved backward");
   }
   std::vector<CvtrTrackEstimate> output;
   output.reserve(tracks_.size());
   for (const auto &source : tracks_) {
     if (confirmed_only &&
-        source.lifecycle != TrackLifecycle::kConfirmed) {
+        (source.lifecycle != TrackLifecycle::kConfirmed ||
+         !source.reportable)) {
       continue;
     }
     Track predicted = source;
-    predict_track(predicted, stamp_s);
+    predict_track(predicted, stamp_ns);
     output.push_back(make_estimate(predicted));
   }
   return output;
@@ -905,7 +1083,7 @@ std::vector<CvtrTrackEstimate> CvtrTracker::predicted_estimates(
 void CvtrTracker::reset() {
   tracks_.clear();
   next_track_id_ = 1U;
-  stamp_s_.reset();
+  stamp_ns_.reset();
 }
 
 }  // namespace lidar_detection

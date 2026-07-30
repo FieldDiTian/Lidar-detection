@@ -58,6 +58,20 @@ laguna_target_tracking:
       confirmation_hits: 6
       elimination_hits: 5
 
+      # Laguna-only canonical-output quality latch. This does not change the
+      # paper M/N lifecycle, association, EKF update, or track deletion.
+      # all_tracks and internal confirmed-track diagnostics retain every
+      # internal track; only canonical confirmed/prediction publication waits
+      # for eight truth-free Stage B support hits. Once reached, reportability
+      # remains latched for that track lifetime. The policy has no vehicle
+      # count cap and consumes neither CVTR course nor Stage B body heading.
+      canonical_reportability:
+        enabled: true
+        required_quality_hits: 8
+        full_support_minimum_point_count: 30
+        partial_support_minimum_point_count: 20
+        partial_support_minimum_observed_area_m2: 1.0
+
       # The paper omits initialization covariance and birth kinematics. These
       # are disclosed, truth-independent project choices. Speed/course use a
       # robust Theil-Sen fit over recent Stage B map_x/y samples; Stage B body
@@ -94,6 +108,17 @@ laguna_target_tracking:
       # instead of predicting through tens or hundreds of seconds with no
       # measurements. A backward seek is also an explicit new tracker epoch.
       maximum_measurement_gap_s: 0.5
+
+      # Laguna project extension: every Stage B box carries the arithmetic
+      # mean capture-time offset of its Stage A cluster relative to the common
+      # scan-end deskew/header reference. Measurements update the CVTR state at
+      # that acquisition time and are then predicted to the header stamp. A
+      # positive value is outside the Laguna scan-end contract and is retained
+      # only as a diagnosed floating-point safety path. This consumes only
+      # decoded LiDAR timestamps, never GT/transponder data.
+      cluster_mean_measurement_time:
+        enabled: true
+        maximum_absolute_offset_s: 0.12
 
     prediction:
       # Paper Section III-C performs a final variable-step prediction before

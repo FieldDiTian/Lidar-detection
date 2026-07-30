@@ -45,6 +45,18 @@ EXPECTED_TOPICS = {
     "/lidar_detection/vehicle_detection_total_latency_ms":
         "std_msgs/msg/Float64",
 }
+STAGE_C_AUXILIARY_TOPICS = {
+    "/lidar_detection/primary_track_speed_mps": "std_msgs/msg/Float64",
+    "/lidar_detection/target_tracking_diagnostics":
+        "diagnostic_msgs/msg/DiagnosticArray",
+    "/lidar_detection/target_tracking_latency_ms": "std_msgs/msg/Float64",
+    "/lidar_detection/tracked_vehicle_markers":
+        "visualization_msgs/msg/MarkerArray",
+    "/lidar_detection/tracked_vehicle_poses":
+        "geometry_msgs/msg/PoseArray",
+    "/lidar_detection/tracked_vehicles": "sensor_msgs/msg/PointCloud2",
+    "/lidar_detection/tracked_vehicles_all": "sensor_msgs/msg/PointCloud2",
+}
 ALLOWED_AUXILIARY_TOPICS = {
     "/lidar_detection/cluster_markers":
         "visualization_msgs/msg/MarkerArray",
@@ -52,6 +64,7 @@ ALLOWED_AUXILIARY_TOPICS = {
         "visualization_msgs/msg/MarkerArray",
     "/lidar_detection/non_ground_points": "sensor_msgs/msg/PointCloud2",
     "/lidar_detection/segmented_points": "sensor_msgs/msg/PointCloud2",
+    **STAGE_C_AUXILIARY_TOPICS,
 }
 HEADERLESS_TOPICS = frozenset(
     {

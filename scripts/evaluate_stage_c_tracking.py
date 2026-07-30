@@ -50,6 +50,7 @@ from run_stage_c_windows import (
     stage_b_contract_profile,
     validate_stage_b_artifact_paths,
     validate_stage_b_contract,
+    verify_bag_identity,
 )
 
 
@@ -62,6 +63,8 @@ DEFAULT_ALL_TRACKS_TOPIC = "/lidar_detection/tracked_vehicles_all"
 DEFAULT_TRACK_LATENCY_TOPIC = (
     "/lidar_detection/target_tracking_latency_ms"
 )
+LEGACY_STAGE_B_TEMPORAL_CONTRACT = "legacy-header"
+SCAN_END_STAGE_B_TEMPORAL_CONTRACT = "scan-end-offset-v1"
 DIRECT_SPEED_REFERENCE_TYPE = "race_msgs/msg/TrackedObjectArray"
 SOURCE_TRANSPONDER = 1
 # Paper Table I fixes Mc=6. A confirmed-only output cannot appear during the
@@ -125,6 +128,99 @@ def _mapping(value: Any, label: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ContractError(f"{label} must be an object")
     return value
+
+
+def stage_b_temporal_contract_name(
+    stage_b_evaluation: Mapping[str, Any],
+) -> str:
+    """Resolve and validate the Stage-B timing semantics used by Stage C."""
+
+    value = stage_b_evaluation.get("temporal_contract")
+    if value is None:
+        # Existing frozen 80-byte reports predate the explicit field and retain
+        # their historical header-time semantics.
+        return LEGACY_STAGE_B_TEMPORAL_CONTRACT
+    contract = _mapping(value, "stage_b_evaluation.temporal_contract")
+    name = str(contract.get("name", ""))
+    if name == LEGACY_STAGE_B_TEMPORAL_CONTRACT:
+        return name
+    if name != SCAN_END_STAGE_B_TEMPORAL_CONTRACT:
+        raise ContractError(
+            f"unsupported Stage-B temporal contract {name!r}"
+        )
+    if (
+        contract.get("frame_header_reference") != "scan_end"
+        or contract.get("stage_b_truth_time")
+        != "header_plus_per_detection_offset"
+        or contract.get("stage_b_base_frame_ego_time") != "frame_header"
+        or contract.get("stage_c_truth_time")
+        != "frame_header_scan_end"
+    ):
+        raise ContractError(
+            "scan-end Stage-B temporal contract fields differ"
+        )
+    return name
+
+
+def stage_b_target_at_output_time(
+    stage_b_frame: Mapping[str, Any],
+    temporal_contract: str,
+) -> Mapping[str, Any] | None:
+    """Return the GT target at the Stage-C output/header state time."""
+
+    reference_resolved = bool(stage_b_frame.get("reference_resolved"))
+    if temporal_contract == SCAN_END_STAGE_B_TEMPORAL_CONTRACT:
+        value = stage_b_frame.get("target_at_header")
+        if not reference_resolved:
+            if value is not None:
+                raise ContractError(
+                    "unresolved scan-end frame has target_at_header"
+                )
+            return None
+        target = _mapping(value, "stage_b_frame.target_at_header")
+        frame_stamp_ns = int(stage_b_frame["stamp_ns"])
+        if int(target.get("stamp_ns", -1)) != frame_stamp_ns:
+            raise ContractError(
+                "scan-end target_at_header stamp differs from frame stamp"
+            )
+        legacy_alias = stage_b_frame.get("target")
+        if legacy_alias is not None and legacy_alias != value:
+            raise ContractError(
+                "scan-end target alias differs from target_at_header"
+            )
+        return target
+    if temporal_contract != LEGACY_STAGE_B_TEMPORAL_CONTRACT:
+        raise ContractError(
+            f"unsupported Stage-B temporal contract {temporal_contract!r}"
+        )
+    value = stage_b_frame.get("target")
+    if not reference_resolved:
+        return None
+    return _mapping(value, "stage_b_frame.target")
+
+
+def verify_scan_end_track_bag_binding(
+    track_bag: Path,
+    manifest: Mapping[str, Any],
+    temporal_contract: str,
+) -> dict[str, Any] | None:
+    """Bind a scan-end combined A/B/C track bag to the Stage-B manifest."""
+
+    if temporal_contract == LEGACY_STAGE_B_TEMPORAL_CONTRACT:
+        return None
+    if temporal_contract != SCAN_END_STAGE_B_TEMPORAL_CONTRACT:
+        raise ContractError(
+            f"unsupported Stage-B temporal contract {temporal_contract!r}"
+        )
+    identity = _mapping(manifest.get("result_bag"), "manifest.result_bag")
+    expected_path = identity.get("path")
+    if not isinstance(expected_path, str) or not expected_path:
+        raise ContractError("scan-end manifest result_bag.path is invalid")
+    if track_bag.resolve() != Path(expected_path).resolve():
+        raise ContractError(
+            "scan-end track bag differs from the manifest result bag"
+        )
+    return verify_bag_identity(track_bag, identity)
 
 
 def _finite(value: Any, label: str) -> float:
@@ -1006,6 +1102,9 @@ def evaluate(
     """Build the complete Stage-C metric report from normalized tracks."""
 
     profile = stage_b_contract_profile(contract_name)
+    temporal_contract = stage_b_temporal_contract_name(
+        stage_b_evaluation
+    )
     minimum_tracking_probability = (
         profile.s_meas / profile.s_ref
         if thresholds.minimum_tracking_probability is None
@@ -1164,7 +1263,10 @@ def evaluate(
         window_index = ordinal // profile.frames_per_window
         stamp_ns = int(stage_b_frame["stamp_ns"])
         reference_resolved = bool(stage_b_frame.get("reference_resolved"))
-        target = stage_b_frame.get("target")
+        target = stage_b_target_at_output_time(
+            stage_b_frame,
+            temporal_contract,
+        )
         speed_reference_mps = reference_speeds.get(stamp_ns)
         speed_error_mps: float | None = None
         if speed_reference_mps is not None:
@@ -1873,6 +1975,13 @@ def evaluate(
             "planar_only": True,
             "online_truth_used": False,
             "body_heading_is_not_course": True,
+            "stage_b_temporal_contract": temporal_contract,
+            "track_state_reference_time": (
+                "frame_header_scan_end"
+                if temporal_contract
+                == SCAN_END_STAGE_B_TEMPORAL_CONTRACT
+                else "frame_header"
+            ),
             "velocity_reference": (
                 "offline transponder-derived id=10 "
                 "objects[].velocity.linear.x, aligned by semantic stamp"
@@ -2169,11 +2278,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             stage_b_evaluation,
             contract_name=arguments.contract,
         )
+        temporal_contract = stage_b_temporal_contract_name(
+            stage_b_evaluation
+        )
         direct_speed_reference = read_direct_speed_reference_bag(
             arguments.reference_bag,
             reference_topic=arguments.reference_topic,
         )
         if arguments.track_bag is not None:
+            verify_scan_end_track_bag_binding(
+                arguments.track_bag,
+                manifest,
+                temporal_contract,
+            )
             capture = read_track_bag(
                 arguments.track_bag,
                 track_topic=arguments.track_topic,

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -17,12 +18,18 @@ constexpr double kPi = 3.14159265358979323846;
 
 CvtrMeasurement measurement(double x, double y,
                             std::int32_t source_index = 0,
-                            std::uint32_t point_count = 20U) {
+                            std::uint32_t point_count = 20U,
+                            double time_offset_s = 0.0,
+                            double observed_length_m = 0.0,
+                            double observed_width_m = 0.0) {
   CvtrMeasurement value;
   value.x = x;
   value.y = y;
   value.source_index = source_index;
   value.point_count = point_count;
+  value.observed_length_m = observed_length_m;
+  value.observed_width_m = observed_width_m;
+  value.time_offset_s = time_offset_s;
   return value;
 }
 
@@ -52,6 +59,16 @@ TEST(CvtrTrackerTest, DefaultsMatchPaperTableAndConservativeLibraryGate) {
   EXPECT_DOUBLE_EQ(
       config.association_covariance_log_determinant_weight, 1.0);
   EXPECT_DOUBLE_EQ(config.association_miss_cost_per_iteration, 0.05);
+  EXPECT_FALSE(config.canonical_reportability_enabled);
+  EXPECT_EQ(config.canonical_reportability_required_quality_hits, 8U);
+  EXPECT_EQ(
+      config.canonical_reportability_full_support_minimum_point_count, 30U);
+  EXPECT_EQ(
+      config.canonical_reportability_partial_support_minimum_point_count, 20U);
+  EXPECT_DOUBLE_EQ(
+      config
+          .canonical_reportability_partial_support_minimum_observed_area_m2,
+      1.0);
   EXPECT_EQ(config.bootstrap_minimum_samples, 5U);
   EXPECT_EQ(config.bootstrap_maximum_samples, 64U);
   EXPECT_DOUBLE_EQ(config.bootstrap_minimum_span_s, 0.30);
@@ -119,6 +136,16 @@ TEST(CvtrTrackerTest, RejectsInvalidConfigurationAndMeasurements) {
   config = CvtrTrackerConfig{};
   config.bootstrap_maximum_speed_mps = 0.0;
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_reportability_required_quality_hits = 0U;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_reportability_partial_support_minimum_point_count = 31U;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config
+      .canonical_reportability_partial_support_minimum_observed_area_m2 = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
 
   CvtrTracker tracker;
   auto invalid = measurement(0.0, 0.0);
@@ -127,6 +154,276 @@ TEST(CvtrTrackerTest, RejectsInvalidConfigurationAndMeasurements) {
   invalid = measurement(0.0, 0.0);
   invalid.y = std::numeric_limits<double>::infinity();
   EXPECT_THROW(tracker.step(1.0, {invalid}), std::invalid_argument);
+  invalid = measurement(0.0, 0.0);
+  invalid.time_offset_s =
+      std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(tracker.step(1.0, {invalid}), std::invalid_argument);
+  invalid = measurement(0.0, 0.0);
+  invalid.observed_length_m =
+      std::numeric_limits<double>::infinity();
+  EXPECT_THROW(tracker.step(1.0, {invalid}), std::invalid_argument);
+  invalid = measurement(0.0, 0.0);
+  invalid.observed_width_m = -0.1;
+  EXPECT_THROW(tracker.step(1.0, {invalid}), std::invalid_argument);
+}
+
+TEST(CvtrTrackerTest, MeasurementTimesAreCausalWithOneNanosecondTolerance) {
+  CvtrTracker future;
+  const double just_future =
+      std::nextafter(1.0e-9,
+                     std::numeric_limits<double>::infinity());
+  EXPECT_THROW(
+      future.step(1.0, {measurement(0.0, 0.0, 0, 20U,
+                                    just_future)}),
+      std::invalid_argument);
+  EXPECT_EQ(future.track_count(), 0U);
+  EXPECT_FALSE(future.stamp_s().has_value());
+
+  // A sub-tolerance positive offset is a floating-point boundary artifact:
+  // it is clamped to the frame rather than advancing filter time.
+  const auto clamped_future =
+      future.step(1.0, {measurement(0.0, 0.0, 0, 20U,
+                                    0.5e-9)});
+  EXPECT_EQ(clamped_future.created_tracks, 1U);
+  ASSERT_EQ(future.estimates().size(), 1U);
+  EXPECT_DOUBLE_EQ(future.estimates()[0].stamp_s, 1.0);
+
+  CvtrTracker past;
+  past.step(1.0, {measurement(0.0, 0.0)});
+  const auto clamped_past =
+      past.step(1.1, {measurement(0.0, 0.0, 0, 20U,
+                                  -0.1000000005)});
+  EXPECT_EQ(clamped_past.associations, 1U);
+  EXPECT_DOUBLE_EQ(past.estimates()[0].stamp_s, 1.1);
+
+  CvtrTracker too_old;
+  too_old.step(1.0, {measurement(0.0, 0.0)});
+  EXPECT_THROW(
+      too_old.step(1.1, {measurement(0.0, 0.0, 0, 20U,
+                                     -0.100000002)}),
+      std::invalid_argument);
+  ASSERT_EQ(too_old.estimates().size(), 1U);
+  EXPECT_DOUBLE_EQ(too_old.estimates()[0].stamp_s, 1.0);
+
+  CvtrTracker overflow;
+  EXPECT_THROW(
+      overflow.step(-std::numeric_limits<double>::max(),
+                    {measurement(0.0, 0.0, 0, 20U,
+                                 -std::numeric_limits<double>::max())}),
+      std::invalid_argument);
+}
+
+TEST(CvtrTrackerTest,
+     EpochTimestampAcceptsMeasurementExactlyAtPreviousFrame) {
+  // Regression for epoch-scale double cancellation. The FLOAT32 wire offset
+  // rounds once to exactly -106216840 ns, so this measurement is exactly at
+  // the previous filter state and must not be rejected as stale.
+  constexpr std::int64_t kPreviousStampNs = 1785083901047620282LL;
+  constexpr std::int64_t kFrameDtNs = 106216840LL;
+  constexpr float kWireOffsetS = -0.106216840F;
+  ASSERT_EQ(
+      std::llround(static_cast<double>(kWireOffsetS) * 1.0e9),
+      -kFrameDtNs);
+
+  CvtrTracker tracker;
+  tracker.step_nanoseconds(kPreviousStampNs,
+                           {measurement(0.0, 0.0)});
+  const auto result = tracker.step_nanoseconds(
+      kPreviousStampNs + kFrameDtNs,
+      {measurement(0.0, 0.0, 0, 20U,
+                   static_cast<double>(kWireOffsetS))});
+
+  EXPECT_EQ(result.associations, 1U);
+  EXPECT_EQ(result.created_tracks, 0U);
+  ASSERT_EQ(tracker.stamp_nanoseconds(),
+            kPreviousStampNs + kFrameDtNs);
+  const auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_EQ(tracks[0].stamp_ns, kPreviousStampNs + kFrameDtNs);
+
+  constexpr std::int64_t kPredictionDtNs = 50000000LL;
+  const auto predictions = tracker.predicted_estimates_nanoseconds(
+      kPreviousStampNs + kFrameDtNs + kPredictionDtNs);
+  ASSERT_EQ(predictions.size(), 1U);
+  EXPECT_EQ(predictions[0].stamp_ns,
+            kPreviousStampNs + kFrameDtNs + kPredictionDtNs);
+  EXPECT_EQ(tracker.stamp_nanoseconds(),
+            kPreviousStampNs + kFrameDtNs);
+}
+
+TEST(CvtrTrackerTest, DelayedConstantVelocityMeasurementsReduceFrameError) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 3U;
+  config.elimination_hits = 2U;
+  config.mahalanobis_gate_squared = 100.0;
+  config.measurement_noise_diagonal = {0.05, 0.05};
+  config.point_count_measurement_noise_enabled = false;
+  CvtrTracker synchronous(config);
+  CvtrTracker acquisition_timed(config);
+
+  constexpr double kSpeedMps = 10.0;
+  constexpr double kFramePeriodS = 0.1;
+  constexpr double kAcquisitionDelayS = 0.08;
+  double frame_stamp_s = 0.0;
+  for (std::size_t index = 0U; index < 100U; ++index) {
+    frame_stamp_s =
+        0.1 + kFramePeriodS * static_cast<double>(index);
+    const double acquisition_stamp_s =
+        frame_stamp_s - kAcquisitionDelayS;
+    const double observed_x = kSpeedMps * acquisition_stamp_s;
+    synchronous.step(
+        frame_stamp_s, {measurement(observed_x, 0.0)});
+    acquisition_timed.step(
+        frame_stamp_s,
+        {measurement(observed_x, 0.0, 0, 20U,
+                     -kAcquisitionDelayS)});
+  }
+
+  const auto synchronous_tracks = synchronous.estimates(true);
+  const auto timed_tracks = acquisition_timed.estimates(true);
+  ASSERT_EQ(synchronous_tracks.size(), 1U);
+  ASSERT_EQ(timed_tracks.size(), 1U);
+  const double truth_x = kSpeedMps * frame_stamp_s;
+  const double synchronous_error =
+      std::abs(synchronous_tracks[0].x - truth_x);
+  const double timed_error =
+      std::abs(timed_tracks[0].x - truth_x);
+  EXPECT_LT(timed_error, 0.25);
+  EXPECT_LT(timed_error, 0.4 * synchronous_error);
+  EXPECT_NEAR(timed_tracks[0].speed_mps, kSpeedMps, 0.5);
+  EXPECT_DOUBLE_EQ(timed_tracks[0].stamp_s, frame_stamp_s);
+}
+
+TEST(CvtrTrackerTest,
+     EpochNanosecondDelayedConstantVelocityReducesFrameError) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 3U;
+  config.elimination_hits = 2U;
+  config.mahalanobis_gate_squared = 100.0;
+  config.measurement_noise_diagonal = {0.05, 0.05};
+  config.point_count_measurement_noise_enabled = false;
+  CvtrTracker synchronous(config);
+  CvtrTracker acquisition_timed(config);
+
+  constexpr std::int64_t kEpochNs = 1785083901000000000LL;
+  constexpr std::int64_t kFramePeriodNs = 100000000LL;
+  constexpr float kWireOffsetS = -0.08F;
+  const auto offset_ns = static_cast<std::int64_t>(
+      std::llround(static_cast<double>(kWireOffsetS) * 1.0e9));
+  constexpr double kSpeedMps = 10.0;
+  std::int64_t frame_stamp_ns = kEpochNs;
+  for (std::size_t index = 0U; index < 100U; ++index) {
+    const auto frame_elapsed_ns =
+        static_cast<std::int64_t>(index + 1U) * kFramePeriodNs;
+    frame_stamp_ns = kEpochNs + frame_elapsed_ns;
+    const double acquisition_elapsed_s =
+        static_cast<double>(frame_elapsed_ns + offset_ns) / 1.0e9;
+    const double observed_x = kSpeedMps * acquisition_elapsed_s;
+    synchronous.step_nanoseconds(
+        frame_stamp_ns, {measurement(observed_x, 0.0)});
+    acquisition_timed.step_nanoseconds(
+        frame_stamp_ns,
+        {measurement(observed_x, 0.0, 0, 20U,
+                     static_cast<double>(kWireOffsetS))});
+  }
+
+  const auto synchronous_tracks = synchronous.estimates(true);
+  const auto timed_tracks = acquisition_timed.estimates(true);
+  ASSERT_EQ(synchronous_tracks.size(), 1U);
+  ASSERT_EQ(timed_tracks.size(), 1U);
+  const double truth_x =
+      kSpeedMps *
+      (static_cast<double>(frame_stamp_ns - kEpochNs) / 1.0e9);
+  const double synchronous_error =
+      std::abs(synchronous_tracks[0].x - truth_x);
+  const double timed_error =
+      std::abs(timed_tracks[0].x - truth_x);
+  EXPECT_LT(timed_error, 0.25);
+  EXPECT_LT(timed_error, 0.4 * synchronous_error);
+  EXPECT_NEAR(timed_tracks[0].speed_mps, kSpeedMps, 0.5);
+  EXPECT_EQ(timed_tracks[0].stamp_ns, frame_stamp_ns);
+  EXPECT_EQ(acquisition_timed.stamp_nanoseconds(), frame_stamp_ns);
+}
+
+TEST(CvtrTrackerTest,
+     MixedMeasurementTimesPreserveMultiTrackAssignmentAndLifecycle) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 3U;
+  config.elimination_hits = 2U;
+  config.mahalanobis_gate_squared = 100.0;
+  config.measurement_noise_diagonal = {0.1, 0.1};
+  config.point_count_measurement_noise_enabled = false;
+  CvtrTracker tracker(config);
+
+  constexpr double kFirstSpeedMps = 5.0;
+  constexpr double kSecondSpeedMps = 8.0;
+  constexpr double kFirstDelayS = 0.02;
+  constexpr double kSecondDelayS = 0.08;
+  double frame_stamp_s = 0.0;
+  for (std::size_t index = 0U; index < 12U; ++index) {
+    frame_stamp_s = 0.1 * static_cast<double>(index + 1U);
+    const auto first = measurement(
+        kFirstSpeedMps * (frame_stamp_s - kFirstDelayS), 0.0,
+        static_cast<std::int32_t>(1000U + index), 20U,
+        -kFirstDelayS);
+    const auto second = measurement(
+        kSecondSpeedMps * (frame_stamp_s - kSecondDelayS), 20.0,
+        static_cast<std::int32_t>(2000U + index), 20U,
+        -kSecondDelayS);
+    const auto result =
+        (index % 2U) == 0U
+            ? tracker.step(frame_stamp_s, {first, second})
+            : tracker.step(frame_stamp_s, {second, first});
+    if (index > 0U) {
+      EXPECT_EQ(result.associations, 2U);
+      EXPECT_EQ(result.created_tracks, 0U);
+    }
+  }
+
+  const auto tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), 2U);
+  const auto first =
+      std::find_if(tracks.begin(), tracks.end(),
+                   [](const CvtrTrackEstimate &track) {
+                     return track.y < 10.0;
+                   });
+  const auto second =
+      std::find_if(tracks.begin(), tracks.end(),
+                   [](const CvtrTrackEstimate &track) {
+                     return track.y > 10.0;
+                   });
+  ASSERT_NE(first, tracks.end());
+  ASSERT_NE(second, tracks.end());
+  EXPECT_EQ(first->total_hits, 12U);
+  EXPECT_EQ(second->total_hits, 12U);
+  EXPECT_EQ(first->source_index, 1011);
+  EXPECT_EQ(second->source_index, 2011);
+  EXPECT_TRUE(first->associated_this_iteration);
+  EXPECT_TRUE(second->associated_this_iteration);
+  EXPECT_DOUBLE_EQ(first->stamp_s, frame_stamp_s);
+  EXPECT_DOUBLE_EQ(second->stamp_s, frame_stamp_s);
+  EXPECT_NEAR(first->x, kFirstSpeedMps * frame_stamp_s, 0.5);
+  EXPECT_NEAR(second->x, kSecondSpeedMps * frame_stamp_s, 0.5);
+  EXPECT_NEAR(first->speed_mps, kFirstSpeedMps, 0.75);
+  EXPECT_NEAR(second->speed_mps, kSecondSpeedMps, 0.75);
+}
+
+TEST(CvtrTrackerTest, DelayedBirthIsPredictedToTheCommonFrameStamp) {
+  auto config = CvtrTrackerConfig{};
+  config.initial_speed_mps = 10.0;
+  config.initial_course_rad = 0.0;
+  CvtrTracker tracker(config);
+
+  const auto result =
+      tracker.step(1.0, {measurement(4.0, -2.0, 7, 20U, -0.05)});
+  EXPECT_EQ(result.created_tracks, 1U);
+  const auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_DOUBLE_EQ(tracks[0].stamp_s, 1.0);
+  EXPECT_NEAR(tracks[0].x, 4.5, 1.0e-12);
+  EXPECT_NEAR(tracks[0].y, -2.0, 1.0e-12);
+  EXPECT_EQ(tracks[0].source_index, 7);
+  EXPECT_EQ(tracks[0].age_iterations, 1U);
 }
 
 TEST(CvtrTrackerTest,
@@ -832,6 +1129,110 @@ TEST(CvtrTrackerTest,
   EXPECT_LT(dense.covariance[0U], reference.covariance[0U]);
   EXPECT_LT(reference.covariance[0U], sparse.covariance[0U]);
   EXPECT_NEAR(zero.covariance[0U], sparse.covariance[0U], 1.0e-12);
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalReportabilityUsesExactQualityFormulaAndPermanentLatch) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  config.mahalanobis_gate_squared = 100.0;
+  CvtrTracker tracker(config);
+
+  const std::array<CvtrMeasurement, 10U> samples{{
+      measurement(0.0, 0.0, 0, 30U, 0.0, 0.0, 0.0),
+      measurement(0.1, 0.0, 0, 20U, 0.0, 2.0, 0.5),
+      measurement(0.2, 0.0, 0, 29U, 0.0, 1.0, 0.99),
+      measurement(0.3, 0.0, 0, 19U, 0.0, 100.0, 100.0),
+      measurement(0.4, 0.0, 0, 30U, 0.0, 0.0, 0.0),
+      measurement(0.5, 0.0, 0, 20U, 0.0, 1.0, 1.0),
+      measurement(0.6, 0.0, 0, 30U, 0.0, 0.0, 0.0),
+      measurement(0.7, 0.0, 0, 20U, 0.0, 2.0, 0.5),
+      measurement(0.8, 0.0, 0, 30U, 0.0, 0.0, 0.0),
+      measurement(0.9, 0.0, 0, 20U, 0.0, 1.0, 1.0),
+  }};
+  const std::array<std::size_t, 10U> expected_quality_hits{
+      1U, 2U, 2U, 2U, 3U, 4U, 5U, 6U, 7U, 8U};
+
+  for (std::size_t index = 0U; index < samples.size(); ++index) {
+    const auto stats =
+        tracker.step(0.1 * static_cast<double>(index), {samples[index]});
+    const auto internal = tracker.estimates(false);
+    ASSERT_EQ(internal.size(), 1U);
+    EXPECT_EQ(internal[0].reportability_quality_hits,
+              expected_quality_hits[index]);
+    EXPECT_EQ(internal[0].reportable, index + 1U == samples.size());
+    if (stats.confirmed_tracks == 1U && index + 1U < samples.size()) {
+      EXPECT_TRUE(tracker.estimates(true).empty());
+      EXPECT_TRUE(
+          tracker.predicted_estimates(0.1 * static_cast<double>(index), true)
+              .empty());
+    }
+  }
+
+  ASSERT_EQ(tracker.estimates(true).size(), 1U);
+  ASSERT_EQ(tracker.predicted_estimates(1.0, true).size(), 1U);
+
+  // Reportability is a permanent per-track latch. Low-quality associations
+  // and misses do not revoke it or alter the paper M/N bookkeeping.
+  tracker.step(1.0, {measurement(1.0, 0.0, 0, 1U)});
+  tracker.step(1.1, {});
+  const auto latched = tracker.estimates(false);
+  ASSERT_EQ(latched.size(), 1U);
+  EXPECT_TRUE(latched[0].reportable);
+  EXPECT_EQ(latched[0].reportability_quality_hits, 8U);
+  EXPECT_EQ(tracker.estimates(true).size(), 1U);
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalReportabilityHasNoTrackCountLimitForFourQualityTargets) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  config.mahalanobis_gate_squared = 100.0;
+  CvtrTracker tracker(config);
+
+  CvtrStepStats final_stats;
+  for (std::size_t frame = 0U; frame < 8U; ++frame) {
+    std::vector<CvtrMeasurement> measurements;
+    measurements.reserve(4U);
+    for (std::size_t target = 0U; target < 4U; ++target) {
+      measurements.push_back(measurement(
+          20.0 * static_cast<double>(target) +
+              0.5 * static_cast<double>(frame),
+          5.0 * static_cast<double>(target),
+          static_cast<std::int32_t>(target), 30U));
+    }
+    final_stats =
+        tracker.step(0.1 * static_cast<double>(frame), measurements);
+  }
+
+  EXPECT_EQ(final_stats.confirmed_tracks, 4U);
+  const auto internal = tracker.estimates(false);
+  const auto canonical = tracker.estimates(true);
+  const auto prediction = tracker.predicted_estimates(0.8, true);
+  ASSERT_EQ(internal.size(), 4U);
+  ASSERT_EQ(canonical.size(), 4U);
+  ASSERT_EQ(prediction.size(), 4U);
+  for (const auto &track : internal) {
+    EXPECT_TRUE(track.reportable);
+    EXPECT_EQ(track.reportability_quality_hits, 8U);
+  }
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalReportabilityRejectsFiniteExtentsWhoseAreaOverflows) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  CvtrTracker tracker(config);
+
+  tracker.step(
+      0.0,
+      {measurement(0.0, 0.0, 0, 20U, 0.0,
+                   std::numeric_limits<double>::max(), 2.0)});
+
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_EQ(internal[0].reportability_quality_hits, 0U);
+  EXPECT_FALSE(internal[0].reportable);
 }
 
 TEST(CvtrTrackerTest, AssociationGateAlwaysUsesUnscaledPaperBaseNoise) {

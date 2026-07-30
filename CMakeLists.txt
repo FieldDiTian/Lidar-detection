@@ -653,6 +653,10 @@ if(BUILD_TESTING)
       test/test_stage_c_config.py
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
+    ament_add_pytest_test(test_stage_c_temporal_contract
+      test/test_stage_c_temporal_contract.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
     ament_add_pytest_test(test_stage_c_evaluator
       test/test_stage_c_evaluator.py
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

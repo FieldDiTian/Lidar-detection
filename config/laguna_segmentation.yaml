@@ -28,9 +28,18 @@ laguna_segmentation:
       # No extrapolation. Both sides of every pose bracket must be within this
       # bound or the synchronized set emits a deterministic empty output.
       odom_maximum_side_gap_s: 0.020
+      # A synchronized Laguna revolution is approximately 100 ms. Reject any
+      # merged emitted/retained acquisition interval above 120 ms before
+      # midpoint or motion-bucket arithmetic.
+      maximum_capture_span_s: 0.120
       # Match perception-ws' validated 5 ms motion buckets. Nearest-center
       # selection bounds time quantization to 2.5 ms.
       bucket_width_s: 0.005
+      # Express the deskewed set in base_link at the latest point capture
+      # instant. This keeps the output header/frame geometrically consistent
+      # and makes every per-cluster measurement time causal (<= header stamp)
+      # for the paper's variable-step tracker.
+      reference_time: scan_end
       odom_buffer_s: 5.0
       # ROS-time timeout: pausing a replay does not consume the wait budget.
       odom_wait_timeout_s: 0.100

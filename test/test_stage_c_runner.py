@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import json
+import struct
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -26,8 +29,16 @@ from run_stage_c_windows import (
     EXPECTED_STAGE_B_MANIFEST_RELATIVE_PATH,
     EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
     EXPECTED_WINDOWS,
+    INPUT_TOPIC,
+    LEGACY_DETECTION_POINT_FIELDS,
+    LEGACY_DETECTION_POINT_STEP,
+    LEGACY_TEMPORAL_CONTRACT,
+    SCAN_END_DETECTION_POINT_FIELDS,
+    SCAN_END_DETECTION_POINT_STEP,
+    SCAN_END_TEMPORAL_CONTRACT,
     STAGE_B_CONTRACT_PROFILES,
     ContractError,
+    _pointcloud_schema,
     bag_file_identity,
     build_replay_plan,
     main,
@@ -59,11 +70,53 @@ def load_inputs() -> tuple[dict, dict]:
     )
 
 
+def namespace(**values):
+    return SimpleNamespace(**values)
+
+
+def detection_cloud(
+    *,
+    temporal_contract: str,
+    measurement_time_offset_s: float = -0.05,
+):
+    if temporal_contract == SCAN_END_TEMPORAL_CONTRACT:
+        fields = SCAN_END_DETECTION_POINT_FIELDS
+        point_step = SCAN_END_DETECTION_POINT_STEP
+    else:
+        fields = LEGACY_DETECTION_POINT_FIELDS
+        point_step = LEGACY_DETECTION_POINT_STEP
+    data = bytearray(point_step)
+    if temporal_contract == SCAN_END_TEMPORAL_CONTRACT:
+        struct.pack_into(
+            "<f", data, 80, float(measurement_time_offset_s)
+        )
+    return namespace(
+        header=namespace(frame_id="base_link"),
+        fields=[
+            namespace(
+                name=name,
+                offset=offset,
+                datatype=datatype,
+                count=count,
+            )
+            for name, offset, datatype, count in fields
+        ],
+        is_bigendian=False,
+        height=1,
+        width=1,
+        point_step=point_step,
+        row_step=point_step,
+        data=data,
+        is_dense=True,
+    )
+
+
 def test_frozen_stage_b_contract_is_exact() -> None:
     manifest, evaluation = load_inputs()
     contract = validate_stage_b_contract(manifest, evaluation)
 
     assert contract["contract_profile"] == DEFAULT_STAGE_B_CONTRACT
+    assert contract["temporal_contract"] == LEGACY_TEMPORAL_CONTRACT
     assert contract["evidence_scope"] == "SEALED_ACCEPTANCE_INPUT"
     assert contract["formal_acceptance_eligible"] is True
     assert contract["sets"] == {
@@ -91,6 +144,109 @@ def test_frozen_stage_b_contract_is_exact() -> None:
     assert Path(manifest["result_bag"]["path"]).resolve() == (
         ROOT / EXPECTED_STAGE_B_BAG_RELATIVE_PATH
     ).resolve()
+
+
+def test_profiles_explicitly_bind_their_temporal_wire() -> None:
+    assert STAGE_B_CONTRACT_PROFILES
+    assert STAGE_B_CONTRACT_PROFILES[
+        "online-scan-end5-v1"
+    ].temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+    assert {
+        profile.temporal_contract
+        for name, profile in STAGE_B_CONTRACT_PROFILES.items()
+        if name != "online-scan-end5-v1"
+    } == {LEGACY_TEMPORAL_CONTRACT}
+
+
+def test_pointcloud_schema_uses_selected_profile_without_guessing() -> None:
+    legacy_profile = STAGE_B_CONTRACT_PROFILES[
+        DEFAULT_STAGE_B_CONTRACT
+    ]
+    scan_end_profile = replace(
+        legacy_profile,
+        name="synthetic-scan-end",
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+    )
+    legacy_message = detection_cloud(
+        temporal_contract=LEGACY_TEMPORAL_CONTRACT
+    )
+    scan_end_message = detection_cloud(
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT
+    )
+
+    legacy_schema = _pointcloud_schema(
+        legacy_message,
+        INPUT_TOPIC,
+        profile=legacy_profile,
+    )
+    scan_end_schema = _pointcloud_schema(
+        scan_end_message,
+        INPUT_TOPIC,
+        profile=scan_end_profile,
+    )
+
+    assert legacy_schema["temporal_contract"] == LEGACY_TEMPORAL_CONTRACT
+    assert legacy_schema["point_step"] == LEGACY_DETECTION_POINT_STEP
+    assert len(legacy_schema["fields"]) == 20
+    assert scan_end_schema["temporal_contract"] == (
+        SCAN_END_TEMPORAL_CONTRACT
+    )
+    assert scan_end_schema["point_step"] == SCAN_END_DETECTION_POINT_STEP
+    assert len(scan_end_schema["fields"]) == 21
+    assert scan_end_schema["fields"][-1] == [
+        "measurement_time_offset_s",
+        80,
+        7,
+        1,
+    ]
+    with pytest.raises(ContractError, match="field schema differs"):
+        _pointcloud_schema(
+            scan_end_message,
+            INPUT_TOPIC,
+            profile=legacy_profile,
+        )
+    with pytest.raises(ContractError, match="field schema differs"):
+        _pointcloud_schema(
+            legacy_message,
+            INPUT_TOPIC,
+            profile=scan_end_profile,
+        )
+
+
+@pytest.mark.parametrize(
+    "measurement_time_offset_s",
+    (float("nan"), 1.0e-6, -0.13),
+)
+def test_scan_end_profile_rejects_invalid_measurement_time_offset(
+    measurement_time_offset_s: float,
+) -> None:
+    profile = replace(
+        STAGE_B_CONTRACT_PROFILES[DEFAULT_STAGE_B_CONTRACT],
+        name="synthetic-scan-end",
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+    )
+    message = detection_cloud(
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        measurement_time_offset_s=measurement_time_offset_s,
+    )
+
+    with pytest.raises(ContractError, match="measurement_time_offset_s"):
+        _pointcloud_schema(message, INPUT_TOPIC, profile=profile)
+
+
+def test_scan_end_profile_requires_measurement_time_field_at_offset_80() -> None:
+    profile = replace(
+        STAGE_B_CONTRACT_PROFILES[DEFAULT_STAGE_B_CONTRACT],
+        name="synthetic-scan-end",
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+    )
+    message = detection_cloud(
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT
+    )
+    message.fields[-1].offset = 79
+
+    with pytest.raises(ContractError, match="field schema differs"):
+        _pointcloud_schema(message, INPUT_TOPIC, profile=profile)
 
 
 @pytest.mark.parametrize(
@@ -203,6 +359,14 @@ def test_plan_is_explicitly_not_acceptance() -> None:
     assert plan["capture_completed"] is False
     assert plan["accepted_for_evaluation"] is False
     assert plan["stage_c_accepted"] is False
+    assert (
+        plan["input"]["temporal_contract"]
+        == LEGACY_TEMPORAL_CONTRACT
+    )
+    assert (
+        plan["expected"]["stage_b_temporal_contract"]
+        == LEGACY_TEMPORAL_CONTRACT
+    )
     assert plan["expected"]["frames"] == EXPECTED_FRAMES
     assert (
         plan["expected"]["forward_gap_resets"]

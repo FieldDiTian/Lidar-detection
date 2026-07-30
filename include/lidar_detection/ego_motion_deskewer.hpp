@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include <Eigen/Geometry>
@@ -28,11 +29,27 @@ struct DeskewSensorCloud {
   std::int64_t header_stamp_ns{0};
   Eigen::Isometry3d transform_base_sensor{Eigen::Isometry3d::Identity()};
   std::vector<PointXYZIR> *points{nullptr};
+  /// Optional physical emitted-ray interval relative to header_stamp_ns.
+  /// Runtime perception-ws inputs provide both bounds so scan midpoint/end is
+  /// invariant to no-return and existence-probability filtering. Generic
+  /// callers may omit both bounds to retain point-derived behavior.
+  std::optional<double> minimum_emitted_ray_relative_time_s;
+  std::optional<double> maximum_emitted_ray_relative_time_s;
+};
+
+enum class EgoMotionDeskewReferenceTime {
+  kScanMidpoint,
+  kScanEnd,
 };
 
 struct EgoMotionDeskewConfig {
   /// Each side of every interpolation bracket is bounded independently.
   double maximum_pose_side_gap_s{0.020};
+
+  /// Maximum physical acquisition span across all synchronized sensors.
+  /// Capture bounds are rejected before midpoint and bucket arithmetic when
+  /// their merged span exceeds this fail-closed limit.
+  double maximum_capture_span_s{0.120};
 
   /// Perception-ws-compatible motion-transform bucket width. Each point uses
   /// the nearest bucket center, so the maximum temporal quantization error is
@@ -42,6 +59,14 @@ struct EgoMotionDeskewConfig {
   /// AV-24 static base_link <- cg transform. The Laguna default places cg
   /// 1.248 m forward of the rear-axle base_link origin.
   Eigen::Isometry3d transform_base_cg{Eigen::Isometry3d::Identity()};
+
+  /// Common base_link frame used for the deskewed set. When emitted-ray time
+  /// bounds are supplied, midpoint/end refer to that physical scan interval
+  /// rather than the scene-dependent retained-return interval. Scan end makes
+  /// every retained point time causal relative to the output header and is
+  /// used by Laguna tracking.
+  EgoMotionDeskewReferenceTime reference_time{
+      EgoMotionDeskewReferenceTime::kScanMidpoint};
 };
 
 enum class EgoMotionDeskewFailure {
@@ -63,9 +88,11 @@ struct EgoMotionDeskewResult {
   bool valid{false};
   EgoMotionDeskewFailure failure{EgoMotionDeskewFailure::kNoSensorClouds};
 
+  bool capture_interval_valid{false};
   std::int64_t minimum_capture_stamp_ns{0};
   std::int64_t maximum_capture_stamp_ns{0};
   std::int64_t reference_stamp_ns{0};
+  std::uint64_t capture_span_ns{0U};
 
   double maximum_before_gap_s{std::numeric_limits<double>::infinity()};
   double maximum_after_gap_s{std::numeric_limits<double>::infinity()};
@@ -105,6 +132,9 @@ public:
 
 private:
   EgoMotionDeskewConfig config_;
+  std::int64_t maximum_pose_side_gap_ns_{0};
+  std::int64_t maximum_capture_span_ns_{0};
+  std::int64_t bucket_width_ns_{0};
 };
 
 [[nodiscard]] const char *

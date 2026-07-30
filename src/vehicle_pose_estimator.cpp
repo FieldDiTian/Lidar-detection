@@ -1067,7 +1067,8 @@ VehiclePoseEstimator::estimate(const std::vector<ClusterObservation> &clusters,
       ++result.stats.rejected_too_few_points;
       continue;
     }
-    if (!std::all_of(cluster.points.begin(), cluster.points.end(),
+    if (!std::isfinite(cluster.mean_relative_time_s) ||
+        !std::all_of(cluster.points.begin(), cluster.points.end(),
                      [](const Point3d &point) { return finite(point); })) {
       ++result.stats.rejected_non_finite;
       continue;
@@ -1176,6 +1177,7 @@ VehiclePoseEstimator::estimate(const std::vector<ClusterObservation> &clusters,
 
     VehicleDetection2d detection;
     detection.cluster_label = cluster.label;
+    detection.measurement_time_offset_s = cluster.mean_relative_time_s;
     detection.pose_in_base =
         Pose2d{selected.center.x, selected.center.y, selected.yaw};
     detection.pose_in_map =

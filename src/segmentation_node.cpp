@@ -98,11 +98,13 @@ struct MotionCompensationFrame {
   bool enabled{false};
   bool applied{false};
   bool dropped{false};
+  bool capture_interval_valid{false};
   bool odometry_wait_timed_out{false};
   EgoMotionDeskewFailure failure{EgoMotionDeskewFailure::kNone};
   std::int64_t reference_stamp_ns{0};
   std::int64_t minimum_capture_stamp_ns{0};
   std::int64_t maximum_capture_stamp_ns{0};
+  std::uint64_t capture_span_ns{0U};
   double reference_offset_s{0.0};
   double maximum_before_gap_s{0.0};
   double maximum_after_gap_s{0.0};
@@ -305,8 +307,12 @@ private:
         "motion_compensation.ego_child_frame", "cg");
     odometry_maximum_side_gap_s_ = declare_parameter<double>(
         "motion_compensation.odom_maximum_side_gap_s", 0.020);
+    motion_compensation_maximum_capture_span_s_ = declare_parameter<double>(
+        "motion_compensation.maximum_capture_span_s", 0.120);
     motion_compensation_bucket_width_s_ =
         declare_parameter<double>("motion_compensation.bucket_width_s", 0.005);
+    motion_compensation_reference_time_ = declare_parameter<std::string>(
+        "motion_compensation.reference_time", "scan_midpoint");
     odometry_buffer_s_ =
         declare_parameter<double>("motion_compensation.odom_buffer_s", 5.0);
     odometry_wait_timeout_s_ = declare_parameter<double>(
@@ -318,8 +324,16 @@ private:
       throw std::invalid_argument(
           "motion-compensation topic and frame parameters must not be empty");
     }
+    if (motion_compensation_reference_time_ != "scan_midpoint" &&
+        motion_compensation_reference_time_ != "scan_end") {
+      throw std::invalid_argument(
+          "motion_compensation.reference_time must be scan_midpoint or "
+          "scan_end");
+    }
     if (!std::isfinite(odometry_maximum_side_gap_s_) ||
         odometry_maximum_side_gap_s_ <= 0.0 ||
+        !std::isfinite(motion_compensation_maximum_capture_span_s_) ||
+        motion_compensation_maximum_capture_span_s_ <= 0.0 ||
         !std::isfinite(motion_compensation_bucket_width_s_) ||
         motion_compensation_bucket_width_s_ <= 0.0 ||
         !std::isfinite(odometry_buffer_s_) || odometry_buffer_s_ <= 0.0 ||
@@ -332,7 +346,13 @@ private:
     }
     EgoMotionDeskewConfig deskew_config;
     deskew_config.maximum_pose_side_gap_s = odometry_maximum_side_gap_s_;
+    deskew_config.maximum_capture_span_s =
+        motion_compensation_maximum_capture_span_s_;
     deskew_config.bucket_width_s = motion_compensation_bucket_width_s_;
+    deskew_config.reference_time =
+        motion_compensation_reference_time_ == "scan_end"
+            ? EgoMotionDeskewReferenceTime::kScanEnd
+            : EgoMotionDeskewReferenceTime::kScanMidpoint;
     deskew_config.transform_base_cg = Eigen::Isometry3d::Identity();
     deskew_config.transform_base_cg.translation() =
         Eigen::Vector3d(ego_rear_to_cg_x_m_, 0.0, 0.0);
@@ -946,20 +966,26 @@ private:
         for (std::size_t sensor = 0U; sensor < kSensorCount; ++sensor) {
           deskew_inputs.push_back(DeskewSensorCloud{
               stamp_nanoseconds(*synchronized.clouds[sensor]),
-              sensors_[sensor].transform_base_sensor, &points[sensor]});
+              sensors_[sensor].transform_base_sensor, &points[sensor],
+              adapted[sensor].minimum_emitted_ray_relative_time_s,
+              adapted[sensor].maximum_emitted_ray_relative_time_s});
         }
         auto waited = deskew_with_odometry_wait(deskew_inputs,
                                                 synchronized.received_ros_ns);
         motion.failure = waited.deskew.failure;
+        motion.capture_interval_valid =
+            waited.deskew.capture_interval_valid;
         motion.reference_stamp_ns = waited.deskew.reference_stamp_ns;
         motion.minimum_capture_stamp_ns =
             waited.deskew.minimum_capture_stamp_ns;
         motion.maximum_capture_stamp_ns =
             waited.deskew.maximum_capture_stamp_ns;
+        motion.capture_span_ns = waited.deskew.capture_span_ns;
         motion.reference_offset_s =
             static_cast<double>(
-                motion.reference_stamp_ns -
-                stamp_nanoseconds(*synchronized.clouds[kFront])) /
+                static_cast<long double>(motion.reference_stamp_ns) -
+                static_cast<long double>(
+                    stamp_nanoseconds(*synchronized.clouds[kFront]))) /
             1.0e9;
         motion.maximum_before_gap_s = waited.deskew.maximum_before_gap_s;
         motion.maximum_after_gap_s = waited.deskew.maximum_after_gap_s;
@@ -981,7 +1007,7 @@ private:
         }
         if (!waited.deskew.valid) {
           motion.dropped = true;
-          if (waited.deskew.input_points > 0U) {
+          if (waited.deskew.capture_interval_valid) {
             header.stamp = ros_stamp(waited.deskew.reference_stamp_ns);
           }
           const auto algorithm_finish = std::chrono::steady_clock::now();
@@ -1203,7 +1229,7 @@ private:
   Cloud make_cluster_input_cloud(const MultiSensorMergeResult &merged,
                                  const std_msgs::msg::Header &header) const {
     using sensor_msgs::msg::PointField;
-    constexpr std::uint32_t kPointStep = 16U;
+    constexpr std::uint32_t kPointStep = 20U;
     const auto point_count = static_cast<std::size_t>(std::count_if(
         merged.points.begin(), merged.points.end(),
         [](const MergedPoint &point) { return point.label >= 0; }));
@@ -1217,6 +1243,7 @@ private:
         point_field("y", 4U, PointField::FLOAT32),
         point_field("z", 8U, PointField::FLOAT32),
         point_field("label", 12U, PointField::INT32),
+        point_field("relative_time_s", 16U, PointField::FLOAT32),
     };
     cloud.is_bigendian = false;
     cloud.point_step = kPointStep;
@@ -1234,6 +1261,7 @@ private:
       write_value(output, 4U, static_cast<float>(point.y));
       write_value(output, 8U, static_cast<float>(point.z));
       write_value(output, 12U, point.label);
+      write_value(output, 16U, static_cast<float>(point.relative_time_s));
       ++output_index;
     }
     return cloud;
@@ -1312,13 +1340,19 @@ private:
               count_string(counters.motion_compensation_dropped_sets));
     add_value(status, "motion_compensation_reference_stamp_ns",
               count_string(motion.reference_stamp_ns));
+    add_value(status, "motion_compensation_capture_interval_valid",
+              motion.capture_interval_valid ? "true" : "false");
+    add_value(status, "motion_compensation_reference_time",
+              motion_compensation_reference_time_);
+    add_value(status, "motion_compensation_reference_interval_source",
+              "ALL_FINITE_EMITTED_RAY_TIMESTAMPS_BEFORE_RETURN_FILTERING");
     add_value(status, "motion_compensation_reference_offset_s",
               number_string(motion.reference_offset_s));
     add_value(
         status, "motion_compensation_capture_span_s",
-        number_string(static_cast<double>(motion.maximum_capture_stamp_ns -
-                                          motion.minimum_capture_stamp_ns) /
-                      1.0e9));
+        number_string(static_cast<double>(motion.capture_span_ns) / 1.0e9));
+    add_value(status, "motion_compensation_maximum_capture_span_limit_s",
+              number_string(motion_compensation_maximum_capture_span_s_));
     add_value(status, "motion_compensation_bucket_width_s",
               number_string(motion_compensation_bucket_width_s_));
     add_value(status, "motion_compensation_bucket_count",
@@ -1424,6 +1458,18 @@ private:
                 number_string(adapted[sensor].stats.minimum_relative_time_s));
       add_value(status, prefix + "scan_time_max_s",
                 number_string(adapted[sensor].stats.maximum_relative_time_s));
+      add_value(
+          status, prefix + "emitted_ray_time_min_s",
+          adapted[sensor].minimum_emitted_ray_relative_time_s.has_value()
+              ? number_string(
+                    *adapted[sensor].minimum_emitted_ray_relative_time_s)
+              : "unavailable");
+      add_value(
+          status, prefix + "emitted_ray_time_max_s",
+          adapted[sensor].maximum_emitted_ray_relative_time_s.has_value()
+              ? number_string(
+                    *adapted[sensor].maximum_emitted_ray_relative_time_s)
+              : "unavailable");
       add_value(
           status, prefix + "clusters",
           count_string(sensor_results[sensor].segmentation.stats.clusters));
@@ -1622,7 +1668,9 @@ private:
   bool strict_input_frame_id_{true};
   bool motion_compensation_enabled_{true};
   double odometry_maximum_side_gap_s_{0.020};
+  double motion_compensation_maximum_capture_span_s_{0.120};
   double motion_compensation_bucket_width_s_{0.005};
+  std::string motion_compensation_reference_time_{"scan_midpoint"};
   double odometry_buffer_s_{5.0};
   double odometry_wait_timeout_s_{0.100};
   double ego_rear_to_cg_x_m_{1.248};

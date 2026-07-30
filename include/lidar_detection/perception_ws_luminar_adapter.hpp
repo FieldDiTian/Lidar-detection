@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -25,6 +26,12 @@ struct PerceptionWsLuminarStats {
 
 struct PerceptionWsLuminarResult {
   std::vector<PointXYZIR> points;
+  /// Finite acquisition-time bounds across every emitted decoder record,
+  /// including explicit no-return rays and returns later rejected by the
+  /// existence-probability filter. These bounds make a scan reference
+  /// independent of scene content and filtering.
+  std::optional<double> minimum_emitted_ray_relative_time_s;
+  std::optional<double> maximum_emitted_ray_relative_time_s;
   /// Median elevation per decoded line_index, using every emitted scan ray.
   ///
   /// perception-ws preserves polar metadata on explicit depth-zero no-return

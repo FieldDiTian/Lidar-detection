@@ -23,6 +23,7 @@ import math
 import os
 import shlex
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -40,6 +41,14 @@ from generate_stage_c_tested_source import (
 
 SCHEMA_VERSION = 1
 ARTIFACT_KIND = "stage_c_formal_replay_capture_manifest"
+LEGACY_TEMPORAL_CONTRACT = "legacy-header"
+SCAN_END_TEMPORAL_CONTRACT = "scan-end-offset-v1"
+TEMPORAL_CONTRACTS = (
+    LEGACY_TEMPORAL_CONTRACT,
+    SCAN_END_TEMPORAL_CONTRACT,
+)
+SCAN_END_MAXIMUM_PAST_OFFSET_S = 0.12
+SCAN_END_FUTURE_TOLERANCE_S = 1.0e-9
 
 
 @dataclass(frozen=True)
@@ -61,6 +70,7 @@ class StageBContractProfile:
     s_meas: int
     s_ref_by_window: tuple[int, ...]
     s_meas_by_window: tuple[int, ...]
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT
 
 
 DEFAULT_STAGE_B_CONTRACT = "sealed5-v1"
@@ -68,6 +78,7 @@ STAGE_B_CONTRACT_PROFILES = {
     DEFAULT_STAGE_B_CONTRACT: StageBContractProfile(
         name=DEFAULT_STAGE_B_CONTRACT,
         development_only=False,
+        temporal_contract=LEGACY_TEMPORAL_CONTRACT,
         aggregate_sha256=(
             "209cbbeb195c4674f5d3dfa17568fbfbc"
             "96d2c85a46b7c7140028ccb18b79096"
@@ -97,6 +108,7 @@ STAGE_B_CONTRACT_PROFILES = {
     "ego-dedup5-v1": StageBContractProfile(
         name="ego-dedup5-v1",
         development_only=True,
+        temporal_contract=LEGACY_TEMPORAL_CONTRACT,
         aggregate_sha256=(
             "baf1f8e16bb967e3cf279f42185a6433e"
             "f7cedd40a473e46af4eeeea2a89d188"
@@ -123,9 +135,44 @@ STAGE_B_CONTRACT_PROFILES = {
         s_ref_by_window=(120, 116, 118, 114, 120),
         s_meas_by_window=(120, 9, 33, 111, 119),
     ),
+    "online-scan-end5-v1": StageBContractProfile(
+        name="online-scan-end5-v1",
+        development_only=False,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        aggregate_sha256=(
+            "2d121717aef1b4ceb0c4fb7f59b57278"
+            "c891b09af8c35dd7ce0b4c19470f8158"
+        ),
+        semantic_stamp_sha256=(
+            "3cf43757db50eb936edb2ada561465bcc"
+            "539c535b96c39d09771aae273889101"
+        ),
+        bag_relative_path=(
+            Path("stage_c_artifacts")
+            / "stage_c_live_original_scanend_backend_final_v1"
+        ),
+        manifest_relative_path=Path(
+            "stage_c_artifacts/"
+            "stage_c_live_original_scanend_backend_final_v1_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_c_artifacts/"
+            "stage_c_live_original_scanend_backend_final_v1_"
+            "stage_b_evaluation.json"
+        ),
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=588,
+        s_meas=389,
+        s_ref_by_window=(120, 116, 118, 114, 120),
+        s_meas_by_window=(120, 10, 30, 111, 118),
+    ),
     "development-formal8-v2": StageBContractProfile(
         name="development-formal8-v2",
         development_only=True,
+        temporal_contract=LEGACY_TEMPORAL_CONTRACT,
         aggregate_sha256=(
             "29d368d5dcc2547135d3a07a474e894b"
             "defed138877afdebc0dec647a8c5d4b1"
@@ -158,6 +205,7 @@ STAGE_B_CONTRACT_PROFILES = {
     "development-fresh5-v3": StageBContractProfile(
         name="development-fresh5-v3",
         development_only=True,
+        temporal_contract=LEGACY_TEMPORAL_CONTRACT,
         aggregate_sha256=(
             "ebc52b7650bcc6806fbe6964fd190c22"
             "742261e40b3d5c226d96e0028571f2a6"
@@ -271,7 +319,9 @@ STAMPED_FRAME_TOPICS = (
     DEFAULT_OUTPUT_TOPICS[3],
     DEFAULT_OUTPUT_TOPICS[5],
 )
-DETECTION_POINT_FIELDS = (
+LEGACY_DETECTION_POINT_STEP = 80
+SCAN_END_DETECTION_POINT_STEP = 84
+LEGACY_DETECTION_POINT_FIELDS = (
     ("x", 0, 7, 1),
     ("y", 4, 7, 1),
     ("z", 8, 7, 1),
@@ -293,6 +343,13 @@ DETECTION_POINT_FIELDS = (
     ("track_lateral", 72, 7, 1),
     ("track_half_width", 76, 7, 1),
 )
+SCAN_END_DETECTION_POINT_FIELDS = (
+    *LEGACY_DETECTION_POINT_FIELDS,
+    ("measurement_time_offset_s", 80, 7, 1),
+)
+# Backward-compatible name remains the explicit legacy schema. No reader uses
+# this alias to infer a temporal contract from observed data.
+DETECTION_POINT_FIELDS = LEGACY_DETECTION_POINT_FIELDS
 TRACK_POINT_FIELDS = (
     ("x", 0, 7, 1),
     ("y", 4, 7, 1),
@@ -321,12 +378,26 @@ class ContractError(RuntimeError):
     """Raised when an input cannot satisfy the frozen Stage-C replay contract."""
 
 
+def _detection_wire_contract(
+    temporal_contract: str,
+) -> tuple[int, tuple[tuple[str, int, int, int], ...]]:
+    contract = str(temporal_contract)
+    if contract not in TEMPORAL_CONTRACTS:
+        raise ContractError(
+            f"unsupported Stage-B temporal contract {contract!r}"
+        )
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        return SCAN_END_DETECTION_POINT_STEP, SCAN_END_DETECTION_POINT_FIELDS
+    return LEGACY_DETECTION_POINT_STEP, LEGACY_DETECTION_POINT_FIELDS
+
+
 def stage_b_contract_profile(name: str) -> StageBContractProfile:
     """Resolve an exact allowlisted Stage-B cohort."""
 
     profile = STAGE_B_CONTRACT_PROFILES.get(str(name))
     if profile is None:
         raise ContractError(f"Stage-B contract profile is not allowlisted: {name}")
+    _detection_wire_contract(profile.temporal_contract)
     return profile
 
 
@@ -643,6 +714,7 @@ def validate_stage_b_contract(
 
     return {
         "contract_profile": profile.name,
+        "temporal_contract": profile.temporal_contract,
         "evidence_scope": (
             "DEVELOPMENT_ONLY"
             if profile.development_only
@@ -732,6 +804,7 @@ def build_replay_plan(
             "verified_bag_identity": verified_bag_identity,
             "frame_topic": INPUT_TOPIC,
             "pass_through_topics": list(PASS_THROUGH_TOPICS),
+            "temporal_contract": profile.temporal_contract,
         },
         "expected": {
             "frames": profile.frames,
@@ -739,6 +812,7 @@ def build_replay_plan(
             "frames_per_window": profile.frames_per_window,
             "forward_gap_resets": profile.forward_gap_resets,
             "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+            "stage_b_temporal_contract": profile.temporal_contract,
             "output_topics": list(topics),
         },
         "frozen_sets": contract["sets"],
@@ -938,7 +1012,15 @@ def _stamp_ns(stamp: Any) -> int:
     return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
 
 
-def _pointcloud_schema(message: Any, topic: str) -> dict[str, Any]:
+def _pointcloud_schema(
+    message: Any,
+    topic: str,
+    *,
+    profile: StageBContractProfile,
+) -> dict[str, Any]:
+    detection_point_step, detection_fields = _detection_wire_contract(
+        profile.temporal_contract
+    )
     observed_fields = tuple(
         (
             str(field.name),
@@ -949,13 +1031,15 @@ def _pointcloud_schema(message: Any, topic: str) -> dict[str, Any]:
         for field in message.fields
     )
     if topic == INPUT_TOPIC:
-        expected_fields = DETECTION_POINT_FIELDS
-        expected_point_step = 80
+        expected_fields = detection_fields
+        expected_point_step = detection_point_step
         expected_frame = "base_link"
-    else:
+    elif topic in DEFAULT_OUTPUT_TOPICS[:2]:
         expected_fields = TRACK_POINT_FIELDS
         expected_point_step = 176
         expected_frame = "map"
+    else:
+        raise ContractError(f"{topic} is not a canonical PointCloud2 topic")
     if observed_fields != expected_fields:
         raise ContractError(f"{topic} PointCloud2 field schema differs")
     if (
@@ -969,11 +1053,44 @@ def _pointcloud_schema(message: Any, topic: str) -> dict[str, Any]:
         or not bool(message.is_dense)
     ):
         raise ContractError(f"{topic} PointCloud2 storage contract differs")
-    return {
+    if (
+        topic == INPUT_TOPIC
+        and profile.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+    ):
+        payload = bytes(message.data)
+        for index in range(int(message.width)):
+            offset = index * expected_point_step + 80
+            measurement_time_offset_s = struct.unpack_from(
+                "<f", payload, offset
+            )[0]
+            if not math.isfinite(measurement_time_offset_s):
+                raise ContractError(
+                    "scan-end measurement_time_offset_s must be finite"
+                )
+            if (
+                measurement_time_offset_s
+                > SCAN_END_FUTURE_TOLERANCE_S
+            ):
+                raise ContractError(
+                    "scan-end measurement_time_offset_s is in the future"
+                )
+            if (
+                measurement_time_offset_s
+                < -SCAN_END_MAXIMUM_PAST_OFFSET_S
+                - SCAN_END_FUTURE_TOLERANCE_S
+            ):
+                raise ContractError(
+                    "scan-end measurement_time_offset_s exceeds "
+                    "the maximum past offset"
+                )
+    schema = {
         "frame_id": expected_frame,
         "point_step": expected_point_step,
         "fields": [list(field) for field in expected_fields],
     }
+    if topic == INPUT_TOPIC:
+        schema["temporal_contract"] = profile.temporal_contract
+    return schema
 
 
 def inspect_capture_content(
@@ -1060,7 +1177,11 @@ def inspect_capture_content(
             DEFAULT_OUTPUT_TOPICS[0],
             DEFAULT_OUTPUT_TOPICS[1],
         }:
-            schema = _pointcloud_schema(message, topic)
+            schema = _pointcloud_schema(
+                message,
+                topic,
+                profile=profile,
+            )
             if (
                 topic in pointcloud_schemas
                 and pointcloud_schemas[topic] != schema
@@ -1156,6 +1277,7 @@ def inspect_capture_content(
     return {
         "validated": True,
         "contract_profile": profile.name,
+        "temporal_contract": profile.temporal_contract,
         "evidence_scope": (
             "DEVELOPMENT_ONLY"
             if profile.development_only
@@ -1205,10 +1327,12 @@ def execute_replay(
     profile = stage_b_contract_profile(
         str(plan.get("contract_profile", DEFAULT_STAGE_B_CONTRACT))
     )
+    plan_input = _mapping(plan.get("input"), "plan.input")
     if (
         bool(plan.get("development_only")) != profile.development_only
         or bool(plan.get("formal_acceptance_eligible"))
         == profile.development_only
+        or plan_input.get("temporal_contract") != profile.temporal_contract
     ):
         raise ContractError("Stage-C plan contract-scope markers differ")
     if output_bag.exists():

@@ -975,7 +975,7 @@ private:
       const std_msgs::msg::Header &input_header,
       const std::vector<VehicleDetection2d> &detections) const {
     using sensor_msgs::msg::PointField;
-    constexpr std::uint32_t kPointStep = 80U;
+    constexpr std::uint32_t kPointStep = 84U;
     sensor_msgs::msg::PointCloud2 cloud;
     cloud.header = input_header;
     cloud.header.frame_id = base_frame_;
@@ -1002,6 +1002,7 @@ private:
         point_field("map_support_distance", 68U, PointField::FLOAT32),
         point_field("track_lateral", 72U, PointField::FLOAT32),
         point_field("track_half_width", 76U, PointField::FLOAT32),
+        point_field("measurement_time_offset_s", 80U, PointField::FLOAT32),
     };
     cloud.is_bigendian = false;
     cloud.point_step = kPointStep;
@@ -1038,6 +1039,8 @@ private:
                   static_cast<float>(detection.map_support_distance_m));
       write_value(point, 72U, static_cast<float>(detection.track_lateral_m));
       write_value(point, 76U, static_cast<float>(detection.track_half_width_m));
+      write_value(point, 80U,
+                  static_cast<float>(detection.measurement_time_offset_s));
     }
     return cloud;
   }

@@ -122,8 +122,8 @@ SOURCE_CONTRACTS: dict[str, dict[str, Any]] = {
     "stage_b_pose_evaluator": {
         "path": REPOSITORY_ROOT / "scripts/evaluate_stage_b_pose.py",
         "expected_sha256": (
-            "2b39e2cb6117f4db8e3faf545aaf7321"
-            "4d46edd10693252aeb36f6f7b4626424"
+            "0f5d5988b70dd6238b8ade70c0901289"
+            "e78c0771e858180d0c5eb4327b53aad9"
         ),
         "anchors": {
             "detection_decoder": "def detections_from_cloud(",

@@ -56,6 +56,44 @@ SEGMENTATION_DIAGNOSTIC_TOPIC = (
     "/lidar_detection/segmentation_diagnostics"
 )
 
+LEGACY_TEMPORAL_CONTRACT = "legacy-header"
+SCAN_END_TEMPORAL_CONTRACT = "scan-end-offset-v1"
+TEMPORAL_CONTRACTS = (
+    LEGACY_TEMPORAL_CONTRACT,
+    SCAN_END_TEMPORAL_CONTRACT,
+)
+SCAN_END_MAXIMUM_PAST_OFFSET_S = 0.12
+SCAN_END_FUTURE_TOLERANCE_S = 1.0e-9
+
+# Exact publisher schemas.  The scan-end contract is deliberately the same
+# field-for-field contract consumed by VehicleDetectionMeasurementAdapter.
+_LEGACY_DETECTION_FIELDS = (
+    ("x", 0, 7, 1),
+    ("y", 4, 7, 1),
+    ("z", 8, 7, 1),
+    ("yaw", 12, 7, 1),
+    ("length", 16, 7, 1),
+    ("width", 20, 7, 1),
+    ("map_x", 24, 7, 1),
+    ("map_y", 28, 7, 1),
+    ("map_yaw", 32, 7, 1),
+    ("heading_source", 36, 6, 1),
+    ("cluster_label", 40, 5, 1),
+    ("point_count", 44, 6, 1),
+    ("reference_inliers", 48, 6, 1),
+    ("variance_inliers", 52, 6, 1),
+    ("variance_score", 56, 7, 1),
+    ("observed_length", 60, 7, 1),
+    ("observed_width", 64, 7, 1),
+    ("map_support_distance", 68, 7, 1),
+    ("track_lateral", 72, 7, 1),
+    ("track_half_width", 76, 7, 1),
+)
+_SCAN_END_DETECTION_FIELDS = (
+    *_LEGACY_DETECTION_FIELDS,
+    ("measurement_time_offset_s", 80, 7, 1),
+)
+
 
 @dataclass(frozen=True)
 class Detection:
@@ -76,6 +114,7 @@ class Detection:
     map_support_distance: float = 0.0
     track_lateral: float = 0.0
     track_half_width: float = 0.0
+    measurement_time_offset_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -104,6 +143,7 @@ class Thresholds:
     """
 
     target_max_side_gap_s: float = 0.25
+    measurement_target_max_side_gap_s: float = 0.40
     ego_max_side_gap_s: float = 0.020
     maximum_reference_range_m: float = 100.0
     association_gate_m: float = 5.0
@@ -235,47 +275,70 @@ def wilson_interval(successes: int, total: int) -> tuple[float, float]:
     return (max(0.0, center - radius), min(1.0, center + radius))
 
 
-def _required_detection_fields(cloud: Any) -> dict[str, Any]:
-    fields = {field.name: field for field in cloud.fields}
-    float_fields = {
-        "x",
-        "y",
-        "z",
-        "yaw",
-        "length",
-        "width",
-        "map_x",
-        "map_y",
-        "map_yaw",
-        "variance_score",
-        "observed_length",
-        "observed_width",
-        "map_support_distance",
-        "track_lateral",
-        "track_half_width",
-    }
-    uint_fields = {
-        "heading_source",
-        "point_count",
-        "reference_inliers",
-        "variance_inliers",
-    }
-    required = float_fields | uint_fields | {"cluster_label"}
-    missing = sorted(required - set(fields))
-    if missing:
-        raise RuntimeError(f"detection cloud is missing fields {missing}")
-    for name in float_fields:
-        if int(fields[name].datatype) != 7 or int(fields[name].count) != 1:
-            raise RuntimeError(f"detection {name} must be scalar FLOAT32")
-    for name in uint_fields:
-        if int(fields[name].datatype) != 6 or int(fields[name].count) != 1:
-            raise RuntimeError(f"detection {name} must be scalar UINT32")
+def _validate_temporal_contract(value: str) -> str:
+    contract = str(value)
+    if contract not in TEMPORAL_CONTRACTS:
+        raise ValueError(
+            f"unsupported Stage B temporal contract {contract!r}"
+        )
+    return contract
+
+
+def _validated_scan_end_offset_s(value: Any) -> float:
+    raw_offset_s = float(value)
+    if not math.isfinite(raw_offset_s):
+        raise RuntimeError("measurement_time_offset_s must be finite")
+    if raw_offset_s > SCAN_END_FUTURE_TOLERANCE_S:
+        raise RuntimeError(
+            "scan-end measurement_time_offset_s is in the future"
+        )
     if (
-        int(fields["cluster_label"].datatype) != 5
-        or int(fields["cluster_label"].count) != 1
+        raw_offset_s
+        < -SCAN_END_MAXIMUM_PAST_OFFSET_S
+        - SCAN_END_FUTURE_TOLERANCE_S
     ):
-        raise RuntimeError("detection cluster_label must be scalar INT32")
-    return fields
+        raise RuntimeError(
+            "scan-end measurement_time_offset_s exceeds "
+            "the maximum past offset"
+        )
+    # Match the online tracker: a sub-nanosecond positive boundary value is
+    # numerical tolerance, not a future measurement.
+    return min(0.0, raw_offset_s)
+
+
+def _required_detection_fields(
+    cloud: Any,
+    temporal_contract: str,
+) -> dict[str, Any]:
+    contract = _validate_temporal_contract(temporal_contract)
+    expected_fields = (
+        _SCAN_END_DETECTION_FIELDS
+        if contract == SCAN_END_TEMPORAL_CONTRACT
+        else _LEGACY_DETECTION_FIELDS
+    )
+    expected_point_step = (
+        84 if contract == SCAN_END_TEMPORAL_CONTRACT else 80
+    )
+    actual_fields = [
+        (
+            str(field.name),
+            int(field.offset),
+            int(field.datatype),
+            int(field.count),
+        )
+        for field in cloud.fields
+    ]
+    if actual_fields != list(expected_fields):
+        raise RuntimeError(
+            "detection cloud fields differ from the exact "
+            f"{contract} publisher schema"
+        )
+    if int(cloud.point_step) != expected_point_step:
+        raise RuntimeError(
+            f"{contract} detection point_step must be "
+            f"{expected_point_step}"
+        )
+    return {field.name: field for field in cloud.fields}
 
 
 def ros_uint8(value: Any) -> int:
@@ -288,22 +351,30 @@ def ros_uint8(value: Any) -> int:
     return int(value)
 
 
-def detections_from_cloud(cloud: Any) -> tuple[Detection, ...]:
+def detections_from_cloud(
+    cloud: Any,
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT,
+) -> tuple[Detection, ...]:
+    contract = _validate_temporal_contract(temporal_contract)
     if str(cloud.header.frame_id) != "base_link":
         raise RuntimeError(
             f"detection frame must be base_link, got {cloud.header.frame_id!r}"
         )
-    fields = _required_detection_fields(cloud)
+    fields = _required_detection_fields(cloud, contract)
+    if int(cloud.height) != 1:
+        raise RuntimeError("detection cloud must have height=1")
+    if not bool(cloud.is_dense):
+        raise RuntimeError("detection cloud must retain is_dense=true")
     count = int(cloud.width) * int(cloud.height)
-    if count == 0:
-        return ()
     if bool(cloud.is_bigendian):
         raise RuntimeError("big-endian detection clouds are unsupported")
     if int(cloud.row_step) != int(cloud.point_step) * int(cloud.width):
         raise RuntimeError("detection cloud row padding is unsupported")
     expected = int(cloud.row_step) * int(cloud.height)
-    if len(cloud.data) < expected:
-        raise RuntimeError("detection cloud data is truncated")
+    if len(cloud.data) != expected:
+        raise RuntimeError("detection cloud data size differs")
+    if count == 0:
+        return ()
     names = [
         "x",
         "y",
@@ -324,11 +395,15 @@ def detections_from_cloud(cloud: Any) -> tuple[Detection, ...]:
         "track_lateral",
         "track_half_width",
     ]
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        names.append("measurement_time_offset_s")
     formats = (
         ["<f4"] * 7
         + ["<u4", "<i4", "<u4", "<u4", "<u4"]
         + ["<f4"] * 7
     )
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        formats.append("<f4")
     dtype = np.dtype(
         {
             "names": names,
@@ -343,7 +418,14 @@ def detections_from_cloud(cloud: Any) -> tuple[Detection, ...]:
         values = [float(point[name]) for name in names[:7]]
         diagnostic_values = [
             float(point[name])
-            for name in names[-7:]
+            for name in (
+                "variance_score",
+                "observed_length",
+                "observed_width",
+                "map_support_distance",
+                "track_lateral",
+                "track_half_width",
+            )
         ]
         if not all(
             math.isfinite(value)
@@ -352,6 +434,11 @@ def detections_from_cloud(cloud: Any) -> tuple[Detection, ...]:
             raise RuntimeError("detection cloud contains non-finite pose")
         if abs(values[2]) > 1.0e-6:
             raise RuntimeError("Stage B is 2D but detection z is non-zero")
+        measurement_time_offset_s = 0.0
+        if contract == SCAN_END_TEMPORAL_CONTRACT:
+            measurement_time_offset_s = _validated_scan_end_offset_s(
+                point["measurement_time_offset_s"]
+            )
         output.append(
             Detection(
                 x=values[0],
@@ -373,6 +460,7 @@ def detections_from_cloud(cloud: Any) -> tuple[Detection, ...]:
                 ),
                 track_lateral=float(point["track_lateral"]),
                 track_half_width=float(point["track_half_width"]),
+                measurement_time_offset_s=measurement_time_offset_s,
             )
         )
     return tuple(output)
@@ -380,6 +468,7 @@ def detections_from_cloud(cloud: Any) -> tuple[Detection, ...]:
 
 def read_detection_bag(
     bag: Path,
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT,
 ) -> tuple[
     list[DetectionFrame],
     list[float],
@@ -387,6 +476,7 @@ def read_detection_bag(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
+    contract = _validate_temporal_contract(temporal_contract)
     reader, topic_types, deserialize_message, get_message = _open_reader(bag)
     required = {
         DETECTION_TOPIC: "sensor_msgs/msg/PointCloud2",
@@ -431,7 +521,7 @@ def read_detection_bag(
                 DetectionFrame(
                     stamp_ns=ros_stamp_ns(message.header.stamp),
                     frame_id=str(message.header.frame_id),
-                    detections=detections_from_cloud(message),
+                    detections=detections_from_cloud(message, contract),
                 )
             )
         elif topic in (LATENCY_TOPIC, TOTAL_LATENCY_TOPIC):
@@ -600,7 +690,31 @@ def evaluate(
     vehicle_width_m: float,
     segmentation_diagnostics: Sequence[dict[str, Any]] = (),
     total_latencies_ms: Sequence[float] = (),
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT,
 ) -> dict[str, Any]:
+    contract = _validate_temporal_contract(temporal_contract)
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        if not segmentation_diagnostics:
+            raise RuntimeError(
+                "scan-end Stage B evaluation requires Stage A diagnostics"
+            )
+        final_segmentation_values = segmentation_diagnostics[-1].get(
+            "values"
+        )
+        if not isinstance(final_segmentation_values, dict):
+            raise RuntimeError(
+                "final Stage A diagnostic has no values object"
+            )
+        if (
+            final_segmentation_values.get(
+                "motion_compensation_reference_time"
+            )
+            != "scan_end"
+        ):
+            raise RuntimeError(
+                "scan-end Stage B evaluation requires "
+                "motion_compensation_reference_time=scan_end"
+            )
     frame_reports = []
     rejection_counts: Counter[str] = Counter()
     associated_reports = []
@@ -620,6 +734,9 @@ def evaluate(
     unresolved_x_by_bin: Counter[str] = Counter()
     unresolved_scans_by_bin: defaultdict[str, set[int]] = defaultdict(set)
     heading_sources: Counter[str] = Counter()
+    measurement_target_before_gaps_s: list[float] = []
+    measurement_target_after_gaps_s: list[float] = []
+    measurement_target_extended_gate_uses = 0
     ordered_target_samples = _deduplicate(target_samples)
     ordered_target_stamps = [
         sample.stamp_ns for sample in ordered_target_samples
@@ -657,6 +774,8 @@ def evaluate(
             "eligible": False,
             "rejection_reason": None,
             "target": None,
+            "target_at_header": None,
+            "detection_references": [],
             "geometric_fov_proxy": None,
             "association": None,
             "target_family_count": None,
@@ -692,25 +811,33 @@ def evaluate(
                     unresolved_scans_by_bin[label].add(frame.stamp_ns)
             frame_reports.append(report)
             continue
-        target = target_cg_in_base(
+        target_at_header = target_cg_in_base(
             ego_interp.pose, target_interp.pose, ego_rear_to_cg_x_m
         )
-        target_range = math.hypot(target.x, target.y)
+        target_range = math.hypot(
+            target_at_header.x, target_at_header.y
+        )
         in_fov = vehicle_intersects_union_fov(
-            target,
+            target_at_header,
             vehicle_length_m,
             vehicle_width_m,
             thresholds.maximum_reference_range_m,
         )
-        report["target"] = {
-            "x_m": target.x,
-            "y_m": target.y,
-            "yaw_rad": target.yaw,
+        header_target_report = {
+            "stamp_ns": frame.stamp_ns,
+            "x_m": target_at_header.x,
+            "y_m": target_at_header.y,
+            "yaw_rad": target_at_header.yaw,
             "range_m": target_range,
             "map_x_m": target_interp.pose.x,
             "map_y_m": target_interp.pose.y,
             "map_yaw_rad": target_interp.pose.yaw,
         }
+        # Compatibility: Stage C historically consumes ``target``.  It remains
+        # an exact alias of the explicit scan/header-time target and must never
+        # be replaced with a per-detection measurement-time reference.
+        report["target"] = dict(header_target_report)
+        report["target_at_header"] = dict(header_target_report)
         report["reference_resolved"] = True
         report["reference_in_operating_range"] = (
             target_range <= thresholds.maximum_reference_range_m
@@ -720,9 +847,123 @@ def evaluate(
         # Compatibility: "eligible" now means reference-resolved.  The
         # independent geometric subset is exposed separately.
         report["eligible"] = True
+        detection_reference_poses: list[
+            tuple[int, Pose2, Pose2]
+        ] = []
+        detection_reference_reports: list[dict[str, Any]] = []
+        for detection_index, detection in enumerate(frame.detections):
+            if contract == SCAN_END_TEMPORAL_CONTRACT:
+                applied_offset_s = _validated_scan_end_offset_s(
+                    detection.measurement_time_offset_s
+                )
+                measurement_stamp_ns = frame.stamp_ns + int(
+                    round(applied_offset_s * 1.0e9)
+                )
+                measurement_target_interp = (
+                    _interpolate_ordered_with_side_gate(
+                        ordered_target_samples,
+                        ordered_target_stamps,
+                        measurement_stamp_ns,
+                        thresholds.measurement_target_max_side_gap_s,
+                    )
+                )
+                if measurement_target_interp.pose is None:
+                    raise RuntimeError(
+                        "measurement-time id=10 reference interpolation "
+                        f"failed for frame {frame.stamp_ns}, detection "
+                        f"{detection_index}: "
+                        f"{measurement_target_interp.reason}; "
+                        "before_gap_s="
+                        f"{measurement_target_interp.before_gap_s}, "
+                        "after_gap_s="
+                        f"{measurement_target_interp.after_gap_s}, "
+                        "maximum_side_gap_s="
+                        f"{thresholds.measurement_target_max_side_gap_s}"
+                    )
+                target_at_measurement_map = (
+                    measurement_target_interp.pose
+                )
+                before_gap_s = measurement_target_interp.before_gap_s
+                after_gap_s = measurement_target_interp.after_gap_s
+                if before_gap_s is None or after_gap_s is None:
+                    raise RuntimeError(
+                        "resolved measurement-time interpolation is missing "
+                        "side-gap evidence"
+                    )
+                measurement_target_before_gaps_s.append(before_gap_s)
+                measurement_target_after_gaps_s.append(after_gap_s)
+                used_extended_gate = (
+                    before_gap_s > thresholds.target_max_side_gap_s
+                    or after_gap_s > thresholds.target_max_side_gap_s
+                )
+                measurement_target_extended_gate_uses += int(
+                    used_extended_gate
+                )
+            else:
+                applied_offset_s = 0.0
+                measurement_stamp_ns = frame.stamp_ns
+                target_at_measurement_map = target_interp.pose
+                before_gap_s = target_interp.before_gap_s
+                after_gap_s = target_interp.after_gap_s
+                used_extended_gate = False
+            # Deskewed Stage-A points and Stage-B base coordinates are
+            # expressed in the common header/reference base frame.  Only the
+            # moving target is sampled at measurement time; using ego(t_meas)
+            # here would put the truth into a different coordinate frame.
+            target_at_measurement_base = target_cg_in_base(
+                ego_interp.pose,
+                target_at_measurement_map,
+                ego_rear_to_cg_x_m,
+            )
+            target_measurement_report = {
+                "stamp_ns": measurement_stamp_ns,
+                "x_m": target_at_measurement_base.x,
+                "y_m": target_at_measurement_base.y,
+                "yaw_rad": target_at_measurement_base.yaw,
+                "range_m": math.hypot(
+                    target_at_measurement_base.x,
+                    target_at_measurement_base.y,
+                ),
+                "map_x_m": target_at_measurement_map.x,
+                "map_y_m": target_at_measurement_map.y,
+                "map_yaw_rad": target_at_measurement_map.yaw,
+            }
+            distance = math.hypot(
+                detection.x - target_at_measurement_base.x,
+                detection.y - target_at_measurement_base.y,
+            )
+            detection_reference_poses.append(
+                (
+                    measurement_stamp_ns,
+                    target_at_measurement_base,
+                    target_at_measurement_map,
+                )
+            )
+            detection_reference_reports.append(
+                {
+                    "detection_index": detection_index,
+                    "measurement_time_offset_s": applied_offset_s,
+                    "measurement_stamp_ns": measurement_stamp_ns,
+                    "target_interpolation": {
+                        "before_gap_s": before_gap_s,
+                        "after_gap_s": after_gap_s,
+                        "maximum_side_gap_s": (
+                            thresholds.measurement_target_max_side_gap_s
+                            if contract == SCAN_END_TEMPORAL_CONTRACT
+                            else thresholds.target_max_side_gap_s
+                        ),
+                        "used_measurement_time_extended_gate": (
+                            used_extended_gate
+                        ),
+                    },
+                    "target_at_measurement": target_measurement_report,
+                    "distance_m": distance,
+                }
+            )
+        report["detection_references"] = detection_reference_reports
         distances = [
-            math.hypot(detection.x - target.x, detection.y - target.y)
-            for detection in frame.detections
+            float(reference["distance_m"])
+            for reference in detection_reference_reports
         ]
         nearest_index = (
             min(range(len(distances)), key=distances.__getitem__)
@@ -784,26 +1025,50 @@ def evaluate(
                 distances[nearest_index] if nearest_index is not None else None
             ),
         }
+        if nearest_index is not None:
+            nearest_reference = detection_reference_reports[nearest_index]
+            report["association"].update(
+                {
+                    "measurement_time_offset_s": nearest_reference[
+                        "measurement_time_offset_s"
+                    ],
+                    "measurement_stamp_ns": nearest_reference[
+                        "measurement_stamp_ns"
+                    ],
+                    "target_at_measurement": nearest_reference[
+                        "target_at_measurement"
+                    ],
+                }
+            )
         reference_reports.append(report)
         if in_fov:
             geometric_reports.append(report)
         if associated and nearest_index is not None:
             detection = frame.detections[nearest_index]
-            error_x = detection.x - target.x
-            error_y = detection.y - target.y
+            (
+                _,
+                target_at_measurement_base,
+                target_at_measurement_map,
+            ) = detection_reference_poses[nearest_index]
+            error_x = detection.x - target_at_measurement_base.x
+            error_y = detection.y - target_at_measurement_base.y
             position_error = math.hypot(error_x, error_y)
-            directed_signed_yaw = wrap_angle(detection.yaw - target.yaw)
+            directed_signed_yaw = wrap_angle(
+                detection.yaw - target_at_measurement_base.yaw
+            )
             directed_yaw = abs(directed_signed_yaw)
-            axial_yaw = axial_error(detection.yaw, target.yaw)
-            map_error_x = detection.map_x - target_interp.pose.x
-            map_error_y = detection.map_y - target_interp.pose.y
+            axial_yaw = axial_error(
+                detection.yaw, target_at_measurement_base.yaw
+            )
+            map_error_x = detection.map_x - target_at_measurement_map.x
+            map_error_y = detection.map_y - target_at_measurement_map.y
             map_position_error = math.hypot(map_error_x, map_error_y)
             map_directed_signed_yaw = wrap_angle(
-                detection.map_yaw - target_interp.pose.yaw
+                detection.map_yaw - target_at_measurement_map.yaw
             )
             map_directed_yaw = abs(map_directed_signed_yaw)
             map_axial_yaw = axial_error(
-                detection.map_yaw, target_interp.pose.yaw
+                detection.map_yaw, target_at_measurement_map.yaw
             )
             source = (
                 "REF"
@@ -1298,15 +1563,25 @@ def evaluate(
         fragments = 0
         multiple_frames = 0
         for report in reference_reports:
-            target = report["target"]
             frame = frames_by_stamp[int(report["stamp_ns"])]
+            references = report["detection_references"]
             family_count = sum(
                 math.hypot(
-                    detection.x - float(target["x_m"]),
-                    detection.y - float(target["y_m"]),
+                    detection.x
+                    - float(
+                        references[index]["target_at_measurement"][
+                            "x_m"
+                        ]
+                    ),
+                    detection.y
+                    - float(
+                        references[index]["target_at_measurement"][
+                            "y_m"
+                        ]
+                    ),
                 )
                 <= gate
-                for detection in frame.detections
+                for index, detection in enumerate(frame.detections)
             )
             matched += int(family_count > 0)
             hypotheses += family_count
@@ -1622,6 +1897,71 @@ def evaluate(
         "verdict": "PASS" if not failures else "FAIL",
         "accepted": not failures,
         "independent_ground_truth": False,
+        "temporal_contract": {
+            "name": contract,
+            "frame_header_reference": (
+                "scan_end"
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else "legacy_header"
+            ),
+            "stage_b_truth_time": (
+                "header_plus_per_detection_offset"
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else "frame_header"
+            ),
+            "stage_b_base_frame_ego_time": "frame_header",
+            "stage_c_truth_time": (
+                "frame_header_scan_end"
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else "frame_header"
+            ),
+            "maximum_past_offset_s": (
+                SCAN_END_MAXIMUM_PAST_OFFSET_S
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else 0.0
+            ),
+            "future_tolerance_s": (
+                SCAN_END_FUTURE_TOLERANCE_S
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else 0.0
+            ),
+            "target_header_max_side_gap_s": (
+                thresholds.target_max_side_gap_s
+            ),
+            "measurement_target_max_side_gap_s": (
+                thresholds.measurement_target_max_side_gap_s
+                if contract == SCAN_END_TEMPORAL_CONTRACT
+                else None
+            ),
+            "measurement_target_interpolation": {
+                "samples": len(measurement_target_before_gaps_s),
+                "maximum_before_gap_s": (
+                    max(measurement_target_before_gaps_s)
+                    if measurement_target_before_gaps_s
+                    else None
+                ),
+                "maximum_after_gap_s": (
+                    max(measurement_target_after_gaps_s)
+                    if measurement_target_after_gaps_s
+                    else None
+                ),
+                "maximum_observed_side_gap_s": (
+                    max(
+                        measurement_target_before_gaps_s
+                        + measurement_target_after_gaps_s
+                    )
+                    if measurement_target_before_gaps_s
+                    else None
+                ),
+                "extended_gate_usage_count": (
+                    measurement_target_extended_gate_uses
+                ),
+                "extended_gate_definition": (
+                    "resolved measurement-time interpolation whose before "
+                    "or after side gap exceeds target_header_max_side_gap_s"
+                ),
+            },
+        },
         "reference": {
             "description": (
                 "transponder-derived id=10 target-CG pose proxy; not "
@@ -1648,7 +1988,7 @@ def evaluate(
             },
             "S_ref": {
                 "definition": (
-                    "S_all with valid target id=10 and ego header-time "
+                    "S_all with valid target id=10 and ego frame-header "
                     "interpolation; no FOV, return, or detection-result gate"
                 ),
                 "scans": reference_count,
@@ -1895,10 +2235,28 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--target-max-side-gap-s", type=float, default=0.25
     )
+    parser.add_argument(
+        "--measurement-target-max-side-gap-s",
+        type=float,
+        default=0.40,
+        help=(
+            "independent per-detection id=10 interpolation side-gap gate "
+            "for scan-end-offset-v1; never falls back to header-time truth"
+        ),
+    )
     parser.add_argument("--ego-max-side-gap-s", type=float, default=0.020)
     parser.add_argument("--ego-rear-to-cg-x-m", type=float, default=1.248)
     parser.add_argument("--vehicle-length-m", type=float, default=4.8666334)
     parser.add_argument("--vehicle-width-m", type=float, default=2.0241857)
+    parser.add_argument(
+        "--temporal-contract",
+        choices=TEMPORAL_CONTRACTS,
+        default=LEGACY_TEMPORAL_CONTRACT,
+        help=(
+            "legacy 80-byte header-time detections or strict 84-byte "
+            "scan-end detections with per-object measurement offsets"
+        ),
+    )
     return parser.parse_args()
 
 
@@ -1912,7 +2270,8 @@ def main() -> int:
             diagnostics,
             segmentation_diagnostics,
         ) = read_detection_bag(
-            arguments.detection_bag.resolve()
+            arguments.detection_bag.resolve(),
+            arguments.temporal_contract,
         )
         target_samples, ego_samples = read_truth_samples(
             arguments.reference_bag.resolve(),
@@ -1923,6 +2282,9 @@ def main() -> int:
         thresholds = Thresholds(
             association_gate_m=arguments.association_gate_m,
             target_max_side_gap_s=arguments.target_max_side_gap_s,
+            measurement_target_max_side_gap_s=(
+                arguments.measurement_target_max_side_gap_s
+            ),
             ego_max_side_gap_s=arguments.ego_max_side_gap_s,
         )
         report = evaluate(
@@ -1937,6 +2299,7 @@ def main() -> int:
             arguments.vehicle_width_m,
             segmentation_diagnostics,
             total_latencies,
+            arguments.temporal_contract,
         )
         report["result_binding"] = load_canonical_result_binding(
             arguments.result_manifest,

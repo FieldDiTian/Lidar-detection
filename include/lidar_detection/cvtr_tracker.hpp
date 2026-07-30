@@ -20,9 +20,20 @@ struct CvtrMeasurement {
   double x{0.0};
   double y{0.0};
   std::int32_t source_index{-1};
-  // Stage B cluster support metadata. It changes only the covariance of an
-  // already-associated position update; it is not a classifier or gate.
+  // Stage B cluster support metadata. Point count changes only the covariance
+  // of an already-associated position update. Point count and observed extent
+  // may also contribute to the optional canonical-output reportability latch;
+  // neither changes association, EKF state, M/N lifecycle, or deletion.
   std::uint32_t point_count{0U};
+  double observed_length_m{0.0};
+  double observed_width_m{0.0};
+  // Acquisition time relative to the step frame stamp. The tracker accepts
+  // only causal measurements at or before the frame stamp and always returns
+  // tracks predicted forward to that common frame stamp. Zero preserves the
+  // original frame-synchronous behavior. Upstream code must clamp and
+  // diagnose raw future offsets; the tracker itself rejects them fail-closed
+  // apart from the explicit one-nanosecond causal boundary.
+  double time_offset_s{0.0};
 };
 
 struct CvtrTrackerConfig {
@@ -71,6 +82,28 @@ struct CvtrTrackerConfig {
   std::size_t confirmation_hits{6U};
   std::size_t elimination_hits{5U};
 
+  // Optional project extension for canonical publication only. Internal
+  // association, EKF, M/N confirmation, and deletion remain unchanged.
+  // A measurement contributes one quality hit when
+  //
+  //   point_count >= full_support_minimum_point_count
+  //   OR
+  //   (point_count >= partial_support_minimum_point_count
+  //    AND observed_length_m * observed_width_m
+  //        >= partial_support_minimum_observed_area_m2).
+  //
+  // Once a track accumulates required_quality_hits it is permanently
+  // reportable for the remainder of that track's lifetime. There is no track
+  // count cap and no body-heading, course, class, or truth input.
+  bool canonical_reportability_enabled{false};
+  std::size_t canonical_reportability_required_quality_hits{8U};
+  std::size_t
+      canonical_reportability_full_support_minimum_point_count{30U};
+  std::size_t
+      canonical_reportability_partial_support_minimum_point_count{20U};
+  double
+      canonical_reportability_partial_support_minimum_observed_area_m2{1.0};
+
   // The paper does not publish its initialization covariance. These values
   // are therefore explicit Laguna project parameters, not paper constants.
   std::array<double, 5U> initial_covariance_diagonal{
@@ -104,6 +137,9 @@ struct CvtrTrackerConfig {
 struct CvtrTrackEstimate {
   std::uint32_t id{0U};
   TrackLifecycle lifecycle{TrackLifecycle::kTentative};
+  std::int64_t stamp_ns{0};
+  // Compatibility/display view of stamp_ns. Filter time arithmetic never uses
+  // epoch-scale floating-point seconds.
   double stamp_s{0.0};
   double x{0.0};
   double y{0.0};
@@ -120,6 +156,8 @@ struct CvtrTrackEstimate {
   bool associated_this_iteration{false};
   std::int32_t source_index{-1};
   double innovation_squared{0.0};
+  std::size_t reportability_quality_hits{0U};
+  bool reportable{true};
 };
 
 struct CvtrStepStats {
@@ -147,16 +185,30 @@ class CvtrTracker {
  public:
   explicit CvtrTracker(CvtrTrackerConfig config = {});
 
+  // Compatibility wrapper. Runtime ROS callers must prefer step_nanoseconds()
+  // so the original header stamp enters the filter without epoch-scale
+  // floating-point precision loss.
   CvtrStepStats step(double stamp_s,
                      const std::vector<CvtrMeasurement> &measurements);
+  CvtrStepStats
+  step_nanoseconds(std::int64_t stamp_ns,
+                   const std::vector<CvtrMeasurement> &measurements);
 
-  [[nodiscard]] std::vector<CvtrTrackEstimate> estimates(
-      bool confirmed_only = false) const;
+  // confirmed_only is the canonical publication view: confirmed tracks must
+  // also have satisfied the optional reportability latch. false always
+  // exposes every internal track for all_tracks/debug diagnostics.
+  [[nodiscard]] std::vector<CvtrTrackEstimate>
+  estimates(bool confirmed_only = false) const;
 
   // Predict copies to a publication time without changing association
-  // history or the measurement-time filter state.
+  // history, reportability state, or the measurement-time filter state.
+  // confirmed_only follows the same canonical reportability contract as
+  // estimates().
   [[nodiscard]] std::vector<CvtrTrackEstimate> predicted_estimates(
       double stamp_s, bool confirmed_only = false) const;
+  [[nodiscard]] std::vector<CvtrTrackEstimate>
+  predicted_estimates_nanoseconds(std::int64_t stamp_ns,
+                                  bool confirmed_only = false) const;
 
   void reset();
 
@@ -167,7 +219,14 @@ class CvtrTracker {
     return tracks_.size();
   }
   [[nodiscard]] std::optional<double> stamp_s() const noexcept {
-    return stamp_s_;
+    if (!stamp_ns_.has_value()) {
+      return std::nullopt;
+    }
+    return static_cast<double>(*stamp_ns_) / 1.0e9;
+  }
+  [[nodiscard]] std::optional<std::int64_t>
+  stamp_nanoseconds() const noexcept {
+    return stamp_ns_;
   }
 
  private:
@@ -183,14 +242,14 @@ class CvtrTracker {
 
   struct Track {
     struct InitializationSample {
-      double stamp_s{0.0};
+      std::int64_t stamp_ns{0};
       double x{0.0};
       double y{0.0};
     };
 
     std::uint32_t id{0U};
     TrackLifecycle lifecycle{TrackLifecycle::kTentative};
-    double stamp_s{0.0};
+    std::int64_t stamp_ns{0};
     State state{State::Zero()};
     Covariance covariance{Covariance::Identity()};
     std::deque<bool> association_history;
@@ -202,6 +261,8 @@ class CvtrTracker {
     bool associated_this_iteration{false};
     std::int32_t source_index{-1};
     double innovation_squared{0.0};
+    std::size_t reportability_quality_hits{0U};
+    bool reportable{true};
   };
 
   static double wrap_angle(double angle);
@@ -211,7 +272,7 @@ class CvtrTracker {
 
   void validate_config() const;
   void validate_measurement(const CvtrMeasurement &measurement) const;
-  void predict_track(Track &track, double stamp_s) const;
+  void predict_track(Track &track, std::int64_t stamp_ns) const;
   [[nodiscard]] AssociationMetrics
   association_metrics(const Track &track,
                       const CvtrMeasurement &measurement) const;
@@ -220,12 +281,17 @@ class CvtrTracker {
                               const AssociationMetrics &metrics) const;
   [[nodiscard]] double measurement_update_noise_scale(
       const CvtrMeasurement &measurement) const;
+  [[nodiscard]] bool
+  is_reportability_quality_hit(const CvtrMeasurement &measurement) const;
+  void update_reportability(Track &track,
+                            const CvtrMeasurement &measurement) const;
   void update_track(Track &track, const CvtrMeasurement &measurement,
                     double innovation_squared) const;
   bool try_initialize_kinematics(Track &track) const;
   void canonicalize_speed(Track &track) const;
   void symmetrize_and_validate(Track &track) const;
-  Track make_track(double stamp_s, const CvtrMeasurement &measurement);
+  Track make_track(std::int64_t stamp_ns,
+                   const CvtrMeasurement &measurement);
   CvtrTrackEstimate make_estimate(const Track &track) const;
 
   CvtrTrackerConfig config_;
@@ -234,7 +300,7 @@ class CvtrTracker {
       MeasurementCovariance::Zero()};
   std::vector<Track> tracks_;
   std::uint32_t next_track_id_{1U};
-  std::optional<double> stamp_s_;
+  std::optional<std::int64_t> stamp_ns_;
 };
 
 }  // namespace lidar_detection

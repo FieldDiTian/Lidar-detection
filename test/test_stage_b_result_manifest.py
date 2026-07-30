@@ -16,6 +16,7 @@ from build_stage_b_result_manifest import (
     EXPECTED_FRAMES_PER_WINDOW,
     EXPECTED_TOPICS,
     HEADERLESS_TOPICS,
+    STAGE_C_AUXILIARY_TOPICS,
     canonical_result_binding,
     directory_identity,
     load_canonical_result_binding,
@@ -163,6 +164,30 @@ def test_semantic_contract_allows_known_decimated_visualization_topics():
     assert report["accepted"] is True
     assert report["observed_auxiliary_topics"] == (
         ALLOWED_AUXILIARY_TOPICS
+    )
+
+
+def test_semantic_contract_allows_only_reviewed_combined_stage_c_topics():
+    records, types, _ = fixture_records()
+    types.update(STAGE_C_AUXILIARY_TOPICS)
+
+    report = semantic_contract(records, types)
+
+    assert report["accepted"] is True
+    assert set(report["observed_auxiliary_topics"]) == set(
+        STAGE_C_AUXILIARY_TOPICS
+    )
+
+    wrong_types = dict(types)
+    wrong_types["/lidar_detection/tracked_vehicles"] = (
+        "geometry_msgs/msg/PoseArray"
+    )
+    rejected = semantic_contract(records, wrong_types)
+    assert rejected["accepted"] is False
+    assert any(
+        "/lidar_detection/tracked_vehicles" in failure
+        and "expected auxiliary type" in failure
+        for failure in rejected["failures"]
     )
 
 

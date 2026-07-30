@@ -63,9 +63,10 @@ PointCloud2 exact_stage_b_cloud(std::uint32_t width = 2U) {
       field("map_support_distance", 68U, PointField::FLOAT32),
       field("track_lateral", 72U, PointField::FLOAT32),
       field("track_half_width", 76U, PointField::FLOAT32),
+      field("measurement_time_offset_s", 80U, PointField::FLOAT32),
   };
   cloud.is_bigendian = false;
-  cloud.point_step = 80U;
+  cloud.point_step = 84U;
   cloud.row_step = cloud.point_step * cloud.width;
   cloud.data.resize(cloud.row_step);
   cloud.is_dense = true;
@@ -86,6 +87,12 @@ PointCloud2 exact_stage_b_cloud(std::uint32_t width = 2U) {
     write_value(cloud, index, 40U, static_cast<std::int32_t>(100 + index));
     write_value(cloud, index, 44U,
                 static_cast<std::uint32_t>(20U + index));
+    write_value(cloud, index, 60U,
+                static_cast<float>(2.5 + static_cast<double>(index)));
+    write_value(cloud, index, 64U,
+                static_cast<float>(0.5 + 0.25 * static_cast<double>(index)));
+    write_value(cloud, index, 80U,
+                index == 0U ? -0.04F : 0.0075F);
   }
   return cloud;
 }
@@ -99,10 +106,29 @@ TEST(VehicleDetectionMeasurementAdapter,
   EXPECT_DOUBLE_EQ(measurements[0].y, -2.5);
   EXPECT_EQ(measurements[0].source_index, 0);
   EXPECT_EQ(measurements[0].point_count, 20U);
+  EXPECT_DOUBLE_EQ(measurements[0].observed_length_m, 2.5);
+  EXPECT_DOUBLE_EQ(measurements[0].observed_width_m, 0.5);
+  EXPECT_DOUBLE_EQ(measurements[0].time_offset_s, 0.0);
   EXPECT_DOUBLE_EQ(measurements[1].x, 11.25);
   EXPECT_DOUBLE_EQ(measurements[1].y, -3.5);
   EXPECT_EQ(measurements[1].source_index, 1);
   EXPECT_EQ(measurements[1].point_count, 21U);
+  EXPECT_DOUBLE_EQ(measurements[1].observed_length_m, 3.5);
+  EXPECT_DOUBLE_EQ(measurements[1].observed_width_m, 0.75);
+  EXPECT_DOUBLE_EQ(measurements[1].time_offset_s, 0.0);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     PreservesRawPositiveAndNegativeMeasurementTimingSeparately) {
+  const auto cloud = exact_stage_b_cloud();
+  const auto measurements = VehicleDetectionMeasurementAdapter{}.adapt(cloud);
+  const auto timing =
+      VehicleDetectionMeasurementAdapter{}.adapt_measurement_timing(cloud);
+  ASSERT_EQ(timing.size(), measurements.size());
+  EXPECT_EQ(timing[0].source_index, measurements[0].source_index);
+  EXPECT_NEAR(timing[0].measurement_time_offset_s, -0.04, 1.0e-8);
+  EXPECT_EQ(timing[1].source_index, measurements[1].source_index);
+  EXPECT_NEAR(timing[1].measurement_time_offset_s, 0.0075, 1.0e-8);
 }
 
 TEST(VehicleDetectionMeasurementAdapter,
@@ -151,7 +177,7 @@ TEST(VehicleDetectionMeasurementAdapter,
   const auto measurements = VehicleDetectionMeasurementAdapter{}.adapt(cloud);
   EXPECT_TRUE(measurements.empty());
   EXPECT_EQ(cloud.height, 1U);
-  EXPECT_EQ(cloud.point_step, 80U);
+  EXPECT_EQ(cloud.point_step, 84U);
   EXPECT_EQ(cloud.row_step, 0U);
   EXPECT_TRUE(cloud.data.empty());
 }
@@ -236,7 +262,7 @@ TEST(VehicleDetectionMeasurementAdapter,
 TEST(VehicleDetectionMeasurementAdapter,
      RejectsPointAndRowPaddingAndIncorrectDataSize) {
   auto cloud = exact_stage_b_cloud();
-  cloud.point_step = 84U;
+  cloud.point_step = 88U;
   cloud.row_step = cloud.point_step * cloud.width;
   cloud.data.resize(cloud.row_step);
   EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
@@ -293,6 +319,46 @@ TEST(VehicleDetectionMeasurementAdapter, RejectsNonFiniteMapPositionOnly) {
 
   cloud = exact_stage_b_cloud();
   write_value(cloud, 1U, 28U, std::numeric_limits<float>::infinity());
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     RejectsInvalidObservedExtentSupportMetadata) {
+  auto cloud = exact_stage_b_cloud();
+  write_value(cloud, 0U, 60U,
+              std::numeric_limits<float>::quiet_NaN());
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  write_value(cloud, 0U, 64U, -0.1F);
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  write_value(cloud, 0U, 60U, 0.0F);
+  write_value(cloud, 0U, 64U, 0.0F);
+  const auto measurements =
+      VehicleDetectionMeasurementAdapter{}.adapt(cloud);
+  ASSERT_EQ(measurements.size(), 2U);
+  EXPECT_DOUBLE_EQ(measurements[0].observed_length_m, 0.0);
+  EXPECT_DOUBLE_EQ(measurements[0].observed_width_m, 0.0);
+}
+
+TEST(VehicleDetectionMeasurementAdapter,
+     RejectsNonFiniteMeasurementTimeOffset) {
+  auto cloud = exact_stage_b_cloud();
+  write_value(cloud, 0U, 80U, std::numeric_limits<float>::quiet_NaN());
+  EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
+               std::invalid_argument);
+  EXPECT_THROW(
+      (void)VehicleDetectionMeasurementAdapter{}.adapt_measurement_timing(
+          cloud),
+      std::invalid_argument);
+
+  cloud = exact_stage_b_cloud();
+  write_value(cloud, 1U, 80U, std::numeric_limits<float>::infinity());
   EXPECT_THROW((void)VehicleDetectionMeasurementAdapter{}.adapt(cloud),
                std::invalid_argument);
 }

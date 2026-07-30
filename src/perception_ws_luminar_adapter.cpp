@@ -144,6 +144,24 @@ PerceptionWsLuminarAdapter::adapt(const sensor_msgs::msg::PointCloud2 &cloud,
         static_cast<double>(input.polar_data.elevation.inRadians());
     const auto relative_time_s = read_relative_time(cloud, timestamp, index);
 
+    // The physical scan interval is defined by emitted decoder records, not
+    // by whichever returns survive scene-dependent depth/authenticity
+    // filtering. A finite timestamp remains usable even when the associated
+    // return is a no-return placeholder or has malformed geometry.
+    if (std::isfinite(relative_time_s)) {
+      if (!result.minimum_emitted_ray_relative_time_s.has_value()) {
+        result.minimum_emitted_ray_relative_time_s = relative_time_s;
+        result.maximum_emitted_ray_relative_time_s = relative_time_s;
+      } else {
+        *result.minimum_emitted_ray_relative_time_s =
+            std::min(*result.minimum_emitted_ray_relative_time_s,
+                     relative_time_s);
+        *result.maximum_emitted_ray_relative_time_s =
+            std::max(*result.maximum_emitted_ray_relative_time_s,
+                     relative_time_s);
+      }
+    }
+
     // Explicit depth-zero records still describe a real emitted ray.  Retain
     // their finite line/elevation metadata for stable MEMS layer ordering,
     // while continuing to exclude them from the point cloud below.

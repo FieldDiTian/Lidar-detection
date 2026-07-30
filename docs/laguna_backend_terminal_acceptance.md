@@ -1,0 +1,172 @@
+# Laguna backend terminal acceptance
+
+Date: 2026-07-30
+
+This document covers the backend only. Foxglove, saved layouts, and all other
+frontend work are intentionally outside this acceptance.
+
+## Runtime contract
+
+The accepted run starts the composed Stage A/B/C nodes first, then plays the
+original information MCAP and the existing `perception-ws` decoded three-LiDAR
+bag against the same ROS clock:
+
+- original information:
+  `/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap`
+- decoded LiDAR:
+  `/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded`
+- map:
+  `/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd`
+- map SHA-256:
+  `6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9`
+
+The recorded result MCAP is diagnostic output only. It is never an input to the
+online algorithm.
+
+The online path uses scan-end state time. Stage A carries each retained point's
+capture offset, Stage B carries each detection's mean capture offset, and Stage
+C applies that offset exactly once using integer nanosecond epoch arithmetic.
+Rejected frames do not advance either the sensor-time epoch or the tracker.
+
+## Evidence
+
+Five-window accuracy and latency capture:
+
+`stage_c_artifacts/stage_c_live_original_scanend_backend_final_v1`
+
+- 5 windows x 120 frames = 600 frames
+- every one of the 17 Stage A/B/C output topics has exactly 600 messages
+- input, valid, and output counters are all 600
+- adapter errors: 0
+- processing errors: 0
+- four deliberate inter-window gaps produce exactly four tracker epoch resets
+- result aggregate SHA-256:
+  `2d121717aef1b4ceb0c4fb7f59b57278c891b09af8c35dd7ce0b4c19470f8158`
+- semantic-stamp SHA-256:
+  `3cf43757db50eb936edb2ada561465bcc539c535b96c39d09771aae273889101`
+
+Continuous-flow capture:
+
+`stage_c_artifacts/stage_c_live_original_scanend_backend_continuous60_v1`
+
+- 600 frames over 59.900 s of sensor state time
+- nominal frame interval median: 99.999998 ms
+- frame interval minimum/maximum: 99.997958/100.001198 ms
+- no semantic gap above 150 ms
+- every latency, canonical-track, all-track, and tracking-diagnostic topic has
+  exactly 600 messages
+- maximum wall-arrival gap across those topics: 130.577 ms
+- wall-arrival gaps above 150 ms: 0
+- `/clock` has one 3.942 s startup prefill hold, followed by one uninterrupted
+  62.050 s moving segment
+- moving-clock rate median: 0.999913x
+- moving-clock rate P05/P95: 0.989814x/1.010581x
+- no tracker epoch reset, adapter error, or processing error
+
+## Stage B result
+
+The scan-end Stage B evaluator processed all 600 frames and 1,133 detection
+references without using a header-time fallback. Fourteen references required
+the explicitly bounded sparse-GT extension; the maximum observed side gap was
+0.373719 s under the 0.4 s limit.
+
+- reference frames: 588
+- associated frames: 389
+- near-range recall, `abs(x) <= 40 m`: 164/168 = 0.976190
+- map position error median/P95: 0.869/1.776 m
+- directed yaw error median/P95: 1.224/8.161 deg
+- directed yaw flips: 0
+- Stage B latency mean/median/P95/max: 6.421/6.520/8.965/12.065 ms
+
+The evaluator's only failed check is global recall
+`0.661565 < 0.70`. The paper does not define this 0.70 threshold. The Laguna
+cohort is dominated by far rear observations and contains no labelled
+75--85 m forward samples, so this result is retained as an explicit project
+comparison shortfall rather than hidden by retuning the gate.
+
+An advisory join to the existing raw-return observability audit explains the
+misses: of 194 misses with known raw support, 180 have no target-ROI return and
+five have only one or two points. Thus 185/194 misses cannot meet the
+three-point structural minimum for a planar pose. Conditioned on at least
+three raw target-ROI points, recall is 380/389 = 0.976864. Expanding the
+association gate from 5 m to 8 m recovers only five frames, so the production
+gate is not widened.
+
+Stage B is a candidate layer and intentionally preserves the paper's
+over-segmentation bias. In this capture it has a maximum of nine raw candidates
+in one frame. Those candidates must not be rendered or consumed as final
+vehicles.
+
+## Stage C result
+
+The formal Stage C evaluator accepts the real ROS bag evidence with no
+engineering failures:
+
+- confirmed id=10 track frames: 369
+- paired raw/tracked frames: 349
+- raw position error median/P95: 0.863/1.698 m
+- tracked position error median/P95: 0.606/1.641 m
+- speed absolute error median/P95/max: 0.398/2.044/3.130 m/s
+- consecutive ID switches: 0
+- fragmentations: 0
+- tracking gaps recovered with the same ID: 5
+- Stage C latency mean/median/P95/max:
+  0.122/0.116/0.184/0.282 ms
+- full pipeline latency mean/median/P95/max:
+  28.079/28.583/36.307/41.760 ms
+
+The 28.079 ms value is the direct per-frame sum of Stage A/B/C computation,
+not replay queue residence: synchronization drops, processing-queue drops,
+odometry waits, and Stage B pending overflows are all zero.
+
+The paper's blind-spot persistence effect is present: in the `[-50,-40) m`
+rear bin Stage B has 0/19 detections while Stage C retains 14/19 confirmed
+tracks.
+
+The canonical output target-count histogram over the five-window capture is
+`0:224, 1:96, 2:280`; it never exceeds two for this Laguna scene. This is an
+observed result, not an online count cap. A four-target unit test verifies that
+four physically valid targets remain reportable. When two canonical targets
+are present, their minimum separation is 17.646 m, so there are no close-range
+duplicate final boxes.
+
+The continuous capture has only eight target-count transitions in 595
+within-segment adjacent pairs. Empty target arrays are still published as valid
+frames; they are not dropped messages.
+
+Cybertruck has no ground truth. Tracks outside the id=10 gate therefore remain
+`OPEN_WORLD_UNRESOLVED`; they are not labelled false positives and are never
+suppressed by an online scene-count prior.
+
+## Paper alignment and limits
+
+The implementation follows the paper's dimensional contract:
+
+- Stage A processes 3D points through reversible 2D range/elevation/label
+  images.
+- Stage B estimates the planar fixed rectangle
+  `{x, y, psi, width, length}` from 3D clusters.
+- Stage C is the planar position-only CVTR state
+  `{x, y, speed, course, yaw_rate}`; course is not body heading.
+
+The current Laguna evidence reproduces the paper's tracking trends: lower
+position error after filtering, smooth direct-speed estimates, blind-spot
+persistence, and bounded processing below both the paper's 50 ms reference
+scan latency and this capture's 100 ms scan period. It does not claim a
+complete reproduction of Section V:
+
+- the paper's 26 ms mean was measured on a different Hydra/20 Hz/Xeon setup;
+  this Iris/10 Hz run measures 28.079 ms
+- this cohort has no labelled forward 75--85 m samples
+- Cybertruck has no semantic ground truth, so a semantic false-positive rate
+  is not observable
+- the paper's Stage A TPR/PPV/F1 and benchmark comparisons require a labelled
+  point dataset that is not present in this Laguna capture
+
+## Tests
+
+- backend CTest suite excluding frontend tests: 42/42 passed
+- targeted scene-audit tests: 5/5 passed
+- ASan/UBSan deskew, CVTR, measurement-adapter, and epoch-guard tests: 4/4
+  passed
+- `git diff --check`: passed before commit

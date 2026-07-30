@@ -5,22 +5,30 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from audit_stage_b_wire import (
-    DETECTION_FIELDS,
     DETECTION_POINT_STEP,
+    LEGACY_DETECTION_FIELDS,
+    LEGACY_DETECTION_POINT_STEP,
+    LEGACY_TEMPORAL_CONTRACT,
     MARKER_ADD,
     MARKER_ARROW,
     MARKER_CUBE,
     MARKER_DELETEALL,
     MARKER_LINE_STRIP,
+    SCAN_END_DETECTION_FIELDS,
+    SCAN_END_DETECTION_POINT_STEP,
+    SCAN_END_TEMPORAL_CONTRACT,
     WireAuditState,
     WireConfig,
     build_report,
     finalize_cross_topic_checks,
+    parse_arguments,
     validate_detection_cloud,
     validate_map_pose_array,
     validate_marker_array,
@@ -47,8 +55,16 @@ def detection_cloud(
     z: float = 0.0,
     length: float = 4.8666334,
     width: float = 2.0241857,
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT,
+    measurement_time_offset_s: float = -0.05,
 ):
-    data = bytearray(DETECTION_POINT_STEP)
+    if temporal_contract == SCAN_END_TEMPORAL_CONTRACT:
+        point_step = SCAN_END_DETECTION_POINT_STEP
+        detection_fields = SCAN_END_DETECTION_FIELDS
+    else:
+        point_step = LEGACY_DETECTION_POINT_STEP
+        detection_fields = LEGACY_DETECTION_FIELDS
+    data = bytearray(point_step)
     values = {
         "x": 10.0,
         "y": -2.0,
@@ -70,8 +86,9 @@ def detection_cloud(
         "map_support_distance": 0.1,
         "track_lateral": 0.2,
         "track_half_width": 6.0,
+        "measurement_time_offset_s": measurement_time_offset_s,
     }
-    for name, offset, datatype, _ in DETECTION_FIELDS:
+    for name, offset, datatype, _ in detection_fields:
         if datatype == 7:
             struct.pack_into("<f", data, offset, float(values[name]))
         elif datatype == 6:
@@ -85,7 +102,7 @@ def detection_cloud(
             datatype=datatype,
             count=count,
         )
-        for name, offset, datatype, count in DETECTION_FIELDS
+        for name, offset, datatype, count in detection_fields
     ]
     return namespace(
         header=header(stamp_ns),
@@ -93,8 +110,8 @@ def detection_cloud(
         width=1,
         fields=fields,
         is_bigendian=False,
-        point_step=DETECTION_POINT_STEP,
-        row_step=DETECTION_POINT_STEP,
+        point_step=point_step,
+        row_step=point_step,
         data=data,
         is_dense=True,
     )
@@ -201,6 +218,8 @@ def test_valid_planar_wire_and_marker_pair_is_accepted() -> None:
     report = build_report(config, state)
 
     assert report["accepted"] is True
+    assert report["temporal_contract"]["name"] == LEGACY_TEMPORAL_CONTRACT
+    assert report["expected"]["detection_point_step"] == DETECTION_POINT_STEP
     assert report["topics"]["detections"]["frames"] == 1
     assert report["topics"]["detections"]["points"] == 1
     assert report["topics"]["detections"]["maximum_absolute_z_m"] == 0.0
@@ -254,6 +273,135 @@ def test_detection_schema_checks_reject_wrong_frame_and_point_step() -> None:
     codes = set(state.failures.counts)
     assert "detection_frame_id" in codes
     assert "detection_point_step" in codes
+
+
+def test_scan_end_wire_is_accepted_only_when_explicitly_selected() -> None:
+    config = WireConfig(
+        expected_frames=1,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+    )
+    state = WireAuditState()
+    validate_detection_cloud(
+        detection_cloud(
+            temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+            measurement_time_offset_s=-0.05,
+        ),
+        config,
+        state,
+        sequence=0,
+    )
+    validate_marker_array(valid_marker_array(), config, state, sequence=0)
+    validate_map_pose_array(map_pose_array(), config, state, sequence=0)
+    finalize_cross_topic_checks(config, state)
+    report = build_report(config, state)
+
+    assert report["accepted"] is True
+    assert (
+        report["temporal_contract"]["name"]
+        == SCAN_END_TEMPORAL_CONTRACT
+    )
+    assert (
+        report["expected"]["detection_point_step"]
+        == SCAN_END_DETECTION_POINT_STEP
+    )
+    assert report["expected"]["detection_fields"][-1] == {
+        "name": "measurement_time_offset_s",
+        "offset": 80,
+        "datatype": 7,
+        "count": 1,
+    }
+    observed = report["topics"]["detections"][
+        "measurement_time_offset_s"
+    ]
+    assert observed["minimum"] == pytest.approx(-0.05)
+    assert observed["maximum"] == pytest.approx(-0.05)
+
+
+@pytest.mark.parametrize(
+    ("configured_contract", "cloud_contract"),
+    (
+        (LEGACY_TEMPORAL_CONTRACT, SCAN_END_TEMPORAL_CONTRACT),
+        (SCAN_END_TEMPORAL_CONTRACT, LEGACY_TEMPORAL_CONTRACT),
+    ),
+)
+def test_detection_wire_contract_is_not_inferred_from_point_step(
+    configured_contract: str,
+    cloud_contract: str,
+) -> None:
+    config = WireConfig(
+        expected_frames=1,
+        temporal_contract=configured_contract,
+    )
+    state = WireAuditState()
+    validate_detection_cloud(
+        detection_cloud(temporal_contract=cloud_contract),
+        config,
+        state,
+        sequence=0,
+    )
+
+    assert {
+        "detection_point_step",
+        "detection_field_schema",
+    }.issubset(state.failures.counts)
+
+
+@pytest.mark.parametrize(
+    ("measurement_time_offset_s", "failure_code"),
+    (
+        (
+            float("nan"),
+            "detection_measurement_time_offset_non_finite",
+        ),
+        (1.0e-6, "detection_measurement_time_offset_future"),
+        (-0.13, "detection_measurement_time_offset_too_old"),
+    ),
+)
+def test_scan_end_measurement_time_offset_is_strict(
+    measurement_time_offset_s: float,
+    failure_code: str,
+) -> None:
+    config = WireConfig(
+        expected_frames=1,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+    )
+    state = WireAuditState()
+    validate_detection_cloud(
+        detection_cloud(
+            temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+            measurement_time_offset_s=measurement_time_offset_s,
+        ),
+        config,
+        state,
+        sequence=0,
+    )
+    assert failure_code in state.failures.counts
+
+
+def test_scan_end_measurement_time_field_offset_is_exact() -> None:
+    cloud = detection_cloud(
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT
+    )
+    cloud.fields[-1].offset = 79
+    config = WireConfig(
+        expected_frames=1,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+    )
+    state = WireAuditState()
+    validate_detection_cloud(cloud, config, state, sequence=0)
+
+    assert "detection_field_schema" in state.failures.counts
+
+
+def test_wire_cli_defaults_to_legacy_and_accepts_explicit_scan_end() -> None:
+    required = ["bag", "--result-manifest", "manifest.json"]
+    legacy = parse_arguments(required)
+    scan_end = parse_arguments(
+        [*required, "--temporal-contract", SCAN_END_TEMPORAL_CONTRACT]
+    )
+
+    assert legacy.temporal_contract == LEGACY_TEMPORAL_CONTRACT
+    assert scan_end.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
 
 
 def test_marker_checks_reject_cube_and_nonplanar_geometry() -> None:

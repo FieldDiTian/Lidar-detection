@@ -60,6 +60,13 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
         "covariance_log_determinant_weight": pytest.approx(1.0),
         "miss_cost_per_iteration": pytest.approx(0.05),
     }
+    assert tracker["canonical_reportability"] == {
+        "enabled": True,
+        "required_quality_hits": 8,
+        "full_support_minimum_point_count": 30,
+        "partial_support_minimum_point_count": 20,
+        "partial_support_minimum_observed_area_m2": pytest.approx(1.0),
+    }
     assert tracker["bootstrap_minimum_samples"] == 5
     assert tracker["bootstrap_maximum_samples"] >= 5
     assert tracker["bootstrap_minimum_span_s"] == pytest.approx(0.3)
@@ -80,6 +87,20 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
         "tracker.association_cost.gaussian_likelihood_enabled",
         "tracker.association_cost.covariance_log_determinant_weight",
         "tracker.association_cost.miss_cost_per_iteration",
+        "tracker.canonical_reportability.enabled",
+        "tracker.canonical_reportability.required_quality_hits",
+        (
+            "tracker.canonical_reportability."
+            "full_support_minimum_point_count"
+        ),
+        (
+            "tracker.canonical_reportability."
+            "partial_support_minimum_point_count"
+        ),
+        (
+            "tracker.canonical_reportability."
+            "partial_support_minimum_observed_area_m2"
+        ),
         "tracker.bootstrap_maximum_model_residual_m",
     }.issubset(declared)
     assert not any("heading" in name or "map_yaw" in name for name in declared)
@@ -95,6 +116,24 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     assert '"body_heading_measurement_used", "false"' in node_source
     assert '"cluster_label_used_as_track_id", "false"' in node_source
     assert '"bootstrap_maximum_model_residual_m",' in node_source
+    assert '"canonical_reportability_truth_assisted", "false"' in node_source
+    assert (
+        '"canonical_reportability_track_count_limited", "false"'
+        in node_source
+    )
+    assert '"canonical_reportability_course_used", "false"' in node_source
+    assert (
+        '"canonical_reportability_body_heading_used", "false"'
+        in node_source
+    )
+    assert (
+        "canonical_reportability_quality_hit_contract(tracker_->config())"
+        in node_source
+    )
+    assert (
+        "POINTS_GE_30_OR_POINTS_GE_20_AND_OBSERVED_AREA_GE_1M2"
+        not in node_source
+    )
 
 
 def test_sensor_time_epoch_and_nonmutating_prediction_are_explicit(
@@ -103,6 +142,20 @@ def test_sensor_time_epoch_and_nonmutating_prediction_are_explicit(
     assert parameters["timing"]["maximum_measurement_gap_s"] == pytest.approx(
         0.5
     )
+    assert parameters["timing"]["cluster_mean_measurement_time"] == {
+        "enabled": True,
+        "maximum_absolute_offset_s": pytest.approx(0.12),
+    }
+    assert {
+        "timing.cluster_mean_measurement_time.enabled",
+        "timing.cluster_mean_measurement_time.maximum_absolute_offset_s",
+    }.issubset(_declared_parameters(node_source))
+    assert "apply_measurement_timing" in node_source
+    assert '"measurement_time_source",' in node_source
+    assert '"STAGE_A_CLUSTER_POINT_ARITHMETIC_MEAN"' in node_source
+    assert '"measurement_time_future_policy",' in node_source
+    assert '"REJECT_GT_1NS_CLAMP_BOUNDARY"' in node_source
+    assert '"measurement_time_truth_assisted", "false"' in node_source
     prediction = parameters["prediction"]
     assert prediction == {
         "enabled": True,
@@ -111,6 +164,39 @@ def test_sensor_time_epoch_and_nonmutating_prediction_are_explicit(
     }
     assert "SensorTimeEpochGuard" in node_source
     assert "epoch_update.reset_required" in node_source
+    receive_source = node_source.split(
+        "void receive_detections", maxsplit=1
+    )[1].split("void reset_epoch_dependent_state", maxsplit=1)[0]
+    assert "sensor_time_guard_->observe" not in receive_source
+    assert "sensor_time_guard_->preview(measurement_stamp_ns)" in (
+        receive_source
+    )
+    assert receive_source.index("adapter_.adapt(cloud)") < (
+        receive_source.index(
+            "sensor_time_guard_->preview(measurement_stamp_ns)"
+        )
+    )
+    assert receive_source.count(
+        "sensor_time_guard_->commit(epoch_transaction)"
+    ) == 2
+    reset_step = receive_source.index("next_tracker->step_nanoseconds")
+    first_commit = receive_source.index(
+        "sensor_time_guard_->commit(epoch_transaction)"
+    )
+    ordinary_step = receive_source.index(
+        "tracker_->step_nanoseconds", first_commit
+    )
+    second_commit = receive_source.index(
+        "sensor_time_guard_->commit(epoch_transaction)", ordinary_step
+    )
+    assert reset_step < first_commit
+    assert ordinary_step < second_commit
+    assert "tracker_ = std::move(next_tracker)" in receive_source
+    assert "reset_epoch_dependent_state()" in receive_source
+    reset_source = node_source.split(
+        "void reset_epoch_dependent_state", maxsplit=1
+    )[1].split("void reset_filter_state", maxsplit=1)[0]
+    assert "prediction_horizon_guard_->reset()" in reset_source
     assert "tracker_->predicted_estimates" in node_source
     assert '"prediction_is_non_mutating", "true"' in node_source
     assert '"prediction_output_is_formal_counted", "false"' in node_source
@@ -162,7 +248,8 @@ def test_canonical_and_debug_output_topics_have_separate_contracts(
     assert 'point_field("covariance", 72U, PointField::FLOAT32, 25U)' in (
         node_source
     )
-    assert '"canonical_output_lifecycle", "CONFIRMED_ONLY"' in node_source
+    assert '"canonical_output_lifecycle",' in node_source
+    assert '"CONFIRMED_AND_REPORTABLE"' in node_source
     assert "select_low_latency_tracks(all_tracks)" in node_source
     assert "track.associated_this_iteration" in node_source
     assert '"low_latency_ui_only", "true"' in node_source

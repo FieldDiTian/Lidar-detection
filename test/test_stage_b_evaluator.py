@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import struct
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +42,7 @@ def make_detection(
     map_y: float = 0.0,
     map_yaw_deg: float = 0.0,
     cluster_label: int = 1,
+    measurement_time_offset_s: float = 0.0,
 ) -> Detection:
     return Detection(
         x=x,
@@ -54,6 +56,58 @@ def make_detection(
         point_count=100,
         reference_inliers=100,
         variance_inliers=100,
+        measurement_time_offset_s=measurement_time_offset_s,
+    )
+
+
+def make_detection_cloud(
+    temporal_contract: str,
+    *,
+    measurement_time_offset_s: float = 0.0,
+) -> SimpleNamespace:
+    scan_end = (
+        temporal_contract == stage_b.SCAN_END_TEMPORAL_CONTRACT
+    )
+    expected_fields = (
+        stage_b._SCAN_END_DETECTION_FIELDS
+        if scan_end
+        else stage_b._LEGACY_DETECTION_FIELDS
+    )
+    point_step = 84 if scan_end else 80
+    data = bytearray(point_step)
+    for name, offset, datatype, _ in expected_fields:
+        if datatype == 7:
+            value = (
+                measurement_time_offset_s
+                if name == "measurement_time_offset_s"
+                else 0.0
+            )
+            struct.pack_into("<f", data, offset, value)
+        elif datatype == 6:
+            struct.pack_into("<I", data, offset, 0)
+        elif datatype == 5:
+            struct.pack_into("<i", data, offset, 0)
+    return SimpleNamespace(
+        header=SimpleNamespace(
+            stamp=SimpleNamespace(sec=1, nanosec=0),
+            frame_id="base_link",
+        ),
+        fields=[
+            SimpleNamespace(
+                name=name,
+                offset=offset,
+                datatype=datatype,
+                count=count,
+            )
+            for name, offset, datatype, count in expected_fields
+        ],
+        height=1,
+        width=1,
+        is_bigendian=False,
+        point_step=point_step,
+        row_step=point_step,
+        data=data,
+        is_dense=True,
     )
 
 
@@ -63,17 +117,37 @@ def evaluate_frames(
     ego_samples: list[PoseSample],
     *,
     diagnostics: list[dict[str, object]] | None = None,
+    temporal_contract: str = stage_b.LEGACY_TEMPORAL_CONTRACT,
+    thresholds: Thresholds | None = None,
 ) -> dict[str, object]:
+    segmentation_diagnostics = (
+        [
+            {
+                "values": {
+                    "motion_compensation_reference_time": "scan_end",
+                    "processed_sets": str(len(frames)),
+                    "processing_errors": "0",
+                    "processing_queue_drops": "0",
+                    "sync_drops_total": "0",
+                }
+            }
+        ]
+        if temporal_contract == stage_b.SCAN_END_TEMPORAL_CONTRACT
+        else []
+    )
     return evaluate(
         frames,
         target_samples,
         ego_samples,
         [1.0] * len(frames),
         diagnostics or [],
-        Thresholds(),
+        thresholds or Thresholds(),
         1.248,
         4.8666334,
         2.0241857,
+        segmentation_diagnostics,
+        (),
+        temporal_contract,
     )
 
 
@@ -157,6 +231,61 @@ def test_ros_uint8_accepts_jazzy_byte_and_integer_representations() -> None:
         ros_uint8(b"\x00\x01")
 
 
+def test_detection_cloud_temporal_contracts_are_exact_and_fail_closed(
+) -> None:
+    legacy = stage_b.detections_from_cloud(
+        make_detection_cloud(stage_b.LEGACY_TEMPORAL_CONTRACT),
+        stage_b.LEGACY_TEMPORAL_CONTRACT,
+    )
+    assert legacy[0].measurement_time_offset_s == 0.0
+
+    scan_end_cloud = make_detection_cloud(
+        stage_b.SCAN_END_TEMPORAL_CONTRACT,
+        measurement_time_offset_s=-0.075,
+    )
+    scan_end = stage_b.detections_from_cloud(
+        scan_end_cloud,
+        stage_b.SCAN_END_TEMPORAL_CONTRACT,
+    )
+    assert scan_end[0].measurement_time_offset_s == pytest.approx(-0.075)
+
+    with pytest.raises(RuntimeError, match="fields differ"):
+        stage_b.detections_from_cloud(
+            scan_end_cloud,
+            stage_b.LEGACY_TEMPORAL_CONTRACT,
+        )
+
+    future = make_detection_cloud(
+        stage_b.SCAN_END_TEMPORAL_CONTRACT,
+        measurement_time_offset_s=0.001,
+    )
+    with pytest.raises(RuntimeError, match="future"):
+        stage_b.detections_from_cloud(
+            future,
+            stage_b.SCAN_END_TEMPORAL_CONTRACT,
+        )
+
+    too_old = make_detection_cloud(
+        stage_b.SCAN_END_TEMPORAL_CONTRACT,
+        measurement_time_offset_s=-0.121,
+    )
+    with pytest.raises(RuntimeError, match="maximum past"):
+        stage_b.detections_from_cloud(
+            too_old,
+            stage_b.SCAN_END_TEMPORAL_CONTRACT,
+        )
+
+    wrong_offset = make_detection_cloud(
+        stage_b.SCAN_END_TEMPORAL_CONTRACT
+    )
+    wrong_offset.fields[-1].offset = 76
+    with pytest.raises(RuntimeError, match="fields differ"):
+        stage_b.detections_from_cloud(
+            wrong_offset,
+            stage_b.SCAN_END_TEMPORAL_CONTRACT,
+        )
+
+
 def test_detection_bag_allows_missing_segmentation_diagnostics(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -212,7 +341,9 @@ def test_detection_bag_allows_missing_segmentation_diagnostics(
             None,
         ),
     )
-    monkeypatch.setattr(stage_b, "detections_from_cloud", lambda _: ())
+    monkeypatch.setattr(
+        stage_b, "detections_from_cloud", lambda _cloud, _contract: ()
+    )
 
     frames, latency, total_latency, diagnostics, segmentation = (
         read_detection_bag(tmp_path / "without_segmentation_diagnostics.mcap")
@@ -271,6 +402,215 @@ def test_zero_detection_scan_is_an_all_scan_and_figure11_miss() -> None:
     assert report["signed_x_bins_m"]["[10,20)"]["reference_resolved"] == 1
     assert report["signed_x_bins_m"]["[10,20)"]["matched"] == 0
     assert report["signed_x_bins_m"]["[10,20)"]["recall"] == 0.0
+
+
+def test_scan_end_pose_uses_measurement_target_in_header_ego_frame() -> None:
+    measurement_stamp = 900_000_000
+    header_stamp = 1_000_000_000
+    frame = DetectionFrame(
+        stamp_ns=header_stamp,
+        frame_id="base_link",
+        detections=(
+            make_detection(
+                # target(t_meas)=10, ego(t_header)=5, plus rear->CG 1.248
+                x=6.248,
+                map_x=10.0,
+                measurement_time_offset_s=-0.1,
+            ),
+        ),
+    )
+    report = evaluate_frames(
+        [frame],
+        [
+            PoseSample(measurement_stamp, Pose2(10.0, 0.0, 0.0)),
+            PoseSample(header_stamp, Pose2(11.0, 0.0, 0.0)),
+        ],
+        [
+            PoseSample(measurement_stamp, Pose2(4.0, 0.0, 0.0)),
+            PoseSample(header_stamp, Pose2(5.0, 0.0, 0.0)),
+        ],
+        temporal_contract=stage_b.SCAN_END_TEMPORAL_CONTRACT,
+    )
+
+    frame_report = report["frames"][0]
+    assert frame_report["target"] == frame_report["target_at_header"]
+    assert frame_report["target_at_header"]["stamp_ns"] == header_stamp
+    assert frame_report["target_at_header"]["map_x_m"] == 11.0
+    assert frame_report["target_at_header"]["x_m"] == pytest.approx(7.248)
+    reference = frame_report["detection_references"][0]
+    assert reference["measurement_stamp_ns"] == measurement_stamp
+    assert reference["target_at_measurement"]["map_x_m"] == 10.0
+    assert reference["target_at_measurement"]["x_m"] == pytest.approx(6.248)
+    association = frame_report["association"]
+    assert association["measurement_stamp_ns"] == measurement_stamp
+    assert association["position_error_m"] == pytest.approx(0.0)
+    assert association["map_position_error_m"] == pytest.approx(0.0)
+    assert report["temporal_contract"]["name"] == (
+        stage_b.SCAN_END_TEMPORAL_CONTRACT
+    )
+
+
+def test_scan_end_measurement_target_has_independent_sparse_gate() -> None:
+    header_stamp = 1_000_000_000
+    measurement_stamp = 900_000_000
+    frame = DetectionFrame(
+        stamp_ns=header_stamp,
+        frame_id="base_link",
+        detections=(
+            make_detection(
+                measurement_time_offset_s=-0.1,
+            ),
+        ),
+    )
+    report = evaluate_frames(
+        [frame],
+        [
+            PoseSample(590_000_000, Pose2(10.0, 0.0, 0.0)),
+            PoseSample(950_000_000, Pose2(10.0, 0.0, 0.0)),
+            PoseSample(1_050_000_000, Pose2(10.0, 0.0, 0.0)),
+        ],
+        [PoseSample(header_stamp, Pose2(0.0, 0.0, 0.0))],
+        temporal_contract=stage_b.SCAN_END_TEMPORAL_CONTRACT,
+    )
+
+    assert report["scan_sets"]["S_ref"]["scans"] == 1
+    temporal = report["temporal_contract"]
+    assert temporal["target_header_max_side_gap_s"] == 0.25
+    assert temporal["measurement_target_max_side_gap_s"] == 0.4
+    interpolation = temporal["measurement_target_interpolation"]
+    assert interpolation["samples"] == 1
+    assert interpolation["maximum_observed_side_gap_s"] == pytest.approx(
+        0.31
+    )
+    assert interpolation["extended_gate_usage_count"] == 1
+    reference = report["frames"][0]["detection_references"][0]
+    assert reference["measurement_stamp_ns"] == measurement_stamp
+    assert reference["target_interpolation"] == {
+        "before_gap_s": pytest.approx(0.31),
+        "after_gap_s": pytest.approx(0.05),
+        "maximum_side_gap_s": 0.4,
+        "used_measurement_time_extended_gate": True,
+    }
+
+
+def test_scan_end_header_gate_remains_strictly_independent() -> None:
+    header_stamp = 1_000_000_000
+    report = evaluate_frames(
+        [DetectionFrame(header_stamp, "base_link", ())],
+        [
+            PoseSample(700_000_000, Pose2(10.0, 0.0, 0.0)),
+            PoseSample(1_300_000_000, Pose2(10.0, 0.0, 0.0)),
+        ],
+        [PoseSample(header_stamp, Pose2(0.0, 0.0, 0.0))],
+        temporal_contract=stage_b.SCAN_END_TEMPORAL_CONTRACT,
+    )
+
+    assert report["scan_sets"]["S_ref"]["scans"] == 0
+    assert report["eligibility"]["rejection_counts"] == {
+        "target_side_gap": 1
+    }
+    assert report["temporal_contract"]["target_header_max_side_gap_s"] == 0.25
+
+
+def test_scan_end_measurement_target_fails_closed_beyond_sparse_gate() -> None:
+    header_stamp = 1_000_000_000
+    frame = DetectionFrame(
+        stamp_ns=header_stamp,
+        frame_id="base_link",
+        detections=(
+            make_detection(
+                measurement_time_offset_s=-0.1,
+            ),
+        ),
+    )
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            r"measurement-time id=10 reference interpolation failed.*"
+            r"before_gap_s=0.51.*maximum_side_gap_s=0.4"
+        ),
+    ):
+        evaluate_frames(
+            [frame],
+            [
+                PoseSample(390_000_000, Pose2(10.0, 0.0, 0.0)),
+                PoseSample(950_000_000, Pose2(10.0, 0.0, 0.0)),
+                PoseSample(1_050_000_000, Pose2(10.0, 0.0, 0.0)),
+            ],
+            [PoseSample(header_stamp, Pose2(0.0, 0.0, 0.0))],
+            temporal_contract=stage_b.SCAN_END_TEMPORAL_CONTRACT,
+        )
+
+
+def test_legacy_evaluation_ignores_measurement_target_gate() -> None:
+    header_stamp = 1_000_000_000
+    report = evaluate_frames(
+        [
+            DetectionFrame(
+                header_stamp,
+                "base_link",
+                (make_detection(measurement_time_offset_s=-0.1),),
+            )
+        ],
+        [
+            PoseSample(900_000_000, Pose2(10.0, 0.0, 0.0)),
+            PoseSample(1_100_000_000, Pose2(10.0, 0.0, 0.0)),
+        ],
+        [PoseSample(header_stamp, Pose2(0.0, 0.0, 0.0))],
+        thresholds=Thresholds(measurement_target_max_side_gap_s=1.0e-6),
+    )
+
+    assert report["scan_sets"]["S_ref"]["scans"] == 1
+    assert report["association"]["matched"] == 1
+    assert (
+        report["temporal_contract"]["measurement_target_max_side_gap_s"]
+        is None
+    )
+    assert report["temporal_contract"]["measurement_target_interpolation"][
+        "samples"
+    ] == 0
+    reference = report["frames"][0]["detection_references"][0]
+    assert reference["measurement_time_offset_s"] == 0.0
+    assert reference["target_interpolation"]["maximum_side_gap_s"] == 0.25
+    assert not reference["target_interpolation"][
+        "used_measurement_time_extended_gate"
+    ]
+
+
+def test_scan_end_evaluation_requires_matching_stage_a_diagnostic() -> None:
+    stamp = 1_000_000_000
+    with pytest.raises(
+        RuntimeError,
+        match="requires Stage A diagnostics",
+    ):
+        evaluate(
+            [
+                DetectionFrame(
+                    stamp,
+                    "base_link",
+                    (
+                        make_detection(
+                            measurement_time_offset_s=-0.05
+                        ),
+                    ),
+                )
+            ],
+            [
+                PoseSample(stamp - 50_000_000, Pose2(10.0, 0.0, 0.0)),
+                PoseSample(stamp, Pose2(10.0, 0.0, 0.0)),
+            ],
+            [
+                PoseSample(stamp - 50_000_000, Pose2(0.0, 0.0, 0.0)),
+                PoseSample(stamp, Pose2(0.0, 0.0, 0.0)),
+            ],
+            [1.0],
+            [],
+            Thresholds(),
+            1.248,
+            4.8666334,
+            2.0241857,
+            temporal_contract=stage_b.SCAN_END_TEMPORAL_CONTRACT,
+        )
 
 
 def test_reference_gap_is_unresolved_and_proxy_uses_all_scan_denominator(

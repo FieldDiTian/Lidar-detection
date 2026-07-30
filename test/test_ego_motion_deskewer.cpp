@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -94,6 +96,138 @@ TEST(EgoMotionDeskewer, IdentityMotionPreservesXyzAndAbsoluteTimestamps) {
   }
   EXPECT_NEAR(front[0].relative_time_s, -0.005, 1.0e-12);
   EXPECT_NEAR(front[1].relative_time_s, 0.005, 1.0e-12);
+}
+
+TEST(EgoMotionDeskewer, ScanEndReferenceMakesEveryPointTimeCausal) {
+  EgoMotionDeskewConfig config;
+  config.maximum_pose_side_gap_s = 0.020;
+  config.reference_time = EgoMotionDeskewReferenceTime::kScanEnd;
+  const EgoMotionDeskewer deskewer(config);
+
+  const std::int64_t header = 15 * kSecond;
+  std::vector<PointXYZIR> points{
+      point(10.0, 0.0, 0.0, 0.000),
+      point(9.0, 0.0, 0.0, 0.010),
+  };
+  const std::vector<TimedPose3d> samples{
+      {header, pose(0.0, 0.0, 0.0)},
+      {header + 10'000'000LL, pose(1.0, 0.0, 0.0)},
+  };
+
+  const auto result = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points}}, samples);
+
+  ASSERT_TRUE(result.valid);
+  EXPECT_EQ(result.reference_stamp_ns, header + 10'000'000LL);
+  EXPECT_NEAR(points[0].x, 9.0, 1.0e-12);
+  EXPECT_NEAR(points[1].x, 9.0, 1.0e-12);
+  EXPECT_NEAR(points[0].relative_time_s, -0.010, 1.0e-12);
+  EXPECT_NEAR(points[1].relative_time_s, 0.0, 1.0e-12);
+}
+
+TEST(EgoMotionDeskewer,
+     ScanEndUsesEmittedRayBoundsAfterTrailingNoReturnFiltering) {
+  EgoMotionDeskewConfig config;
+  config.maximum_pose_side_gap_s = 0.020;
+  config.reference_time = EgoMotionDeskewReferenceTime::kScanEnd;
+  const EgoMotionDeskewer deskewer(config);
+
+  const std::int64_t header = 16 * kSecond;
+  std::vector<PointXYZIR> retained_returns{
+      point(10.0, 0.0, 0.0, 0.000),
+      point(9.0, 0.0, 0.0, 0.010),
+  };
+  const std::vector<TimedPose3d> samples{
+      {header, pose(0.0, 0.0, 0.0)},
+      {header + 10'000'000LL, pose(1.0, 0.0, 0.0)},
+      {header + 20'000'000LL, pose(2.0, 0.0, 0.0)},
+  };
+
+  const auto result = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &retained_returns, 0.0,
+        0.020}},
+      samples);
+
+  ASSERT_TRUE(result.valid);
+  EXPECT_EQ(result.maximum_capture_stamp_ns, header + 20'000'000LL);
+  EXPECT_EQ(result.reference_stamp_ns, header + 20'000'000LL);
+  EXPECT_NEAR(retained_returns[0].x, 8.0, 1.0e-12);
+  EXPECT_NEAR(retained_returns[1].x, 8.0, 1.0e-12);
+  EXPECT_NEAR(retained_returns[0].relative_time_s, -0.020, 1.0e-12);
+  EXPECT_NEAR(retained_returns[1].relative_time_s, -0.010, 1.0e-12);
+}
+
+TEST(EgoMotionDeskewer,
+     EmptyRetainedCloudPreservesPhysicalScanEndReference) {
+  EgoMotionDeskewConfig config;
+  config.reference_time = EgoMotionDeskewReferenceTime::kScanEnd;
+  const EgoMotionDeskewer deskewer(config);
+
+  const std::int64_t header = 17 * kSecond;
+  std::vector<PointXYZIR> no_retained_returns;
+  const auto result = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &no_retained_returns, 0.0,
+        0.100}},
+      {});
+
+  EXPECT_FALSE(result.valid);
+  EXPECT_EQ(result.failure, EgoMotionDeskewFailure::kNoPoints);
+  EXPECT_EQ(result.input_points, 0U);
+  EXPECT_TRUE(result.capture_interval_valid);
+  EXPECT_EQ(result.minimum_capture_stamp_ns, header);
+  EXPECT_EQ(result.maximum_capture_stamp_ns, header + 100'000'000LL);
+  EXPECT_EQ(result.capture_span_ns, 100'000'000U);
+  EXPECT_EQ(result.reference_stamp_ns, header + 100'000'000LL);
+}
+
+TEST(EgoMotionDeskewer, RejectsFiniteRelativeTimeOutsideInt64Nanoseconds) {
+  EgoMotionDeskewConfig config;
+  const EgoMotionDeskewer deskewer(config);
+  std::vector<PointXYZIR> points{
+      point(1.0, 0.0, 0.0, std::ldexp(1.0, 63) / 1.0e9)};
+
+  ASSERT_TRUE(std::isfinite(points.front().relative_time_s));
+  const auto result = deskewer.deskew(
+      {{0, Eigen::Isometry3d::Identity(), &points}}, {});
+
+  EXPECT_FALSE(result.valid);
+  EXPECT_EQ(result.failure, EgoMotionDeskewFailure::kTimestampOverflow);
+  EXPECT_FALSE(result.capture_interval_valid);
+}
+
+TEST(EgoMotionDeskewer, RejectsCaptureSpanAboveConfiguredMaximum) {
+  EgoMotionDeskewConfig config;
+  config.maximum_capture_span_s = 0.120;
+  const EgoMotionDeskewer deskewer(config);
+  const std::int64_t header = 18 * kSecond;
+  std::vector<PointXYZIR> points{
+      point(1.0, 0.0, 0.0, 0.0),
+      point(1.0, 0.0, 0.0, 0.120000001),
+  };
+  const auto original = points;
+
+  const auto result = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points}}, {});
+
+  EXPECT_FALSE(result.valid);
+  EXPECT_EQ(result.failure, EgoMotionDeskewFailure::kInvalidRelativeTime);
+  EXPECT_FALSE(result.capture_interval_valid);
+  EXPECT_EQ(result.deskewed_points, 0U);
+  EXPECT_DOUBLE_EQ(points.back().relative_time_s,
+                   original.back().relative_time_s);
+}
+
+TEST(EgoMotionDeskewer, RejectsInvalidMaximumCaptureSpanConfiguration) {
+  EgoMotionDeskewConfig config;
+  config.maximum_capture_span_s = 0.0;
+  EXPECT_THROW(EgoMotionDeskewer{config}, std::invalid_argument);
+
+  config.maximum_capture_span_s =
+      std::numeric_limits<double>::infinity();
+  EXPECT_THROW(EgoMotionDeskewer{config}, std::invalid_argument);
+
+  config.maximum_capture_span_s = std::ldexp(1.0, 63) / 1.0e9;
+  EXPECT_THROW(EgoMotionDeskewer{config}, std::invalid_argument);
 }
 
 TEST(EgoMotionDeskewer, PureTranslationAlignsOneStaticWorldPoint) {
@@ -221,6 +355,34 @@ TEST(EgoMotionDeskewer, RejectsUnbracketedCaptureWithoutPartialOutput) {
   EXPECT_DOUBLE_EQ(points.front().x, original.front().x);
   EXPECT_DOUBLE_EQ(points.front().relative_time_s,
                    original.front().relative_time_s);
+}
+
+TEST(EgoMotionDeskewer, RejectsInvalidOrInconsistentEmittedRayBounds) {
+  EgoMotionDeskewConfig config;
+  const EgoMotionDeskewer deskewer(config);
+  const std::int64_t header = 55 * kSecond;
+  std::vector<PointXYZIR> points{point(1.0, 0.0, 0.0, 0.010)};
+  const auto samples =
+      stationary_samples(header, header + 30'000'000LL);
+
+  auto result = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points, 0.0,
+        std::nullopt}},
+      samples);
+  EXPECT_FALSE(result.valid);
+  EXPECT_EQ(result.failure, EgoMotionDeskewFailure::kInvalidRelativeTime);
+
+  result = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points, 0.020, 0.005}},
+      samples);
+  EXPECT_FALSE(result.valid);
+  EXPECT_EQ(result.failure, EgoMotionDeskewFailure::kInvalidRelativeTime);
+
+  result = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points, 0.020, 0.030}},
+      samples);
+  EXPECT_FALSE(result.valid);
+  EXPECT_EQ(result.failure, EgoMotionDeskewFailure::kInvalidRelativeTime);
 }
 
 TEST(EgoMotionDeskewer, RejectsEitherInterpolationSideBeyondTwentyMs) {

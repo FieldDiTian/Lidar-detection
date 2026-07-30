@@ -824,9 +824,13 @@ def read_stage_b_inputs(
     association_gate_m: float,
 ) -> tuple[list[SceneFrame], list[ReferenceFrame], dict[str, Any]]:
     from evaluate_stage_b_pose import read_detection_bag
+    from evaluate_stage_c_tracking import stage_b_temporal_contract_name
 
-    frames, _, _, _, _ = read_detection_bag(artifact.resolve())
     evaluation = _load_json(evaluation_path.resolve())
+    temporal_contract = stage_b_temporal_contract_name(evaluation)
+    frames, _, _, _, _ = read_detection_bag(
+        artifact.resolve(), temporal_contract
+    )
     normalized = normalize_stage_b_records(
         frames, evaluation, association_gate_m=association_gate_m
     )

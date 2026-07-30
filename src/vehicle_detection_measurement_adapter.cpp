@@ -17,7 +17,7 @@ namespace {
 using PointCloud2 = sensor_msgs::msg::PointCloud2;
 using PointField = sensor_msgs::msg::PointField;
 
-constexpr std::uint32_t kStageBPointStep = 80U;
+constexpr std::uint32_t kStageBPointStep = 84U;
 constexpr std::uint32_t kBaseXOffset = 0U;
 constexpr std::uint32_t kBaseYOffset = 4U;
 constexpr std::uint32_t kLengthOffset = 16U;
@@ -26,6 +26,9 @@ constexpr std::uint32_t kMapXOffset = 24U;
 constexpr std::uint32_t kMapYOffset = 28U;
 constexpr std::uint32_t kMapYawOffset = 32U;
 constexpr std::uint32_t kPointCountOffset = 44U;
+constexpr std::uint32_t kObservedLengthOffset = 60U;
+constexpr std::uint32_t kObservedWidthOffset = 64U;
+constexpr std::uint32_t kMeasurementTimeOffset = 80U;
 constexpr std::uint32_t kNanosecondsPerSecond = 1000000000U;
 
 struct ExpectedField {
@@ -38,7 +41,7 @@ struct ExpectedField {
 // VehicleDetectionNode::make_detection_cloud(), rather than a permissive
 // search for two conveniently named fields. A Stage B wire change must be
 // reviewed explicitly before it can silently affect Stage C.
-constexpr std::array<ExpectedField, 20U> kExpectedFields{{
+constexpr std::array<ExpectedField, 21U> kExpectedFields{{
     {"x", 0U, PointField::FLOAT32},
     {"y", 4U, PointField::FLOAT32},
     {"z", 8U, PointField::FLOAT32},
@@ -59,6 +62,8 @@ constexpr std::array<ExpectedField, 20U> kExpectedFields{{
     {"map_support_distance", 68U, PointField::FLOAT32},
     {"track_lateral", 72U, PointField::FLOAT32},
     {"track_half_width", 76U, PointField::FLOAT32},
+    {"measurement_time_offset_s", kMeasurementTimeOffset,
+     PointField::FLOAT32},
 }};
 
 template <typename Value>
@@ -87,7 +92,7 @@ void validate_schema_and_storage(const PointCloud2 &cloud) {
   }
   if (cloud.point_step != kStageBPointStep) {
     throw std::invalid_argument(
-        "Stage B vehicle detection point_step must equal 80 bytes");
+        "Stage B vehicle detection point_step must equal 84 bytes");
   }
   if (cloud.fields.size() != kExpectedFields.size()) {
     throw std::invalid_argument(
@@ -168,14 +173,59 @@ VehicleDetectionMeasurementAdapter::adapt(const PointCloud2 &cloud) const {
         static_cast<double>(read_value<float>(point, kMapYOffset));
     const auto point_count =
         read_value<std::uint32_t>(point, kPointCountOffset);
-    if (!std::isfinite(map_x) || !std::isfinite(map_y)) {
+    const auto observed_length_m = static_cast<double>(
+        read_value<float>(point, kObservedLengthOffset));
+    const auto observed_width_m = static_cast<double>(
+        read_value<float>(point, kObservedWidthOffset));
+    const auto measurement_time_offset_s = static_cast<double>(
+        read_value<float>(point, kMeasurementTimeOffset));
+    if (!std::isfinite(map_x) || !std::isfinite(map_y) ||
+        !std::isfinite(observed_length_m) ||
+        !std::isfinite(observed_width_m) || observed_length_m < 0.0 ||
+        observed_width_m < 0.0) {
       throw std::invalid_argument(
-          "Stage B vehicle detection contains non-finite map_x/map_y");
+          "Stage B vehicle detection contains invalid map position or "
+          "observed extent");
     }
-    measurements.push_back(CvtrMeasurement{
-        map_x, map_y, static_cast<std::int32_t>(index), point_count});
+    if (!std::isfinite(measurement_time_offset_s)) {
+      throw std::invalid_argument(
+          "Stage B vehicle detection contains non-finite "
+          "measurement_time_offset_s");
+    }
+    CvtrMeasurement measurement;
+    measurement.x = map_x;
+    measurement.y = map_y;
+    measurement.source_index = static_cast<std::int32_t>(index);
+    measurement.point_count = point_count;
+    measurement.observed_length_m = observed_length_m;
+    measurement.observed_width_m = observed_width_m;
+    measurements.push_back(measurement);
   }
   return measurements;
+}
+
+std::vector<VehicleDetectionMeasurementTiming>
+VehicleDetectionMeasurementAdapter::adapt_measurement_timing(
+    const PointCloud2 &cloud) const {
+  (void)stamp_nanoseconds(cloud);
+  validate_schema_and_storage(cloud);
+
+  std::vector<VehicleDetectionMeasurementTiming> timing;
+  timing.reserve(static_cast<std::size_t>(cloud.width));
+  for (std::size_t index = 0U; index < cloud.width; ++index) {
+    const auto *point =
+        cloud.data.data() + index * static_cast<std::size_t>(kStageBPointStep);
+    const auto measurement_time_offset_s = static_cast<double>(
+        read_value<float>(point, kMeasurementTimeOffset));
+    if (!std::isfinite(measurement_time_offset_s)) {
+      throw std::invalid_argument(
+          "Stage B vehicle detection contains non-finite "
+          "measurement_time_offset_s");
+    }
+    timing.push_back(VehicleDetectionMeasurementTiming{
+        static_cast<std::int32_t>(index), measurement_time_offset_s});
+  }
+  return timing;
 }
 
 std::vector<StableUiTargetDetectionMetadata>

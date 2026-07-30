@@ -159,6 +159,10 @@ TEST(PerceptionWsLuminarAdapter,
   EXPECT_EQ(result.stats.maximum_ring, 3U);
   EXPECT_DOUBLE_EQ(result.stats.minimum_relative_time_s, 0.0);
   EXPECT_DOUBLE_EQ(result.stats.maximum_relative_time_s, 0.0);
+  ASSERT_TRUE(result.minimum_emitted_ray_relative_time_s.has_value());
+  ASSERT_TRUE(result.maximum_emitted_ray_relative_time_s.has_value());
+  EXPECT_DOUBLE_EQ(*result.minimum_emitted_ray_relative_time_s, 0.0);
+  EXPECT_DOUBLE_EQ(*result.maximum_emitted_ray_relative_time_s, 0.099);
   ASSERT_EQ(result.layer_median_elevation_rad.size(), 6U);
   EXPECT_TRUE(std::isnan(result.layer_median_elevation_rad[0U]));
   EXPECT_NEAR(result.layer_median_elevation_rad[3U], 0.1, 1.0e-6);
@@ -188,6 +192,10 @@ TEST(PerceptionWsLuminarAdapter,
                 result.stats.zero_or_negative_depth_points +
                 result.stats.non_finite_points +
                 result.stats.rejected_existence_probability_points);
+  ASSERT_TRUE(result.minimum_emitted_ray_relative_time_s.has_value());
+  ASSERT_TRUE(result.maximum_emitted_ray_relative_time_s.has_value());
+  EXPECT_DOUBLE_EQ(*result.minimum_emitted_ray_relative_time_s, 0.0);
+  EXPECT_DOUBLE_EQ(*result.maximum_emitted_ray_relative_time_s, 0.02);
 
   // The accepted return, the SDK-rejected return, and the explicit no-return
   // ray all retain finite elevation metadata. Their median is 0.2 rad.

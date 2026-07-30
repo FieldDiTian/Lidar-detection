@@ -260,6 +260,7 @@ def test_laguna_motion_compensation_contract(parameters):
     assert motion["ego_rear_to_cg_x_m"] == pytest.approx(1.248)
     assert motion["odom_maximum_side_gap_s"] == pytest.approx(0.020)
     assert motion["bucket_width_s"] == pytest.approx(0.005)
+    assert motion["reference_time"] == "scan_end"
     assert motion["odom_buffer_s"] >= 5.0
     assert motion["odom_wait_timeout_s"] == pytest.approx(0.100)
 
