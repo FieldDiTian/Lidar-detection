@@ -100,6 +100,14 @@ void CvtrTracker::validate_config() const {
     throw std::invalid_argument(
         "Mahalanobis squared gate must be finite and positive");
   }
+  if (!std::isfinite(
+          config_.association_covariance_log_determinant_weight) ||
+      config_.association_covariance_log_determinant_weight < 0.0 ||
+      !std::isfinite(config_.association_miss_cost_per_iteration) ||
+      config_.association_miss_cost_per_iteration < 0.0) {
+    throw std::invalid_argument(
+        "association likelihood weights must be finite and nonnegative");
+  }
   if (config_.management_window == 0U ||
       config_.confirmation_hits == 0U ||
       config_.elimination_hits == 0U) {
@@ -155,9 +163,11 @@ void CvtrTracker::validate_config() const {
   if (!finite_positive(config_.bootstrap_minimum_dt_s) ||
       config_.bootstrap_minimum_dt_s >
           config_.bootstrap_maximum_sample_gap_s ||
+      !std::isfinite(config_.bootstrap_maximum_model_residual_m) ||
+      config_.bootstrap_maximum_model_residual_m < 0.0 ||
       !finite_positive(config_.bootstrap_maximum_speed_mps)) {
     throw std::invalid_argument(
-        "bootstrap time and speed parameters must be finite and positive");
+        "bootstrap time, residual, and speed parameters are invalid");
   }
 }
 
@@ -249,7 +259,7 @@ void CvtrTracker::predict_track(Track &track, double stamp_s) const {
   symmetrize_and_validate(track);
 }
 
-double CvtrTracker::innovation_squared(
+CvtrTracker::AssociationMetrics CvtrTracker::association_metrics(
     const Track &track, const CvtrMeasurement &measurement) const {
   MeasurementVector innovation;
   innovation << measurement.x - track.state(0),
@@ -272,7 +282,44 @@ double CvtrTracker::innovation_squared(
   if (!std::isfinite(distance) || distance < -1.0e-9) {
     throw std::runtime_error("invalid Mahalanobis innovation distance");
   }
-  return std::max(0.0, distance);
+  const auto diagonal = decomposition.vectorD();
+  if (!diagonal.allFinite() || (diagonal.array() <= 0.0).any()) {
+    throw std::runtime_error(
+        "EKF innovation covariance has an invalid determinant");
+  }
+  const double innovation_log_determinant =
+      diagonal.array().log().sum();
+  const double measurement_log_determinant =
+      std::log(config_.measurement_noise_diagonal[0U]) +
+      std::log(config_.measurement_noise_diagonal[1U]);
+  const double raw_log_determinant_ratio =
+      innovation_log_determinant - measurement_log_determinant;
+  if (!std::isfinite(raw_log_determinant_ratio) ||
+      raw_log_determinant_ratio < -1.0e-9) {
+    throw std::runtime_error(
+        "invalid innovation covariance log-determinant ratio");
+  }
+  return AssociationMetrics{
+      std::max(0.0, distance),
+      std::max(0.0, raw_log_determinant_ratio)};
+}
+
+double CvtrTracker::normalized_association_cost(
+    const Track &track, const AssociationMetrics &metrics) const {
+  double cost = metrics.squared_mahalanobis_distance /
+                config_.mahalanobis_gate_squared;
+  if (config_.gaussian_likelihood_association_cost_enabled) {
+    cost +=
+        config_.association_covariance_log_determinant_weight *
+        metrics.covariance_log_determinant_ratio /
+        config_.mahalanobis_gate_squared;
+    cost += config_.association_miss_cost_per_iteration *
+            static_cast<double>(track.consecutive_misses);
+  }
+  if (!std::isfinite(cost) || cost < 0.0) {
+    throw std::runtime_error("invalid normalized association cost");
+  }
+  return cost;
 }
 
 double CvtrTracker::measurement_update_noise_scale(
@@ -433,6 +480,11 @@ bool CvtrTracker::try_initialize_kinematics(Track &track) const {
         sample.x - (reference_x + velocity_x * relative_time);
     const double residual_y =
         sample.y - (reference_y + velocity_y * relative_time);
+    if (config_.bootstrap_maximum_model_residual_m > 0.0 &&
+        std::hypot(residual_x, residual_y) >
+            config_.bootstrap_maximum_model_residual_m) {
+      return false;
+    }
     const double residual_nis =
         residual_x * residual_x /
             config_.measurement_noise_diagonal[0U] +
@@ -657,14 +709,20 @@ CvtrStepStats CvtrTracker::step(
        ++track_index) {
     for (std::size_t measurement_index = 0U;
          measurement_index < measurement_count; ++measurement_index) {
-      const double distance =
-          innovation_squared(tracks_[track_index],
-                             measurements[measurement_index]);
+      const auto metrics =
+          association_metrics(tracks_[track_index],
+                              measurements[measurement_index]);
+      const double distance = metrics.squared_mahalanobis_distance;
       innovations[track_index][measurement_index] = distance;
       if (distance <= config_.mahalanobis_gate_squared) {
         feasible[track_index][measurement_index] = true;
+        const double cost = normalized_association_cost(
+            tracks_[track_index], metrics);
         costs[track_index][measurement_index] =
-            distance / config_.mahalanobis_gate_squared;
+            std::min(cost, invalid_assignment_cost);
+        if (cost >= 2.0) {
+          ++stats.noncompetitive_association_pairs;
+        }
         ++stats.feasible_association_pairs;
       } else {
         costs[track_index][measurement_index] =

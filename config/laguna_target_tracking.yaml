@@ -38,6 +38,20 @@ laguna_target_tracking:
       # project-owned value is frozen only after the GT-isolated dev sweep.
       mahalanobis_gate_squared: 5.991464547107979
 
+      # Laguna association hardening outside the paper's published
+      # parameters. The Mahalanobis gate above remains mandatory. For each
+      # gated pair, Munkres uses
+      #   d2/gate + log(det(S)/det(R))/gate + 0.05*consecutive_misses.
+      # Explicitly leaving the old track unmatched and birthing the detection
+      # costs 2.0. This prevents a stale, highly diffuse track from becoming
+      # artificially attractive only because its covariance has expanded.
+      # It does not use target count, direction, speed, body heading, cluster
+      # size, transponder identity, or ground truth.
+      association_cost:
+        gaussian_likelihood_enabled: true
+        covariance_log_determinant_weight: 1.0
+        miss_cost_per_iteration: 0.05
+
       # Paper Table I M/N lifecycle: confirm at Mc=6 hits and eliminate below
       # Me=5 hits in the rolling N=20 measurement-frame history.
       management_window: 20
@@ -64,9 +78,15 @@ laguna_target_tracking:
       bootstrap_maximum_sample_gap_s: 0.2
       bootstrap_minimum_dt_s: 0.001
 
-      # Every fit residual is gated with the same paper R=diag(5,5) and the
-      # association chi-square threshold above. AV-21's published 310 km/h
-      # maximum is used only as a truth-independent physical sanity envelope.
+      # The paper omits birth initialization. In addition to its R=diag(5,5)
+      # NIS gate, Laguna requires every recent sample to stay within 1.25 m of
+      # the robust constant-velocity fit. This rejects inconsistent hopping
+      # clusters before they can acquire a reported speed; it does not inspect
+      # target count, transponder identity, direction, or body heading.
+      bootstrap_maximum_model_residual_m: 1.25
+
+      # AV-21's published 310 km/h maximum is used only as a
+      # truth-independent physical sanity envelope.
       bootstrap_maximum_speed_mps: 86.11111111111111
 
     timing:

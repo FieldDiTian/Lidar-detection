@@ -55,12 +55,18 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     assert tracker["mahalanobis_gate_squared"] == pytest.approx(
         5.991464547107979
     )
+    assert tracker["association_cost"] == {
+        "gaussian_likelihood_enabled": True,
+        "covariance_log_determinant_weight": pytest.approx(1.0),
+        "miss_cost_per_iteration": pytest.approx(0.05),
+    }
     assert tracker["bootstrap_minimum_samples"] == 5
     assert tracker["bootstrap_maximum_samples"] >= 5
     assert tracker["bootstrap_minimum_span_s"] == pytest.approx(0.3)
     assert tracker["bootstrap_maximum_sample_age_s"] == pytest.approx(0.5)
     assert tracker["bootstrap_maximum_sample_gap_s"] == pytest.approx(0.2)
     assert tracker["bootstrap_minimum_dt_s"] > 0.0
+    assert tracker["bootstrap_maximum_model_residual_m"] == pytest.approx(1.25)
     assert tracker["bootstrap_maximum_speed_mps"] == pytest.approx(
         310.0 / 3.6
     )
@@ -71,15 +77,24 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
         "tracker.point_count_measurement_noise.reference_count",
         "tracker.point_count_measurement_noise.minimum_scale",
         "tracker.point_count_measurement_noise.maximum_scale",
+        "tracker.association_cost.gaussian_likelihood_enabled",
+        "tracker.association_cost.covariance_log_determinant_weight",
+        "tracker.association_cost.miss_cost_per_iteration",
+        "tracker.bootstrap_maximum_model_residual_m",
     }.issubset(declared)
     assert not any("heading" in name or "map_yaw" in name for name in declared)
     assert '"measurement_model", "MAP_XY_ONLY"' in node_source
     assert '"association_measurement_noise",' in node_source
     assert '"PAPER_BASE_R_UNSCALED"' in node_source
+    assert (
+        '"MAHALANOBIS_PLUS_GAUSSIAN_LOGDET_AND_MISS_PRIOR"'
+        in node_source
+    )
     assert '"measurement_update_noise",' in node_source
     assert '"POINT_COUNT_CLAMPED"' in node_source
     assert '"body_heading_measurement_used", "false"' in node_source
     assert '"cluster_label_used_as_track_id", "false"' in node_source
+    assert '"bootstrap_maximum_model_residual_m",' in node_source
 
 
 def test_sensor_time_epoch_and_nonmutating_prediction_are_explicit(

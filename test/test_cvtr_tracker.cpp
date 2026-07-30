@@ -48,11 +48,16 @@ TEST(CvtrTrackerTest, DefaultsMatchPaperTableAndConservativeLibraryGate) {
   EXPECT_DOUBLE_EQ(config.process_noise_reference_period_s, 0.05);
   EXPECT_NEAR(config.mahalanobis_gate_squared, 9.210340371976184,
               1.0e-15);
+  EXPECT_FALSE(config.gaussian_likelihood_association_cost_enabled);
+  EXPECT_DOUBLE_EQ(
+      config.association_covariance_log_determinant_weight, 1.0);
+  EXPECT_DOUBLE_EQ(config.association_miss_cost_per_iteration, 0.05);
   EXPECT_EQ(config.bootstrap_minimum_samples, 5U);
   EXPECT_EQ(config.bootstrap_maximum_samples, 64U);
   EXPECT_DOUBLE_EQ(config.bootstrap_minimum_span_s, 0.30);
   EXPECT_DOUBLE_EQ(config.bootstrap_maximum_sample_age_s, 0.50);
   EXPECT_DOUBLE_EQ(config.bootstrap_maximum_sample_gap_s, 0.20);
+  EXPECT_DOUBLE_EQ(config.bootstrap_maximum_model_residual_m, 0.0);
   EXPECT_NEAR(config.bootstrap_maximum_speed_mps,
               310.0 / 3.6, 1.0e-12);
 }
@@ -79,6 +84,13 @@ TEST(CvtrTrackerTest, RejectsInvalidConfigurationAndMeasurements) {
   config.point_count_maximum_noise_scale = 4.0;
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
+  config.association_covariance_log_determinant_weight = -0.1;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.association_miss_cost_per_iteration =
+      std::numeric_limits<double>::infinity();
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
   config.initial_speed_mps = -1.0;
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
@@ -92,6 +104,17 @@ TEST(CvtrTrackerTest, RejectsInvalidConfigurationAndMeasurements) {
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
   config.bootstrap_maximum_sample_gap_s = 0.6;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.bootstrap_maximum_model_residual_m = -0.1;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.bootstrap_maximum_model_residual_m =
+      std::numeric_limits<double>::infinity();
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.bootstrap_maximum_model_residual_m =
+      std::numeric_limits<double>::quiet_NaN();
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
   config.bootstrap_maximum_speed_mps = 0.0;
@@ -258,6 +281,55 @@ TEST(CvtrTrackerTest, ResidualOutlierMustAgeOutBeforeInitialization) {
   EXPECT_NEAR(tracks[0].speed_mps, 5.0, 0.5);
 }
 
+TEST(CvtrTrackerTest,
+     ProjectBootstrapResidualCapRejectsNisFeasibleHoppingUntilClean) {
+  auto config = CvtrTrackerConfig{};
+  config.confirmation_hits = 5U;
+  config.elimination_hits = 2U;
+  config.bootstrap_maximum_model_residual_m = 1.0;
+  CvtrTracker tracker(config);
+
+  const std::array<double, 5U> contaminated_y{
+      0.0, 0.0, 2.0, 0.0, 0.0};
+  for (std::size_t index = 0U; index < contaminated_y.size(); ++index) {
+    const double stamp = 0.1 * static_cast<double>(index);
+    tracker.step(stamp, {measurement(5.0 * stamp,
+                                     contaminated_y[index])});
+  }
+  auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_FALSE(tracks[0].kinematics_initialized);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+
+  for (std::size_t index = 5U; index <= 8U; ++index) {
+    const double stamp = 0.1 * static_cast<double>(index);
+    tracker.step(stamp, {measurement(5.0 * stamp, 0.0)});
+  }
+  tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_TRUE(tracks[0].kinematics_initialized);
+  EXPECT_NEAR(tracks[0].speed_mps, 5.0, 0.5);
+}
+
+TEST(CvtrTrackerTest, ProjectBootstrapResidualCapHasInclusiveBoundary) {
+  const auto run = [](double cap_m) {
+    auto config = CvtrTrackerConfig{};
+    config.confirmation_hits = 5U;
+    config.elimination_hits = 2U;
+    config.bootstrap_maximum_model_residual_m = cap_m;
+    CvtrTracker tracker(config);
+    const std::array<double, 5U> y{0.0, 0.0, 2.0, 0.0, 0.0};
+    for (std::size_t index = 0U; index < y.size(); ++index) {
+      const double stamp = 0.1 * static_cast<double>(index);
+      tracker.step(stamp, {measurement(5.0 * stamp, y[index])});
+    }
+    return tracker.estimates().front().kinematics_initialized;
+  };
+
+  EXPECT_TRUE(run(2.0));
+  EXPECT_FALSE(run(std::nextafter(2.0, 0.0)));
+}
+
 TEST(CvtrTrackerTest, PublishedAv21SpeedEnvelopeRejectsImpossibleBirth) {
   auto config = CvtrTrackerConfig{};
   config.confirmation_hits = 5U;
@@ -385,6 +457,92 @@ TEST(CvtrTrackerTest, MunkresChoosesGlobalAssignmentNotRowGreedy) {
   EXPECT_EQ(tracks[1].source_index, 10);
   EXPECT_GT(tracks[0].y, 0.0);
   EXPECT_LT(tracks[1].x, 2.0);
+}
+
+TEST(CvtrTrackerTest,
+     GaussianLikelihoodCostLetsDiffuseStaleTrackLoseToNewBirth) {
+  auto config = CvtrTrackerConfig{};
+  config.gaussian_likelihood_association_cost_enabled = true;
+  config.mahalanobis_gate_squared = 5.991464547107979;
+  config.initial_covariance_diagonal = {
+      1000.0, 1000.0, 100.0, 9.869604401089358, 1.0};
+  CvtrTracker tracker(config);
+
+  tracker.step(0.0, {measurement(0.0, 0.0, 1)});
+  for (std::size_t iteration = 1U; iteration <= 11U; ++iteration) {
+    const auto miss =
+        tracker.step(0.1 * static_cast<double>(iteration), {});
+    ASSERT_EQ(miss.deleted_tracks, 0U);
+  }
+
+  const auto result =
+      tracker.step(1.2, {measurement(22.7, 0.0, 99)});
+  EXPECT_EQ(result.feasible_association_pairs, 1U);
+  EXPECT_EQ(result.noncompetitive_association_pairs, 1U);
+  EXPECT_EQ(result.associations, 0U);
+  EXPECT_EQ(result.created_tracks, 1U);
+
+  const auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 2U);
+  EXPECT_FALSE(tracks[0].associated_this_iteration);
+  EXPECT_EQ(tracks[0].source_index, -1);
+  EXPECT_TRUE(tracks[1].associated_this_iteration);
+  EXPECT_EQ(tracks[1].source_index, 99);
+}
+
+TEST(CvtrTrackerTest,
+     LikelihoodCostPreservesTwoCloseParallelVehiclesAndSparseReturns) {
+  auto config = CvtrTrackerConfig{};
+  config.gaussian_likelihood_association_cost_enabled = true;
+  CvtrTracker tracker(config);
+
+  for (std::size_t iteration = 0U; iteration < 40U; ++iteration) {
+    const double stamp = 0.1 * static_cast<double>(iteration);
+    const double x = 12.0 * stamp;
+    const auto result = tracker.step(
+        stamp, {measurement(x, 0.0, 10, 3U),
+                measurement(x, 2.2, 20, 3U)});
+    if (iteration > 0U) {
+      EXPECT_EQ(result.associations, 2U);
+      EXPECT_EQ(result.created_tracks, 0U);
+    }
+  }
+
+  const auto tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), 2U);
+  EXPECT_EQ(tracks[0].id, 1U);
+  EXPECT_EQ(tracks[1].id, 2U);
+  EXPECT_EQ(tracks[0].total_hits, 40U);
+  EXPECT_EQ(tracks[1].total_hits, 40U);
+  EXPECT_NEAR(tracks[0].y, 0.0, 0.25);
+  EXPECT_NEAR(tracks[1].y, 2.2, 0.25);
+}
+
+TEST(CvtrTrackerTest,
+     LikelihoodCostDoesNotImposeAnImplicitTargetCountLimit) {
+  auto config = CvtrTrackerConfig{};
+  config.gaussian_likelihood_association_cost_enabled = true;
+  CvtrTracker tracker(config);
+  constexpr std::size_t kTargetCount = 20U;
+
+  for (std::size_t iteration = 0U; iteration < 8U; ++iteration) {
+    const double stamp = 0.1 * static_cast<double>(iteration);
+    std::vector<CvtrMeasurement> measurements;
+    measurements.reserve(kTargetCount);
+    for (std::size_t target = 0U; target < kTargetCount; ++target) {
+      measurements.push_back(
+          measurement(5.0 * stamp, 10.0 * static_cast<double>(target),
+                      static_cast<std::int32_t>(target), 3U));
+    }
+    tracker.step(stamp, measurements);
+  }
+
+  const auto tracks = tracker.estimates(true);
+  ASSERT_EQ(tracks.size(), kTargetCount);
+  for (const auto &track : tracks) {
+    EXPECT_EQ(track.total_hits, 8U);
+    EXPECT_TRUE(track.associated_this_iteration);
+  }
 }
 
 TEST(CvtrTrackerTest, MahalanobisGateLeavesTrackAndMeasurementUnassigned) {

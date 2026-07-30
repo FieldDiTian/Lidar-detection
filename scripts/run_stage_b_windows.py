@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run causally aligned Laguna Stage-A/Stage-B replay windows.
+"""Run causally aligned Laguna Stage-A/Stage-B[/Stage-C] replay windows.
 
 The decoded LiDAR bag contains only the three PointCloud2 streams.  Vehicle
 pose, track boundaries, and the sole `/clock` publisher come from the original
@@ -84,6 +84,15 @@ OUTPUT_TOPICS = (
     "/lidar_detection/vehicle_detection_latency_ms",
     "/lidar_detection/vehicle_detection_total_latency_ms",
 )
+STAGE_C_OUTPUT_TOPICS = (
+    "/lidar_detection/tracked_vehicles",
+    "/lidar_detection/tracked_vehicles_all",
+    "/lidar_detection/tracked_vehicle_poses",
+    "/lidar_detection/tracked_vehicle_markers",
+    "/lidar_detection/primary_track_speed_mps",
+    "/lidar_detection/target_tracking_diagnostics",
+    "/lidar_detection/target_tracking_latency_ms",
+)
 VISUALIZATION_TOPICS = (
     "/lidar_detection/segmented_points",
     "/lidar_detection/non_ground_points",
@@ -91,6 +100,8 @@ VISUALIZATION_TOPICS = (
 )
 REPORT_SCHEMA_VERSION = 1
 REPORT_ARTIFACT_KIND = "stage_b_window_replay_capture_report"
+STAGE_C_REPORT_ARTIFACT_KIND = "stage_abc_window_replay_capture_report"
+PIPELINES = ("stage-b", "stage-c")
 
 
 @dataclass(frozen=True)
@@ -294,15 +305,54 @@ def _decoded_endpoints_ready(controller: ReplayController) -> bool:
     return True
 
 
+def _stage_c_endpoints_ready(controller: ReplayController) -> bool:
+    """Require the complete A -> B -> C graph before releasing LiDAR."""
+
+    required = (
+        (
+            "/lidar_detection/clustered_non_ground_points",
+            "/laguna_segmentation",
+            "/laguna_vehicle_detection",
+        ),
+        (
+            "/lidar_detection/vehicle_detections",
+            "/laguna_vehicle_detection",
+            "/laguna_target_tracking",
+        ),
+    )
+    for topic, publisher, subscriber in required:
+        publisher_nodes = {
+            _endpoint_fqn(endpoint)
+            for endpoint in controller.get_publishers_info_by_topic(topic)
+        }
+        subscription_nodes = {
+            _endpoint_fqn(endpoint)
+            for endpoint in controller.get_subscriptions_info_by_topic(topic)
+        }
+        if publisher not in publisher_nodes or subscriber not in subscription_nodes:
+            return False
+    return True
+
+
+def _pipeline_endpoints_ready(
+    controller: ReplayController, pipeline: str
+) -> bool:
+    if not _decoded_endpoints_ready(controller):
+        return False
+    return pipeline == "stage-b" or _stage_c_endpoints_ready(controller)
+
+
 def _wait_for_decoded_endpoints(
-    controller: ReplayController, timeout_s: float
+    controller: ReplayController,
+    timeout_s: float,
+    pipeline: str = "stage-b",
 ) -> None:
-    """Wait for a stable DDS graph before releasing volatile LiDAR samples."""
+    """Wait for a stable pipeline graph before releasing volatile LiDAR."""
 
     deadline = time.monotonic() + timeout_s
     ready_since: float | None = None
     while time.monotonic() < deadline:
-        if _decoded_endpoints_ready(controller):
+        if _pipeline_endpoints_ready(controller, pipeline):
             if ready_since is None:
                 ready_since = time.monotonic()
             elif (
@@ -314,7 +364,7 @@ def _wait_for_decoded_endpoints(
             ready_since = None
         rclpy.spin_once(controller, timeout_sec=0.05)
     raise TimeoutError(
-        "decoded LiDAR DDS endpoints did not become stably matched"
+        f"{pipeline} DDS endpoints did not become stably matched"
     )
 
 
@@ -391,6 +441,9 @@ def _start_recorder(
     output: Path,
     log_path: Path,
     environment: dict[str, str],
+    output_topics: Sequence[str] = OUTPUT_TOPICS,
+    visualization_topics: Sequence[str] = VISUALIZATION_TOPICS,
+    node_name: str = "stage_b_formal_recorder",
 ) -> ManagedProcess:
     command = [
         "ros2",
@@ -404,13 +457,13 @@ def _start_recorder(
         "536870912",
         "--disable-keyboard-controls",
         "--node-name",
-        "stage_b_formal_recorder",
+        node_name,
         "--output",
         str(output),
         "--topics",
         "/clock",
-        *OUTPUT_TOPICS,
-        *VISUALIZATION_TOPICS,
+        *output_topics,
+        *visualization_topics,
     ]
     return ManagedProcess(command, log_path, environment)
 
@@ -467,9 +520,19 @@ def _vehicle_detection_config_provenance(
     return _parameter_file_provenance(path, "vehicle detection config")
 
 
-def _runtime_package_provenance() -> dict[str, Any]:
+def _target_tracking_config_provenance(
+    path: Path | None,
+) -> dict[str, Any]:
+    return _parameter_file_provenance(path, "target tracking config")
+
+
+def _runtime_package_provenance(
+    pipeline: str = "stage-b",
+) -> dict[str, Any]:
     """Bind a capture to the installed executables resolved by this shell."""
 
+    if pipeline not in PIPELINES:
+        raise ValueError(f"unsupported pipeline: {pipeline}")
     completed = subprocess.run(
         ["ros2", "pkg", "prefix", "lidar_detection"],
         check=True,
@@ -481,7 +544,10 @@ def _runtime_package_provenance() -> dict[str, Any]:
         raise RuntimeError("ros2 pkg prefix lidar_detection returned no path")
     package_prefix = Path(prefix_text).resolve(strict=True)
     executables: dict[str, Any] = {}
-    for name in ("segmentation_node", "vehicle_detection_node"):
+    executable_names = ["segmentation_node", "vehicle_detection_node"]
+    if pipeline == "stage-c":
+        executable_names.append("target_tracking_node")
+    for name in executable_names:
         invoked_path = package_prefix / "lib" / "lidar_detection" / name
         if not invoked_path.is_file():
             raise FileNotFoundError(
@@ -537,6 +603,47 @@ def _stage_b_launch_command(
     return tuple(command)
 
 
+def _pipeline_launch_command(
+    pipeline: str,
+    segmentation_config: Mapping[str, Any],
+    vehicle_detection_config: Mapping[str, Any],
+    target_tracking_config: Mapping[str, Any],
+) -> tuple[str, ...]:
+    """Build the exact A/B or A/B/C launch invocation."""
+
+    if pipeline == "stage-b":
+        return _stage_b_launch_command(
+            segmentation_config, vehicle_detection_config
+        )
+    if pipeline != "stage-c":
+        raise ValueError(f"unsupported pipeline: {pipeline}")
+    command = [
+        "ros2",
+        "launch",
+        "lidar_detection",
+        "laguna_tracking.launch.py",
+        "use_sim_time:=true",
+    ]
+    for argument_name, provenance in (
+        ("stage_a_params_file", segmentation_config),
+        ("stage_b_params_file", vehicle_detection_config),
+        ("stage_c_params_file", target_tracking_config),
+    ):
+        if provenance["selection"] == "explicit_override":
+            command.append(
+                f"{argument_name}:={provenance['resolved_path']}"
+            )
+    return tuple(command)
+
+
+def _pipeline_output_topics(pipeline: str) -> tuple[str, ...]:
+    if pipeline == "stage-b":
+        return OUTPUT_TOPICS
+    if pipeline == "stage-c":
+        return OUTPUT_TOPICS + STAGE_C_OUTPUT_TOPICS
+    raise ValueError(f"unsupported pipeline: {pipeline}")
+
+
 def _window_provenance(window: Window) -> dict[str, Any]:
     return {
         "decoded_offset_s": window.decoded_offset_s,
@@ -552,16 +659,28 @@ def _capture_report(
     arguments: argparse.Namespace,
     segmentation_config: Mapping[str, Any],
     vehicle_detection_config: Mapping[str, Any] | None = None,
+    target_tracking_config: Mapping[str, Any] | None = None,
     runtime_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    pipeline = getattr(arguments, "pipeline", "stage-b")
     if vehicle_detection_config is None:
         vehicle_detection_config = _vehicle_detection_config_provenance(None)
+    if target_tracking_config is None:
+        target_tracking_config = _target_tracking_config_provenance(None)
     if runtime_package is None:
-        runtime_package = _runtime_package_provenance()
+        runtime_package = _runtime_package_provenance(pipeline)
     repository = arguments.repository.resolve()
+    visualization_topics = (
+        VISUALIZATION_TOPICS if pipeline == "stage-b" else ()
+    )
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
-        "artifact_kind": REPORT_ARTIFACT_KIND,
+        "artifact_kind": (
+            REPORT_ARTIFACT_KIND
+            if pipeline == "stage-b"
+            else STAGE_C_REPORT_ARTIFACT_KIND
+        ),
+        "pipeline": pipeline,
         "execution_status": "NOT_RUN",
         "capture_completed": False,
         "accepted": False,
@@ -579,18 +698,38 @@ def _capture_report(
         "runtime_binding": {
             "segmentation_config": dict(segmentation_config),
             "vehicle_detection_config": dict(vehicle_detection_config),
+            "target_tracking_config": dict(target_tracking_config),
             "runtime_package": dict(runtime_package),
             "launch_command": list(
-                _stage_b_launch_command(
-                    segmentation_config, vehicle_detection_config
+                _pipeline_launch_command(
+                    pipeline,
+                    segmentation_config,
+                    vehicle_detection_config,
+                    target_tracking_config,
                 )
             ),
             "parameter_transport": (
-                "laguna_detection.launch.py stage_a_params_file -> "
+                (
+                    "laguna_detection.launch.py"
+                    if pipeline == "stage-b"
+                    else "laguna_tracking.launch.py"
+                )
+                + " stage_a_params_file -> "
                 "laguna_segmentation.launch.py params_file -> "
                 "segmentation_node --ros-args --params-file; "
-                "laguna_detection.launch.py stage_b_params_file -> "
-                "vehicle_detection_node --ros-args --params-file"
+                + (
+                    "laguna_detection.launch.py"
+                    if pipeline == "stage-b"
+                    else "laguna_tracking.launch.py"
+                )
+                + " stage_b_params_file -> vehicle_detection_node "
+                "--ros-args --params-file"
+                + (
+                    ""
+                    if pipeline == "stage-b"
+                    else "; laguna_tracking.launch.py stage_c_params_file -> "
+                    "target_tracking_node --ros-args --params-file"
+                )
             ),
             "replay_clock_headroom_s": PREFILL_CLOCK_HEADROOM_S,
             "replay_clock_headroom_contract": (
@@ -599,11 +738,15 @@ def _capture_report(
             ),
             "decoded_endpoint_stability_s": DECODED_ENDPOINT_STABILITY_S,
             "decoded_endpoint_stability_contract": (
-                "all three rosbag publishers and Stage A subscriptions remain "
-                "visible while both players are paused before volatile "
-                "PointCloud2 release"
+                "all three rosbag publishers and every required A/B"
+                + ("/C" if pipeline == "stage-c" else "")
+                + " publisher/subscriber edge remain visible while both "
+                "players are paused before volatile PointCloud2 release"
             ),
-            "recorded_visualization_topics": list(VISUALIZATION_TOPICS),
+            "recorded_output_topics": list(
+                _pipeline_output_topics(pipeline)
+            ),
+            "recorded_visualization_topics": list(visualization_topics),
         },
         "windows": [
             _window_provenance(window) for window in arguments.window
@@ -633,7 +776,9 @@ def _write_json_atomic(path: Path, document: Mapping[str, Any]) -> None:
 
 
 def _verify_result_counts(
-    output: Path, expected_frames: int
+    output: Path,
+    expected_frames: int,
+    output_topics: Sequence[str] = OUTPUT_TOPICS,
 ) -> dict[str, int]:
     metadata_path = output / "metadata.yaml"
     if not metadata_path.is_file():
@@ -644,10 +789,10 @@ def _verify_result_counts(
         item["topic_metadata"]["name"]: int(item["message_count"])
         for item in information["topics_with_message_count"]
     }
-    missing = [topic for topic in OUTPUT_TOPICS if topic not in counts]
+    missing = [topic for topic in output_topics if topic not in counts]
     wrong = {
         topic: counts.get(topic)
-        for topic in OUTPUT_TOPICS
+        for topic in output_topics
         if counts.get(topic) != expected_frames
     }
     if missing or wrong:
@@ -694,6 +839,15 @@ def _confirm_decoded_player_resumed(
 
 def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--pipeline",
+        choices=PIPELINES,
+        default="stage-b",
+        help=(
+            "stage-b preserves the sealed A/B runner; stage-c launches A/B/C "
+            "directly from the same original raw + decoded bags"
+        ),
+    )
     parser.add_argument("--raw-bag", type=Path, required=True)
     parser.add_argument("--decoded-bag", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -726,6 +880,14 @@ def argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--stage-c-config",
+        type=Path,
+        help=(
+            "Stage-C parameter file; required and hashed when "
+            "--pipeline stage-c"
+        ),
+    )
+    parser.add_argument(
         "--output-report",
         type=Path,
         help=(
@@ -742,7 +904,11 @@ def run(
     *,
     segmentation_config: Mapping[str, Any] | None = None,
     vehicle_detection_config: Mapping[str, Any] | None = None,
+    target_tracking_config: Mapping[str, Any] | None = None,
 ) -> dict[str, int]:
+    pipeline = getattr(arguments, "pipeline", "stage-b")
+    if pipeline not in PIPELINES:
+        raise ValueError(f"unsupported pipeline: {pipeline}")
     repository = arguments.repository.resolve()
     output = arguments.output.resolve()
     raw_bag = arguments.raw_bag.resolve()
@@ -756,6 +922,19 @@ def run(
         vehicle_detection_config = _vehicle_detection_config_provenance(
             getattr(arguments, "stage_b_config", None)
         )
+    if target_tracking_config is None:
+        target_tracking_config = _target_tracking_config_provenance(
+            getattr(arguments, "stage_c_config", None)
+        )
+    output_topics = _pipeline_output_topics(pipeline)
+    visualization_topics = (
+        VISUALIZATION_TOPICS if pipeline == "stage-b" else ()
+    )
+    recorder_node_name = (
+        "stage_b_formal_recorder"
+        if pipeline == "stage-b"
+        else "stage_abc_formal_recorder"
+    )
     if output.exists():
         raise FileExistsError(f"refusing to overwrite result: {output}")
     log_directory = output.parent / f"{output.name}_run_logs"
@@ -782,10 +961,12 @@ def run(
         critical_names = {
             "/stage_b_raw_player",
             "/stage_b_lidar_player",
-            "/stage_b_formal_recorder",
+            f"/{recorder_node_name}",
             "/laguna_segmentation",
             "/laguna_vehicle_detection",
         }
+        if pipeline == "stage-c":
+            critical_names.add("/laguna_target_tracking")
         existing = {
             f"{namespace.rstrip('/')}/{name}".replace("//", "/")
             for name, namespace in controller.get_node_names_and_namespaces()
@@ -796,18 +977,25 @@ def run(
 
         launch_log = log_directory / "launch.log"
         launch = ManagedProcess(
-            _stage_b_launch_command(
-                segmentation_config, vehicle_detection_config
+            _pipeline_launch_command(
+                pipeline,
+                segmentation_config,
+                vehicle_detection_config,
+                target_tracking_config,
             ),
             launch_log,
             environment,
         )
         children.append(launch)
-        _wait_for_text(
-            launch_log,
-            "Stage B 2D detector ready",
-            arguments.ready_timeout_s,
-        )
+        ready_texts = ["Stage B 2D detector ready"]
+        if pipeline == "stage-c":
+            ready_texts.append("Stage C ready:")
+        for ready_text in ready_texts:
+            _wait_for_text(
+                launch_log,
+                ready_text,
+                arguments.ready_timeout_s,
+            )
 
         recorder_log = log_directory / "record.log"
         expected_frames = 0
@@ -844,7 +1032,12 @@ def run(
 
             if recorder is None:
                 recorder = _start_recorder(
-                    output, recorder_log, environment
+                    output,
+                    recorder_log,
+                    environment,
+                    output_topics=output_topics,
+                    visualization_topics=visualization_topics,
+                    node_name=recorder_node_name,
                 )
                 children.append(recorder)
                 _wait_for_text(
@@ -868,7 +1061,9 @@ def run(
             )
             if not decoded_resume.wait_for_service(timeout_sec=30.0):
                 raise TimeoutError("decoded player resume service unavailable")
-            _wait_for_decoded_endpoints(controller, timeout_s=30.0)
+            _wait_for_decoded_endpoints(
+                controller, timeout_s=30.0, pipeline=pipeline
+            )
 
             publishers = controller.clock_publishers()
             if len(publishers) != 1:
@@ -898,7 +1093,9 @@ def run(
         time.sleep(1.0)
         recorder.interrupt()
         launch.interrupt()
-        counts = _verify_result_counts(output, expected_frames)
+        counts = _verify_result_counts(
+            output, expected_frames, output_topics
+        )
         return counts
     finally:
         for child in reversed(children):
@@ -922,6 +1119,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         segmentation_config = _segmentation_config_provenance(
             arguments.segmentation_config
         )
+        if (
+            arguments.pipeline == "stage-c"
+            and arguments.segmentation_config is None
+        ):
+            raise ValueError(
+                "--segmentation-config is required for a Stage C capture so "
+                "the exact Stage A parameters can be hashed"
+            )
         if arguments.stage_b_config is None:
             raise ValueError(
                 "--stage-b-config is required for an accepted capture so the "
@@ -930,24 +1135,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         vehicle_detection_config = _vehicle_detection_config_provenance(
             arguments.stage_b_config
         )
-        runtime_package = _runtime_package_provenance()
+        if arguments.pipeline == "stage-c" and arguments.stage_c_config is None:
+            raise ValueError(
+                "--stage-c-config is required for a Stage C capture so the "
+                "exact tracker parameters can be hashed"
+            )
+        target_tracking_config = _target_tracking_config_provenance(
+            arguments.stage_c_config
+        )
+        runtime_package = (
+            _runtime_package_provenance()
+            if arguments.pipeline == "stage-b"
+            else _runtime_package_provenance(arguments.pipeline)
+        )
         report = _capture_report(
             arguments,
             segmentation_config,
             vehicle_detection_config,
+            target_tracking_config,
             runtime_package,
         )
         counts = run(
             arguments,
             segmentation_config=segmentation_config,
             vehicle_detection_config=vehicle_detection_config,
+            target_tracking_config=target_tracking_config,
         )
     except Exception as error:
         if arguments.output_report is not None:
             if report is None:
                 report = {
                     "schema_version": REPORT_SCHEMA_VERSION,
-                    "artifact_kind": REPORT_ARTIFACT_KIND,
+                    "artifact_kind": (
+                        REPORT_ARTIFACT_KIND
+                        if arguments.pipeline == "stage-b"
+                        else STAGE_C_REPORT_ARTIFACT_KIND
+                    ),
+                    "pipeline": arguments.pipeline,
                     "execution_status": "PREFLIGHT_FAILED",
                     "capture_completed": False,
                     "accepted": False,
@@ -962,6 +1186,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         if arguments.stage_b_config is not None
                         else None
                     ),
+                    "target_tracking_config_original_path": (
+                        str(arguments.stage_c_config)
+                        if arguments.stage_c_config is not None
+                        else None
+                    ),
                 }
             else:
                 report["execution_status"] = "CAPTURE_FAILED"
@@ -973,17 +1202,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _write_json_atomic(arguments.output_report, report)
             except FileExistsError:
                 pass
-        print(f"Stage B replay failed: {error}", file=sys.stderr)
+        print(
+            f"{arguments.pipeline} replay failed: {error}",
+            file=sys.stderr,
+        )
         return 1
     if report is not None:
-        report.update(
-            {
-                "execution_status": "CAPTURE_COMPLETE",
-                "capture_completed": True,
-                "accepted": True,
-                "topic_counts": dict(sorted(counts.items())),
-            }
-        )
+        successful_capture = {
+            "execution_status": "CAPTURE_COMPLETE",
+            "capture_completed": True,
+            "accepted": True,
+            "topic_counts": dict(sorted(counts.items())),
+        }
+        if arguments.pipeline == "stage-c":
+            successful_capture.update(
+                {
+                    "acceptance_scope": "capture_accounting_only",
+                    "stage_c_accepted": False,
+                }
+            )
+        report.update(successful_capture)
         if arguments.output_report is not None:
             _write_json_atomic(arguments.output_report, report)
     print(yaml.safe_dump({"accepted": True, "topic_counts": counts}, sort_keys=True))

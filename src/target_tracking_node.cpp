@@ -125,6 +125,7 @@ struct TrackingCounters {
   std::uint64_t large_gap_resets{0U};
   std::uint64_t input_measurements{0U};
   std::uint64_t associations{0U};
+  std::uint64_t noncompetitive_association_pairs{0U};
   std::uint64_t released_associated_measurements{0U};
   std::uint64_t tracks_created{0U};
   std::uint64_t tracks_deleted{0U};
@@ -346,6 +347,18 @@ private:
         config.point_count_maximum_noise_scale);
     config.mahalanobis_gate_squared = declare_parameter<double>(
         "tracker.mahalanobis_gate_squared", config.mahalanobis_gate_squared);
+    config.gaussian_likelihood_association_cost_enabled =
+        declare_parameter<bool>(
+            "tracker.association_cost.gaussian_likelihood_enabled",
+            config.gaussian_likelihood_association_cost_enabled);
+    config.association_covariance_log_determinant_weight =
+        declare_parameter<double>(
+            "tracker.association_cost.covariance_log_determinant_weight",
+            config.association_covariance_log_determinant_weight);
+    config.association_miss_cost_per_iteration =
+        declare_parameter<double>(
+            "tracker.association_cost.miss_cost_per_iteration",
+            config.association_miss_cost_per_iteration);
     config.management_window =
         positive_size(declare_parameter<std::int64_t>(
                           "tracker.management_window",
@@ -395,6 +408,9 @@ private:
         config.bootstrap_maximum_sample_gap_s);
     config.bootstrap_minimum_dt_s = declare_parameter<double>(
         "tracker.bootstrap_minimum_dt_s", config.bootstrap_minimum_dt_s);
+    config.bootstrap_maximum_model_residual_m = declare_parameter<double>(
+        "tracker.bootstrap_maximum_model_residual_m",
+        config.bootstrap_maximum_model_residual_m);
     config.bootstrap_maximum_speed_mps = declare_parameter<double>(
         "tracker.bootstrap_maximum_speed_mps",
         config.bootstrap_maximum_speed_mps);
@@ -566,6 +582,8 @@ private:
       ++counters_.valid_frames;
       counters_.input_measurements += measurements.size();
       counters_.associations += step_stats.associations;
+      counters_.noncompetitive_association_pairs +=
+          step_stats.noncompetitive_association_pairs;
       counters_.released_associated_measurements +=
           step_stats.released_associated_measurements;
       counters_.tracks_created += step_stats.created_tracks;
@@ -1192,6 +1210,10 @@ private:
     add_value(status, "tracks_before", value_string(step_stats.tracks_before));
     add_value(status, "feasible_association_pairs",
               value_string(step_stats.feasible_association_pairs));
+    add_value(status, "noncompetitive_association_pairs_frame",
+              value_string(step_stats.noncompetitive_association_pairs));
+    add_value(status, "noncompetitive_association_pairs_total",
+              value_string(counters_.noncompetitive_association_pairs));
     add_value(status, "associations_frame",
               value_string(step_stats.associations));
     add_value(status, "associations_total",
@@ -1232,6 +1254,20 @@ private:
     add_value(status, "measurement_model", "MAP_XY_ONLY");
     add_value(status, "association_measurement_noise",
               "PAPER_BASE_R_UNSCALED");
+    add_value(
+        status, "association_cost",
+        tracker_->config().gaussian_likelihood_association_cost_enabled
+            ? "MAHALANOBIS_PLUS_GAUSSIAN_LOGDET_AND_MISS_PRIOR"
+            : "PAPER_MAHALANOBIS_ONLY");
+    add_value(
+        status, "association_covariance_log_determinant_weight",
+        value_string(
+            tracker_->config()
+                .association_covariance_log_determinant_weight));
+    add_value(
+        status, "association_miss_cost_per_iteration",
+        value_string(
+            tracker_->config().association_miss_cost_per_iteration));
     add_value(status, "measurement_update_noise",
               tracker_->config().point_count_measurement_noise_enabled
                   ? "POINT_COUNT_CLAMPED"
@@ -1249,6 +1285,10 @@ private:
                   tracker_->config().point_count_maximum_noise_scale));
     add_value(status, "body_heading_measurement_used", "false");
     add_value(status, "cluster_label_used_as_track_id", "false");
+    add_value(
+        status, "bootstrap_maximum_model_residual_m",
+        value_string(
+            tracker_->config().bootstrap_maximum_model_residual_m));
     add_value(status, "output_is_planar", "true");
     add_value(status, "canonical_output_lifecycle", "CONFIRMED_ONLY");
     add_value(status, "low_latency_ui_only", "true");

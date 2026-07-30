@@ -50,6 +50,22 @@ struct CvtrTrackerConfig {
   // The Laguna runtime config explicitly overrides it with its validated gate.
   double mahalanobis_gate_squared{9.210340371976184};
 
+  // Optional project extension for GNN assignment. The paper gates and ranks
+  // with squared Mahalanobis distance. With this extension enabled, the
+  // Munkres pair cost additionally contains the Gaussian innovation
+  // covariance log-determinant and a bounded-in-time miss prior:
+  //
+  //   d2 / gate + w_logdet * log(det(S) / det(R)) / gate
+  //             + miss_cost * consecutive_misses
+  //
+  // Leaving both a track and a measurement unassigned costs 2.0. Therefore a
+  // diffuse stale track can lose to an explicit unassignment plus a new
+  // birth, instead of becoming artificially attractive merely because its
+  // covariance has grown. The Mahalanobis gate remains mandatory.
+  bool gaussian_likelihood_association_cost_enabled{false};
+  double association_covariance_log_determinant_weight{1.0};
+  double association_miss_cost_per_iteration{0.05};
+
   // Paper Table I M/N management parameters.
   std::size_t management_window{20U};
   std::size_t confirmation_hits{6U};
@@ -75,6 +91,11 @@ struct CvtrTrackerConfig {
   double bootstrap_maximum_sample_gap_s{0.20};
   // Pairwise time separations below this value are ignored by Theil-Sen.
   double bootstrap_minimum_dt_s{1.0e-3};
+  // Optional project extension: require every recent initialization sample to
+  // lie within this Euclidean distance of the robust constant-velocity fit.
+  // Zero disables this extra check and leaves the paper-R NIS gate as the only
+  // residual test.
+  double bootstrap_maximum_model_residual_m{0.0};
   // Paper Section IV describes the AV-21 maximum speed as 310 km/h. This
   // truth-independent physical envelope is only a sanity cap on initialization.
   double bootstrap_maximum_speed_mps{86.11111111111111};
@@ -105,6 +126,9 @@ struct CvtrStepStats {
   std::size_t input_measurements{0U};
   std::size_t tracks_before{0U};
   std::size_t feasible_association_pairs{0U};
+  // Mahalanobis-feasible pairs whose likelihood-aware pair cost is no better
+  // than explicit track-unassignment plus measurement-birth.
+  std::size_t noncompetitive_association_pairs{0U};
   std::size_t associations{0U};
   // An associated measurement is released when the track that consumed it
   // fails the M/N elimination rule in the same iteration. The normal birth
@@ -152,6 +176,11 @@ class CvtrTracker {
   using MeasurementVector = Eigen::Matrix<double, 2, 1>;
   using MeasurementCovariance = Eigen::Matrix<double, 2, 2>;
 
+  struct AssociationMetrics {
+    double squared_mahalanobis_distance{0.0};
+    double covariance_log_determinant_ratio{0.0};
+  };
+
   struct Track {
     struct InitializationSample {
       double stamp_s{0.0};
@@ -183,8 +212,12 @@ class CvtrTracker {
   void validate_config() const;
   void validate_measurement(const CvtrMeasurement &measurement) const;
   void predict_track(Track &track, double stamp_s) const;
-  double innovation_squared(const Track &track,
-                            const CvtrMeasurement &measurement) const;
+  [[nodiscard]] AssociationMetrics
+  association_metrics(const Track &track,
+                      const CvtrMeasurement &measurement) const;
+  [[nodiscard]] double
+  normalized_association_cost(const Track &track,
+                              const AssociationMetrics &metrics) const;
   [[nodiscard]] double measurement_update_noise_scale(
       const CvtrMeasurement &measurement) const;
   void update_track(Track &track, const CvtrMeasurement &measurement,

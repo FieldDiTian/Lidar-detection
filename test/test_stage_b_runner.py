@@ -14,13 +14,19 @@ from scripts.run_stage_b_windows import (
     DECODED_START_NS,
     OUTPUT_TOPICS,
     RAW_START_NS,
+    STAGE_C_OUTPUT_TOPICS,
     Window,
     _capture_report,
     _confirm_decoded_player_resumed,
     _decoded_endpoints_ready,
+    _pipeline_endpoints_ready,
+    _pipeline_launch_command,
+    _pipeline_output_topics,
     _runtime_package_provenance,
     _segmentation_config_provenance,
+    _stage_c_endpoints_ready,
     _stage_b_launch_command,
+    _target_tracking_config_provenance,
     _vehicle_detection_config_provenance,
     _verify_result_counts,
     argument_parser,
@@ -29,15 +35,20 @@ from scripts.run_stage_b_windows import (
 )
 
 
-def _runtime_package_fixture(tmp_path: Path) -> dict:
+def _runtime_package_fixture(
+    tmp_path: Path, *, include_stage_c: bool = False
+) -> dict:
     prefix = tmp_path / "install" / "lidar_detection"
     binary_directory = prefix / "lib" / "lidar_detection"
     binary_directory.mkdir(parents=True)
     executables = {}
-    for name, payload in (
+    payloads = [
         ("segmentation_node", b"segmentation"),
         ("vehicle_detection_node", b"vehicle detection"),
-    ):
+    ]
+    if include_stage_c:
+        payloads.append(("target_tracking_node", b"target tracking"))
+    for name, payload in payloads:
         path = binary_directory / name
         path.write_bytes(payload)
         executables[name] = {
@@ -79,6 +90,23 @@ def test_runtime_package_provenance_hashes_resolved_executables(
 
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
     assert _runtime_package_provenance() == expected
+
+
+def test_stage_c_runtime_provenance_adds_exact_tracker_binary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = _runtime_package_fixture(tmp_path, include_stage_c=True)
+
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda command, **kwargs: SimpleNamespace(
+            stdout=expected["package_prefix"] + "\n"
+        ),
+    )
+
+    assert _runtime_package_provenance("stage-c") == expected
 
 
 def test_ready160_time_contract() -> None:
@@ -216,6 +244,53 @@ def test_decoded_endpoint_readiness_requires_every_player_publisher() -> None:
     )
 
 
+class _StageCGraph:
+    def __init__(self, missing_node: str | None = None) -> None:
+        self.missing_node = missing_node
+
+    def get_publishers_info_by_topic(self, topic: str):
+        names = {
+            "/lidar_detection/clustered_non_ground_points": [
+                "laguna_segmentation"
+            ],
+            "/lidar_detection/vehicle_detections": [
+                "laguna_vehicle_detection"
+            ],
+        }
+        return [
+            _Endpoint(name)
+            for name in names.get(topic, [])
+            if name != self.missing_node
+        ]
+
+    def get_subscriptions_info_by_topic(self, topic: str):
+        names = {
+            "/lidar_detection/clustered_non_ground_points": [
+                "laguna_vehicle_detection"
+            ],
+            "/lidar_detection/vehicle_detections": [
+                "laguna_target_tracking"
+            ],
+        }
+        return [
+            _Endpoint(name)
+            for name in names.get(topic, [])
+            if name != self.missing_node
+        ]
+
+
+def test_stage_c_readiness_requires_complete_a_to_b_to_c_graph() -> None:
+    assert _stage_c_endpoints_ready(_StageCGraph())
+    for missing in (
+        "laguna_segmentation",
+        "laguna_vehicle_detection",
+        "laguna_target_tracking",
+    ):
+        assert not _stage_c_endpoints_ready(_StageCGraph(missing))
+    assert _pipeline_endpoints_ready(_Graph(), "stage-b")
+    assert not _pipeline_endpoints_ready(_Graph(), "stage-c")
+
+
 def test_default_cli_preserves_exact_installed_launch_command() -> None:
     arguments = argument_parser().parse_args(
         [
@@ -231,6 +306,8 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
     )
     assert arguments.segmentation_config is None
     assert arguments.stage_b_config is None
+    assert arguments.stage_c_config is None
+    assert arguments.pipeline == "stage-b"
     assert arguments.output_report is None
     assert _stage_b_launch_command(
         _segmentation_config_provenance(None)
@@ -294,6 +371,77 @@ def test_explicit_stage_b_config_is_resolved_hashed_and_launched(
     )
 
 
+def test_stage_c_pipeline_uses_integrated_launch_and_all_hashed_configs(
+    tmp_path: Path,
+) -> None:
+    paths = [
+        tmp_path / "stage_a.yaml",
+        tmp_path / "stage_b.yaml",
+        tmp_path / "stage_c.yaml",
+    ]
+    for path in paths:
+        path.write_text("parameters\n", encoding="utf-8")
+    stage_a = _segmentation_config_provenance(paths[0])
+    stage_b = _vehicle_detection_config_provenance(paths[1])
+    stage_c = _target_tracking_config_provenance(paths[2])
+
+    assert _pipeline_launch_command(
+        "stage-c", stage_a, stage_b, stage_c
+    ) == (
+        "ros2",
+        "launch",
+        "lidar_detection",
+        "laguna_tracking.launch.py",
+        "use_sim_time:=true",
+        f"stage_a_params_file:={paths[0].resolve()}",
+        f"stage_b_params_file:={paths[1].resolve()}",
+        f"stage_c_params_file:={paths[2].resolve()}",
+    )
+    assert _pipeline_output_topics("stage-c") == (
+        OUTPUT_TOPICS + STAGE_C_OUTPUT_TOPICS
+    )
+    forbidden = {
+        "/lidar_detection/tracked_vehicles_prediction",
+        "/lidar_detection/primary_track_odometry",
+        "/lidar_detection/tracked_vehicles_low_latency",
+        "/lidar_detection/tracked_vehicles_ui_selected",
+    }
+    assert forbidden.isdisjoint(_pipeline_output_topics("stage-c"))
+
+
+def test_stage_c_result_accounting_requires_all_abc_frame_topics(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "result"
+    output.mkdir()
+    import yaml
+
+    document = _metadata(120)
+    topic_counts = document["rosbag2_bagfile_information"][
+        "topics_with_message_count"
+    ]
+    topic_counts.extend(
+        {
+            "topic_metadata": {"name": topic},
+            "message_count": 120,
+        }
+        for topic in STAGE_C_OUTPUT_TOPICS
+    )
+    (output / "metadata.yaml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
+    topics = _pipeline_output_topics("stage-c")
+    counts = _verify_result_counts(output, 120, topics)
+    assert all(counts[topic] == 120 for topic in topics)
+
+    topic_counts[-1]["message_count"] = 119
+    (output / "metadata.yaml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="topic accounting"):
+        _verify_result_counts(output, 120, topics)
+
+
 def test_capture_report_records_exact_config_command_and_windows(
     tmp_path: Path,
 ) -> None:
@@ -337,6 +485,54 @@ def test_capture_report_records_exact_config_command_and_windows(
         window["decoded_offset_s"] for window in report["windows"]
     ] == [214.0, 257.0]
     assert report["windows"][0]["duration_s"] == 12.0
+
+
+def test_stage_c_capture_report_binds_online_abc_runtime(
+    tmp_path: Path,
+) -> None:
+    configs = [
+        tmp_path / "stage_a.yaml",
+        tmp_path / "stage_b.yaml",
+        tmp_path / "stage_c.yaml",
+    ]
+    for config in configs:
+        config.write_text("parameters\n", encoding="utf-8")
+    arguments = SimpleNamespace(
+        pipeline="stage-c",
+        repository=tmp_path / "repo",
+        output=tmp_path / "capture",
+        raw_bag=tmp_path / "raw",
+        decoded_bag=tmp_path / "decoded",
+        window=[parse_window("214:12")],
+    )
+    report = _capture_report(
+        arguments,
+        _segmentation_config_provenance(configs[0]),
+        _vehicle_detection_config_provenance(configs[1]),
+        _target_tracking_config_provenance(configs[2]),
+        _runtime_package_fixture(tmp_path, include_stage_c=True),
+    )
+
+    assert report["artifact_kind"] == (
+        runner.STAGE_C_REPORT_ARTIFACT_KIND
+    )
+    assert report["pipeline"] == "stage-c"
+    assert report["runtime_binding"]["launch_command"][3] == (
+        "laguna_tracking.launch.py"
+    )
+    assert report["runtime_binding"]["target_tracking_config"][
+        "resolved_path"
+    ] == str(configs[2].resolve())
+    assert "target_tracking_node" in report["runtime_binding"][
+        "runtime_package"
+    ]["executables"]
+    assert report["runtime_binding"]["recorded_output_topics"] == list(
+        OUTPUT_TOPICS + STAGE_C_OUTPUT_TOPICS
+    )
+    assert report["runtime_binding"]["recorded_visualization_topics"] == []
+    assert "every required A/B/C publisher/subscriber edge" in report[
+        "runtime_binding"
+    ]["decoded_endpoint_stability_contract"]
 
 
 def test_main_atomically_writes_success_report_with_config_provenance(
@@ -394,6 +590,90 @@ def test_main_atomically_writes_success_report_with_config_provenance(
     assert report["runtime_binding"]["runtime_package"] == runtime_package
     assert report["topic_counts"] == counts
     assert not list(output_report.parent.glob(".*.tmp"))
+
+
+def test_main_requires_hashed_stage_c_config_before_online_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage_a_config = tmp_path / "stage_a.yaml"
+    stage_a_config.write_text("parameters\n", encoding="utf-8")
+    stage_b_config = tmp_path / "stage_b.yaml"
+    stage_b_config.write_text("parameters\n", encoding="utf-8")
+    output_report = tmp_path / "missing_stage_c_config.json"
+
+    def unexpected_run(*args, **kwargs):
+        raise AssertionError("run must not start without a hashed Stage C config")
+
+    monkeypatch.setattr(runner, "run", unexpected_run)
+    code = main(
+        [
+            "--pipeline",
+            "stage-c",
+            "--raw-bag",
+            str(tmp_path / "raw"),
+            "--decoded-bag",
+            str(tmp_path / "decoded"),
+            "--output",
+            str(tmp_path / "output"),
+            "--window",
+            "214:12",
+            "--segmentation-config",
+            str(stage_a_config),
+            "--stage-b-config",
+            str(stage_b_config),
+            "--output-report",
+            str(output_report),
+        ]
+    )
+
+    assert code == 1
+    report = json.loads(output_report.read_text(encoding="utf-8"))
+    assert report["artifact_kind"] == runner.STAGE_C_REPORT_ARTIFACT_KIND
+    assert report["pipeline"] == "stage-c"
+    assert report["execution_status"] == "PREFLIGHT_FAILED"
+    assert "--stage-c-config is required" in report["failure"]["message"]
+
+
+def test_main_requires_hashed_stage_a_config_for_stage_c(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage_b_config = tmp_path / "stage_b.yaml"
+    stage_c_config = tmp_path / "stage_c.yaml"
+    stage_b_config.write_text("parameters\n", encoding="utf-8")
+    stage_c_config.write_text("parameters\n", encoding="utf-8")
+    output_report = tmp_path / "missing_stage_a_config.json"
+    monkeypatch.setattr(
+        runner,
+        "run",
+        lambda *args, **kwargs: pytest.fail("run must not start"),
+    )
+
+    code = main(
+        [
+            "--pipeline",
+            "stage-c",
+            "--raw-bag",
+            str(tmp_path / "raw"),
+            "--decoded-bag",
+            str(tmp_path / "decoded"),
+            "--output",
+            str(tmp_path / "output"),
+            "--window",
+            "214:12",
+            "--stage-b-config",
+            str(stage_b_config),
+            "--stage-c-config",
+            str(stage_c_config),
+            "--output-report",
+            str(output_report),
+        ]
+    )
+
+    assert code == 1
+    report = json.loads(output_report.read_text(encoding="utf-8"))
+    assert "--segmentation-config is required" in report["failure"]["message"]
 
 
 def test_main_refuses_unhashed_installed_stage_b_default(
