@@ -19,10 +19,33 @@ sys.modules[SPEC.name] = stage_a_acceptance
 SPEC.loader.exec_module(stage_a_acceptance)
 
 
+def vertical_cleanup_report(frames: int) -> dict:
+    candidate_clusters = frames * 10
+    reclassified_clusters = frames * 2
+    return {
+        "all_verified": True,
+        "policy": stage_a_acceptance.VERTICAL_GROUND_CLEANUP_POLICY,
+        "enabled": True,
+        "minimum_vertical_span_m": 0.05,
+        "diagnostic_frames": frames,
+        "policy_verified_frames": frames,
+        "accounting_verified_frames": frames,
+        "candidate_clusters_total": candidate_clusters,
+        "output_clusters_total": (
+            candidate_clusters - reclassified_clusters
+        ),
+        "reclassified_clusters_total": reclassified_clusters,
+        "reclassified_points_total": reclassified_clusters * 12,
+        "activated": True,
+        "failures": [],
+    }
+
+
 def replay_report() -> dict:
     return {
         "schema_version": 3,
         "accepted": True,
+        "vertical_ground_cleanup": vertical_cleanup_report(100),
         "input_adapter": {
             "all_verified": True,
             "input_existence_probability_policy": (
@@ -81,6 +104,7 @@ def broad_replay_report(source: str = "/tmp/broad") -> dict:
                 "/lidar_detection/segmentation_diagnostics": 500,
             }
         },
+        "vertical_ground_cleanup": vertical_cleanup_report(500),
         "input_adapter": {
             "all_verified": True,
             "input_existence_probability_policy": (
@@ -505,6 +529,58 @@ def test_formal_input_adapter_must_cover_paper_diagnostic_cohort():
         ]["passed"]
         is False
     )
+
+
+@pytest.mark.parametrize("report_kind", ("replay", "broad"))
+@pytest.mark.parametrize(
+    ("failure_kind", "failed_suffix"),
+    (
+        ("missing", "verified"),
+        ("disabled", "enabled"),
+        ("threshold", "minimum_span_m"),
+        ("accounting", "accounting_frames"),
+        ("cluster_accounting", "cluster_accounting"),
+        ("no_trigger", "reclassified_clusters"),
+    ),
+)
+def test_vertical_ground_cleanup_reports_fail_closed(
+    report_kind,
+    failure_kind,
+    failed_suffix,
+):
+    is_broad = report_kind == "broad"
+    evidence = broad_replay_report() if is_broad else replay_report()
+    cleanup = evidence["vertical_ground_cleanup"]
+    if failure_kind == "missing":
+        del evidence["vertical_ground_cleanup"]
+    elif failure_kind == "disabled":
+        cleanup["enabled"] = False
+    elif failure_kind == "threshold":
+        cleanup["minimum_vertical_span_m"] = 0.049
+    elif failure_kind == "accounting":
+        cleanup["accounting_verified_frames"] -= 1
+    elif failure_kind == "cluster_accounting":
+        cleanup["candidate_clusters_total"] += 1
+    else:
+        cleanup["candidate_clusters_total"] = cleanup[
+            "output_clusters_total"
+        ]
+        cleanup["reclassified_clusters_total"] = 0
+        cleanup["reclassified_points_total"] = 0
+        cleanup["activated"] = False
+
+    report = accepted_report(
+        broad_replay=evidence if is_broad else None,
+        replay=evidence if not is_broad else None,
+    )
+    prefix = (
+        "broad_replay_vertical_ground_cleanup"
+        if is_broad
+        else "replay_vertical_ground_cleanup"
+    )
+
+    assert report["accepted"] is False
+    assert report["checks"][f"{prefix}_{failed_suffix}"]["passed"] is False
 
 
 @pytest.mark.parametrize(

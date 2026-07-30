@@ -159,12 +159,12 @@ std::vector<SeamPoint> collect_seam_points(
   return candidates;
 }
 
-SeamMatchResult match_seam(
-    const std::vector<SensorSegmentation> &sensors,
-    const std::unordered_map<std::uint16_t, std::size_t> &sensor_indices,
-    const std::vector<SensorLabelMap> &sensor_label_maps,
-    const SeamDefinition &seam, double seam_band_rad,
-    double maximum_point_distance_m, std::size_t input_cluster_count) {
+SeamMatchResult
+match_seam(const std::vector<SensorSegmentation> &sensors,
+           const std::unordered_map<std::uint16_t, std::size_t> &sensor_indices,
+           const std::vector<SensorLabelMap> &sensor_label_maps,
+           const SeamDefinition &seam, double seam_band_rad,
+           double maximum_point_distance_m, std::size_t input_cluster_count) {
   const auto first_sensor_index =
       find_sensor_index(sensor_indices, seam.first_sensor_id);
   const auto second_sensor_index =
@@ -173,12 +173,10 @@ SeamMatchResult match_seam(
   const auto &second_sensor = sensors[second_sensor_index];
   const auto first_points = collect_seam_points(
       first_sensor, seam.first_side, seam_band_rad,
-      sensor_label_maps[first_sensor_index]
-          .cluster_indices_by_local_label);
+      sensor_label_maps[first_sensor_index].cluster_indices_by_local_label);
   const auto second_points = collect_seam_points(
       second_sensor, seam.second_side, seam_band_rad,
-      sensor_label_maps[second_sensor_index]
-          .cluster_indices_by_local_label);
+      sensor_label_maps[second_sensor_index].cluster_indices_by_local_label);
 
   SeamMatchResult output;
   output.candidate_points = first_points.size() + second_points.size();
@@ -187,22 +185,20 @@ SeamMatchResult match_seam(
   std::unordered_map<GridKey, SeamGridCell, GridKeyHash> grid;
   grid.reserve(second_points.size());
   for (std::size_t index = 0U; index < second_points.size(); ++index) {
-    grid[grid_key(second_points[index].position,
-                  maximum_point_distance_m)]
+    grid[grid_key(second_points[index].position, maximum_point_distance_m)]
         .point_indices.push_back(index);
   }
   for (auto &[key, cell] : grid) {
     (void)key;
-    std::sort(
-        cell.point_indices.begin(), cell.point_indices.end(),
-        [&second_points](std::size_t first, std::size_t second) {
-          if (second_points[first].cluster_index !=
-              second_points[second].cluster_index) {
-            return second_points[first].cluster_index <
-                   second_points[second].cluster_index;
-          }
-          return first < second;
-        });
+    std::sort(cell.point_indices.begin(), cell.point_indices.end(),
+              [&second_points](std::size_t first, std::size_t second) {
+                if (second_points[first].cluster_index !=
+                    second_points[second].cluster_index) {
+                  return second_points[first].cluster_index <
+                         second_points[second].cluster_index;
+                }
+                return first < second;
+              });
     std::size_t begin = 0U;
     while (begin < cell.point_indices.size()) {
       const auto cluster_index =
@@ -221,8 +217,7 @@ SeamMatchResult match_seam(
 
   DisjointSet seam_components(input_cluster_count);
   for (const auto &first_point : first_points) {
-    const auto key =
-        grid_key(first_point.position, maximum_point_distance_m);
+    const auto key = grid_key(first_point.position, maximum_point_distance_m);
     for (std::int64_t dx = -1; dx <= 1; ++dx) {
       for (std::int64_t dy = -1; dy <= 1; ++dy) {
         for (std::int64_t dz = -1; dz <= 1; ++dz) {
@@ -240,10 +235,9 @@ SeamMatchResult match_seam(
               // cluster component.
               continue;
             }
-            for (std::size_t position = group.begin;
-                 position < group.end; ++position) {
-              const auto second_index =
-                  cell->second.point_indices[position];
+            for (std::size_t position = group.begin; position < group.end;
+                 ++position) {
+              const auto second_index = cell->second.point_indices[position];
               const auto &second_point = second_points[second_index];
               const auto delta_x =
                   first_point.position[0] - second_point.position[0];
@@ -257,11 +251,10 @@ SeamMatchResult match_seam(
                 continue;
               }
               ++output.distance_matches;
-              const ClusterPair edge{
-                  std::min(first_point.cluster_index,
-                           second_point.cluster_index),
-                  std::max(first_point.cluster_index,
-                           second_point.cluster_index)};
+              const ClusterPair edge{std::min(first_point.cluster_index,
+                                              second_point.cluster_index),
+                                     std::max(first_point.cluster_index,
+                                              second_point.cluster_index)};
               if (seam_components.join(edge.first, edge.second)) {
                 output.cluster_edges.push_back(edge);
               }
@@ -318,6 +311,12 @@ MultiSensorMerger::MultiSensorMerger(MultiSensorMergeConfig config)
   if (!std::isfinite(config_.seam_band_rad) || config_.seam_band_rad <= 0.0) {
     throw std::invalid_argument("seam_band_rad must be finite and positive");
   }
+  if (!std::isfinite(config_.vertical_ground_cleanup.minimum_vertical_span_m) ||
+      config_.vertical_ground_cleanup.minimum_vertical_span_m <= 0.0) {
+    throw std::invalid_argument(
+        "vertical_ground_cleanup.minimum_vertical_span_m must be finite and "
+        "positive");
+  }
 }
 
 MultiSensorMergeResult
@@ -354,10 +353,8 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
       throw std::runtime_error("Input cluster count overflows size_t");
     }
     const auto maximum_merged_cluster_count =
-        static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) +
-        1U;
-    if (cluster_count >
-        maximum_merged_cluster_count - input_cluster_count) {
+        static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) + 1U;
+    if (cluster_count > maximum_merged_cluster_count - input_cluster_count) {
       throw std::runtime_error(
           "Merged cluster count exceeds nonnegative int32 labels");
     }
@@ -414,26 +411,23 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
     }
   }
 
-  std::vector<std::int32_t> labels_by_root(input_cluster_count,
-                                           kInvalidLabel);
+  std::vector<std::int32_t> labels_by_root(input_cluster_count, kInvalidLabel);
   std::size_t output_cluster_count = 0U;
   for (std::size_t cluster_index = 0U; cluster_index < input_cluster_count;
        ++cluster_index) {
     const auto root = disjoint_set.find(cluster_index);
     if (labels_by_root[root] == kInvalidLabel) {
-      labels_by_root[root] =
-          static_cast<std::int32_t>(output_cluster_count++);
+      labels_by_root[root] = static_cast<std::int32_t>(output_cluster_count++);
     }
   }
 
   for (auto &sensor_label_map : sensor_label_maps) {
     const auto &cluster_indices =
         sensor_label_map.cluster_indices_by_local_label;
-    auto &merged_labels =
-        sensor_label_map.merged_labels_by_local_label;
+    auto &merged_labels = sensor_label_map.merged_labels_by_local_label;
     merged_labels.resize(cluster_indices.size(), kInvalidLabel);
-    for (std::size_t local_label = 0U;
-         local_label < cluster_indices.size(); ++local_label) {
+    for (std::size_t local_label = 0U; local_label < cluster_indices.size();
+         ++local_label) {
       const auto root = disjoint_set.find(cluster_indices[local_label]);
       merged_labels[local_label] = labels_by_root[root];
     }
@@ -441,10 +435,9 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
 
   std::size_t total_points = 0U;
   for (const auto &sensor : sensors) {
-    total_points +=
-        retain_visualization_data
-            ? sensor.points.size()
-            : sensor.segmentation.stats.clustered_input_points;
+    total_points += retain_visualization_data
+                        ? sensor.points.size()
+                        : sensor.segmentation.stats.clustered_input_points;
   }
   output.points.reserve(total_points);
 
@@ -456,7 +449,7 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
     const bool identity_transform =
         sensor.transform_to_output.rotation ==
             std::array<double, 9U>{1.0, 0.0, 0.0, 0.0, 1.0,
-                                  0.0, 0.0, 0.0, 1.0} &&
+                                   0.0, 0.0, 0.0, 1.0} &&
         sensor.transform_to_output.translation ==
             std::array<double, 3U>{0.0, 0.0, 0.0};
     for (std::size_t input_offset = 0U; input_offset < sensor.points.size();
@@ -472,8 +465,7 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
               "Segmentation label has no merged cluster record");
         }
         merged_label = merged_labels[label_offset];
-      } else if (local_label != kGroundLabel &&
-                 local_label != kInvalidLabel) {
+      } else if (local_label != kGroundLabel && local_label != kInvalidLabel) {
         throw std::runtime_error("Segmentation contains an invalid label");
       }
       if (sensor.segmentation.classes_by_input[input_offset] ==
@@ -502,6 +494,81 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
           input.input_index, sensor.segmentation.classes_by_input[input_offset],
           merged_label});
     }
+  }
+
+  if (config_.vertical_ground_cleanup.enabled) {
+    output.stats.vertical_ground_cleanup_candidate_clusters =
+        output_cluster_count;
+    std::vector<double> minimum_z(output_cluster_count,
+                                  std::numeric_limits<double>::infinity());
+    std::vector<double> maximum_z(output_cluster_count,
+                                  -std::numeric_limits<double>::infinity());
+    std::vector<std::size_t> point_counts(output_cluster_count, 0U);
+    for (const auto &point : output.points) {
+      if (point.label < 0) {
+        continue;
+      }
+      const auto label = static_cast<std::size_t>(point.label);
+      if (label >= output_cluster_count) {
+        throw std::runtime_error("Merged point label exceeds cluster count");
+      }
+      minimum_z[label] = std::min(minimum_z[label], point.z);
+      maximum_z[label] = std::max(maximum_z[label], point.z);
+      ++point_counts[label];
+    }
+
+    std::vector<std::int32_t> retained_labels(output_cluster_count,
+                                              kGroundLabel);
+    std::size_t retained_cluster_count = 0U;
+    for (std::size_t label = 0U; label < output_cluster_count; ++label) {
+      if (point_counts[label] == 0U) {
+        // NGRIR can create a synthetic bridge component with no original
+        // observed non-ground return.  Stage A historically keeps that empty
+        // cluster record, so it has no measured vertical span to classify and
+        // must pass through unchanged.  It contributes no PointCloud2 points
+        // and therefore cannot become a Stage B proposal.
+        retained_labels[label] =
+            static_cast<std::int32_t>(retained_cluster_count++);
+        continue;
+      }
+      const auto vertical_span = maximum_z[label] - minimum_z[label];
+      if (vertical_span <
+          config_.vertical_ground_cleanup.minimum_vertical_span_m) {
+        ++output.stats.vertical_ground_cleanup_reclassified_clusters;
+        output.stats.vertical_ground_cleanup_reclassified_points +=
+            point_counts[label];
+        continue;
+      }
+      retained_labels[label] =
+          static_cast<std::int32_t>(retained_cluster_count++);
+    }
+
+    std::vector<MergedPoint> cleaned_points;
+    cleaned_points.reserve(
+        output.points.size() -
+        (retain_visualization_data
+             ? 0U
+             : output.stats.vertical_ground_cleanup_reclassified_points));
+    for (auto &point : output.points) {
+      if (point.label < 0) {
+        cleaned_points.push_back(std::move(point));
+        continue;
+      }
+      const auto retained_label =
+          retained_labels[static_cast<std::size_t>(point.label)];
+      if (retained_label == kGroundLabel) {
+        if (retain_visualization_data) {
+          point.label = kGroundLabel;
+          point.point_class = InputPointClass::kGround;
+          cleaned_points.push_back(std::move(point));
+        }
+        continue;
+      }
+      point.label = retained_label;
+      cleaned_points.push_back(std::move(point));
+    }
+    output.points = std::move(cleaned_points);
+    output_cluster_count = retained_cluster_count;
   }
 
   if (retain_visualization_data) {

@@ -41,10 +41,18 @@ struct SeamDefinition {
   AzimuthSeamSide second_side{AzimuthSeamSide::kMinimum};
 };
 
+struct VerticalGroundCleanupConfig {
+  // Disabled by default so generic/paper-aligned configurations retain their
+  // existing Stage A semantics.
+  bool enabled{false};
+  double minimum_vertical_span_m{0.05};
+};
+
 struct MultiSensorMergeConfig {
   double maximum_point_distance_m{1.8};
   double seam_band_rad{0.2617993877991494}; // 15 degrees
   std::vector<SeamDefinition> seams;
+  VerticalGroundCleanupConfig vertical_ground_cleanup;
 };
 
 struct MergedPoint {
@@ -79,6 +87,9 @@ struct MultiSensorMergeStats {
   std::size_t seam_candidate_points{0U};
   std::size_t seam_distance_matches{0U};
   std::size_t cluster_unions{0U};
+  std::size_t vertical_ground_cleanup_candidate_clusters{0U};
+  std::size_t vertical_ground_cleanup_reclassified_clusters{0U};
+  std::size_t vertical_ground_cleanup_reclassified_points{0U};
   std::size_t output_clusters{0U};
 };
 
@@ -93,11 +104,18 @@ public:
   explicit MultiSensorMerger(MultiSensorMergeConfig config);
 
   /// `retain_visualization_data=false` emits only labelled points and omits
-  /// per-cluster geometry. The label remap, seam unions, point order and
-  /// `stats.output_clusters` remain identical for the Stage B input cloud.
+  /// per-cluster geometry. Post-merge ground cleanup, the non-ground label
+  /// remap, seam unions, non-ground point order and `stats.output_clusters`
+  /// remain identical for the Stage B input cloud. In full mode, points
+  /// reclassified by the cleanup remain available as ground visualization
+  /// points; compact mode omits them like every other ground point.
   [[nodiscard]] MultiSensorMergeResult
   merge(const std::vector<SensorSegmentation> &sensors,
         bool retain_visualization_data = true) const;
+
+  [[nodiscard]] const MultiSensorMergeConfig &config() const noexcept {
+    return config_;
+  }
 
 private:
   MultiSensorMergeConfig config_;

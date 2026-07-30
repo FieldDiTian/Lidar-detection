@@ -47,6 +47,59 @@ lidar_detection::MultiSensorMergeConfig default_config() {
   return config;
 }
 
+lidar_detection::SensorSegmentation
+make_vertical_span_sensor(const std::vector<double> &vertical_spans) {
+  lidar_detection::SensorSegmentation sensor;
+  sensor.sensor_id = 0U;
+  sensor.min_azimuth_rad = -1.1;
+  sensor.max_azimuth_rad = 1.1;
+  for (std::size_t label = 0U; label < vertical_spans.size(); ++label) {
+    const auto x = 5.0 + 4.0 * static_cast<double>(label);
+    const auto input_offset = sensor.points.size();
+    sensor.points.push_back(lidar_detection::PointXYZIR{
+        x, 0.0, -0.4, x, 0.0, 0.0, 1.0, 0.0, 0U, 0U, input_offset});
+    sensor.points.push_back(lidar_detection::PointXYZIR{
+        x + 0.2, 0.1, -0.4 + vertical_spans[label], x + 0.2, 0.0, 0.0, 1.0, 0.0,
+        1U, 0U, input_offset + 1U});
+    sensor.segmentation.labels_by_input.push_back(
+        static_cast<std::int32_t>(label));
+    sensor.segmentation.labels_by_input.push_back(
+        static_cast<std::int32_t>(label));
+    sensor.segmentation.classes_by_input.push_back(
+        lidar_detection::InputPointClass::kNonGround);
+    sensor.segmentation.classes_by_input.push_back(
+        lidar_detection::InputPointClass::kNonGround);
+    lidar_detection::SegmentationCluster cluster;
+    cluster.label = static_cast<std::int32_t>(label);
+    cluster.input_offsets = {input_offset, input_offset + 1U};
+    cluster.input_indices = {input_offset, input_offset + 1U};
+    sensor.segmentation.clusters.push_back(std::move(cluster));
+  }
+  sensor.segmentation.stats.clustered_input_points = sensor.points.size();
+  return sensor;
+}
+
+lidar_detection::SensorSegmentation
+make_two_point_cluster_sensor(std::uint16_t sensor_id, double first_azimuth,
+                              double second_azimuth, double minimum_z,
+                              double maximum_z) {
+  auto sensor = make_sensor(sensor_id, first_azimuth, 5.0, 0.0);
+  sensor.points[0U].z = minimum_z;
+  auto second = sensor.points[0U];
+  second.x = 5.1;
+  second.z = maximum_z;
+  second.azimuth = second_azimuth;
+  second.input_index = 1U;
+  sensor.points.push_back(second);
+  sensor.segmentation.labels_by_input.push_back(0);
+  sensor.segmentation.classes_by_input.push_back(
+      lidar_detection::InputPointClass::kNonGround);
+  sensor.segmentation.clusters[0U].input_offsets.push_back(1U);
+  sensor.segmentation.clusters[0U].input_indices.push_back(1U);
+  sensor.segmentation.stats.clustered_input_points = 2U;
+  return sensor;
+}
+
 TEST(MultiSensorMerger, MergesOnlyNearbyClustersAcrossConfiguredSeam) {
   const auto first = make_sensor(0U, 1.05, 5.0, 0.0);
   const auto second = make_sensor(1U, -1.05, 4.0, 1.2);
@@ -106,10 +159,9 @@ TEST(MultiSensorMerger, PreservesGroundClassificationAndTransform) {
 TEST(MultiSensorMerger,
      CompactModePreservesClusterProjectionAndAccountsSkippedGround) {
   auto sensor = make_sensor(0U, 0.0, 2.0, 3.0);
-  sensor.points.push_back(lidar_detection::PointXYZIR{
-      8.0, 1.0, -0.5, 8.0, 0.0, 0.0, 0.25, 1U, 0U, 1U});
-  sensor.segmentation.labels_by_input.push_back(
-      lidar_detection::kGroundLabel);
+  sensor.points.push_back(lidar_detection::PointXYZIR{8.0, 1.0, -0.5, 8.0, 0.0,
+                                                      0.0, 0.25, 1U, 0U, 1U});
+  sensor.segmentation.labels_by_input.push_back(lidar_detection::kGroundLabel);
   sensor.segmentation.classes_by_input.push_back(
       lidar_detection::InputPointClass::kGround);
 
@@ -133,6 +185,184 @@ TEST(MultiSensorMerger,
             0);
   EXPECT_TRUE(compact.clusters.empty());
   EXPECT_EQ(compact.stats.output_clusters, full.stats.output_clusters);
+}
+
+TEST(MultiSensorMerger, GenericConfigurationLeavesFlatClustersUnchanged) {
+  auto config = default_config();
+  config.seams.clear();
+  ASSERT_FALSE(config.vertical_ground_cleanup.enabled);
+
+  const lidar_detection::MultiSensorMerger merger(config);
+  const auto result = merger.merge({make_vertical_span_sensor({0.02})});
+
+  ASSERT_EQ(result.clusters.size(), 1U);
+  ASSERT_EQ(result.points.size(), 2U);
+  EXPECT_EQ(result.stats.output_clusters, 1U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_candidate_clusters, 0U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_reclassified_points, 0U);
+  EXPECT_EQ(result.points[0U].label, 0);
+  EXPECT_EQ(result.points[1U].label, 0);
+}
+
+TEST(MultiSensorMerger, VerticalCleanupPreservesSyntheticEmptyNgrirClusters) {
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  auto sensor = make_vertical_span_sensor({0.30});
+  lidar_detection::SegmentationCluster synthetic_bridge;
+  synthetic_bridge.label = 1;
+  sensor.segmentation.clusters.push_back(std::move(synthetic_bridge));
+
+  const auto full = merger.merge({sensor});
+  const auto compact = merger.merge({sensor}, false);
+
+  EXPECT_EQ(full.stats.vertical_ground_cleanup_candidate_clusters, 2U);
+  EXPECT_EQ(full.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
+  EXPECT_EQ(full.stats.output_clusters, 2U);
+  ASSERT_EQ(full.clusters.size(), 2U);
+  EXPECT_EQ(full.clusters[0U].point_offsets.size(), 2U);
+  EXPECT_TRUE(full.clusters[1U].point_offsets.empty());
+  EXPECT_EQ(compact.stats.output_clusters, 2U);
+  EXPECT_EQ(compact.points.size(), 2U);
+}
+
+TEST(MultiSensorMerger,
+     LagunaVerticalCleanupKeepsPartialVehiclesAndRemovesRoadLeakage) {
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  const lidar_detection::MultiSensorMerger merger(config);
+  const auto sensor = make_vertical_span_sensor({0.02, 0.30, 0.46});
+
+  const auto full = merger.merge({sensor});
+  const auto compact = merger.merge({sensor}, false);
+
+  ASSERT_EQ(full.points.size(), 6U);
+  ASSERT_EQ(full.clusters.size(), 2U);
+  EXPECT_EQ(full.stats.valid_input_points, 6U);
+  EXPECT_EQ(full.stats.retained_points, 6U);
+  EXPECT_EQ(full.stats.output_clusters, 2U);
+  EXPECT_EQ(full.stats.vertical_ground_cleanup_candidate_clusters, 3U);
+  EXPECT_EQ(full.stats.vertical_ground_cleanup_reclassified_clusters, 1U);
+  EXPECT_EQ(full.stats.vertical_ground_cleanup_reclassified_points, 2U);
+  EXPECT_EQ(full.points[0U].label, lidar_detection::kGroundLabel);
+  EXPECT_EQ(full.points[1U].label, lidar_detection::kGroundLabel);
+  EXPECT_EQ(full.points[0U].point_class,
+            lidar_detection::InputPointClass::kGround);
+  EXPECT_EQ(full.points[1U].point_class,
+            lidar_detection::InputPointClass::kGround);
+  EXPECT_EQ(full.points[2U].label, 0);
+  EXPECT_EQ(full.points[3U].label, 0);
+  EXPECT_EQ(full.points[4U].label, 1);
+  EXPECT_EQ(full.points[5U].label, 1);
+  EXPECT_EQ(full.clusters[0U].point_offsets,
+            (std::vector<std::size_t>{2U, 3U}));
+  EXPECT_EQ(full.clusters[1U].point_offsets,
+            (std::vector<std::size_t>{4U, 5U}));
+  EXPECT_DOUBLE_EQ(
+      full.clusters[0U].maximum[2U] - full.clusters[0U].minimum[2U], 0.30);
+  EXPECT_DOUBLE_EQ(
+      full.clusters[1U].maximum[2U] - full.clusters[1U].minimum[2U], 0.46);
+
+  ASSERT_EQ(compact.points.size(), 4U);
+  EXPECT_TRUE(compact.clusters.empty());
+  EXPECT_EQ(compact.stats.valid_input_points, full.stats.valid_input_points);
+  EXPECT_EQ(compact.stats.retained_points, 4U);
+  EXPECT_EQ(compact.stats.output_clusters, full.stats.output_clusters);
+  EXPECT_EQ(compact.stats.vertical_ground_cleanup_candidate_clusters, 3U);
+  EXPECT_EQ(compact.stats.vertical_ground_cleanup_reclassified_clusters, 1U);
+  EXPECT_EQ(compact.stats.vertical_ground_cleanup_reclassified_points, 2U);
+  for (std::size_t compact_offset = 0U; compact_offset < compact.points.size();
+       ++compact_offset) {
+    const auto &compact_point = compact.points[compact_offset];
+    const auto &full_point = full.points[compact_offset + 2U];
+    EXPECT_EQ(compact_point.label, full_point.label);
+    EXPECT_EQ(compact_point.point_class, full_point.point_class);
+    EXPECT_EQ(compact_point.source_index, full_point.source_index);
+    EXPECT_EQ(std::memcmp(&compact_point.x, &full_point.x, sizeof(double) * 3U),
+              0);
+  }
+}
+
+TEST(MultiSensorMerger, VerticalSpanIsEvaluatedAfterThreeSensorSeamMerge) {
+  const auto front = make_two_point_cluster_sensor(0U, 1.05, 1.05, 0.00, 0.02);
+  const auto left = make_two_point_cluster_sensor(1U, -1.05, 1.05, 0.14, 0.16);
+  const auto right =
+      make_two_point_cluster_sensor(2U, -1.05, -1.05, 0.28, 0.30);
+  auto config = default_config();
+  config.seams.push_back(lidar_detection::SeamDefinition{
+      1U, lidar_detection::AzimuthSeamSide::kMaximum, 2U,
+      lidar_detection::AzimuthSeamSide::kMinimum});
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  const auto full = merger.merge({front, left, right});
+  const auto compact = merger.merge({front, left, right}, false);
+
+  EXPECT_EQ(full.stats.cluster_unions, 2U);
+  EXPECT_EQ(full.stats.vertical_ground_cleanup_candidate_clusters, 1U);
+  EXPECT_EQ(full.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
+  EXPECT_EQ(full.stats.output_clusters, 1U);
+  ASSERT_EQ(full.clusters.size(), 1U);
+  EXPECT_EQ(full.clusters[0U].sensor_mask, 0b111U);
+  EXPECT_EQ(full.clusters[0U].point_offsets.size(), 6U);
+  EXPECT_DOUBLE_EQ(
+      full.clusters[0U].maximum[2U] - full.clusters[0U].minimum[2U], 0.30);
+  EXPECT_EQ(compact.points.size(), 6U);
+  EXPECT_EQ(compact.stats.output_clusters, full.stats.output_clusters);
+  EXPECT_EQ(compact.stats.vertical_ground_cleanup_candidate_clusters, 1U);
+  EXPECT_EQ(compact.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
+}
+
+TEST(MultiSensorMerger, VerticalCleanupUsesStrictMinimumSpanBoundary) {
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  auto sensor = make_vertical_span_sensor({0.05});
+  sensor.points[0U].z = 0.0;
+  sensor.points[1U].z = 0.05;
+  const auto result = merger.merge({sensor});
+
+  EXPECT_EQ(result.stats.output_clusters, 1U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
+  ASSERT_EQ(result.clusters.size(), 1U);
+}
+
+TEST(MultiSensorMerger, VerticalCleanupDoesNotLimitDisjointTargetCount) {
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  const auto result = merger.merge(
+      {make_vertical_span_sensor({0.30, 0.46, 0.30, 0.46, 0.30, 0.46})});
+
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_candidate_clusters, 6U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
+  EXPECT_EQ(result.stats.output_clusters, 6U);
+  EXPECT_EQ(result.clusters.size(), 6U);
+}
+
+TEST(MultiSensorMerger, RejectsInvalidVerticalCleanupThreshold) {
+  auto config = default_config();
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.0;
+  EXPECT_THROW((void)lidar_detection::MultiSensorMerger(config),
+               std::invalid_argument);
+
+  config.vertical_ground_cleanup.minimum_vertical_span_m =
+      std::numeric_limits<double>::infinity();
+  EXPECT_THROW((void)lidar_detection::MultiSensorMerger(config),
+               std::invalid_argument);
 }
 
 TEST(MultiSensorMerger, OmitsDiscardedPixelCollisionFromSegmentedOutput) {
@@ -176,8 +406,7 @@ TEST(MultiSensorMerger,
   first.segmentation.clusters.push_back(second_cluster);
   // Cluster vector order is independent of the dense local label. Preserve
   // the original global-label assignment order while indexing by local label.
-  std::swap(first.segmentation.clusters[0U],
-            first.segmentation.clusters[1U]);
+  std::swap(first.segmentation.clusters[0U], first.segmentation.clusters[1U]);
 
   auto second = make_sensor(17U, 0.0, -6.0, 0.25);
   second.points.front().y = 3.0;
@@ -206,43 +435,39 @@ TEST(MultiSensorMerger,
       first.points[1U].x, first.points[1U].y, first.points[1U].z);
   const auto third_expected = second.transform_to_output.apply(
       second.points[0U].x, second.points[0U].y, second.points[0U].z);
-  EXPECT_EQ(std::memcmp(&result.points[0U].x, &first_expected[0U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(std::memcmp(&result.points[0U].y, &first_expected[1U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(std::memcmp(&result.points[0U].z, &first_expected[2U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(std::memcmp(&result.points[1U].x, &second_expected[0U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(std::memcmp(&result.points[1U].y, &second_expected[1U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(std::memcmp(&result.points[1U].z, &second_expected[2U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(std::memcmp(&result.points[2U].x, &third_expected[0U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(std::memcmp(&result.points[2U].y, &third_expected[1U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(std::memcmp(&result.points[2U].z, &third_expected[2U],
-                        sizeof(double)),
-            0);
-  EXPECT_EQ(result.clusters[0U].point_offsets,
-            (std::vector<std::size_t>{1U}));
-  EXPECT_EQ(result.clusters[1U].point_offsets,
-            (std::vector<std::size_t>{0U}));
-  EXPECT_EQ(result.clusters[2U].point_offsets,
-            (std::vector<std::size_t>{2U}));
+  EXPECT_EQ(
+      std::memcmp(&result.points[0U].x, &first_expected[0U], sizeof(double)),
+      0);
+  EXPECT_EQ(
+      std::memcmp(&result.points[0U].y, &first_expected[1U], sizeof(double)),
+      0);
+  EXPECT_EQ(
+      std::memcmp(&result.points[0U].z, &first_expected[2U], sizeof(double)),
+      0);
+  EXPECT_EQ(
+      std::memcmp(&result.points[1U].x, &second_expected[0U], sizeof(double)),
+      0);
+  EXPECT_EQ(
+      std::memcmp(&result.points[1U].y, &second_expected[1U], sizeof(double)),
+      0);
+  EXPECT_EQ(
+      std::memcmp(&result.points[1U].z, &second_expected[2U], sizeof(double)),
+      0);
+  EXPECT_EQ(
+      std::memcmp(&result.points[2U].x, &third_expected[0U], sizeof(double)),
+      0);
+  EXPECT_EQ(
+      std::memcmp(&result.points[2U].y, &third_expected[1U], sizeof(double)),
+      0);
+  EXPECT_EQ(
+      std::memcmp(&result.points[2U].z, &third_expected[2U], sizeof(double)),
+      0);
+  EXPECT_EQ(result.clusters[0U].point_offsets, (std::vector<std::size_t>{1U}));
+  EXPECT_EQ(result.clusters[1U].point_offsets, (std::vector<std::size_t>{0U}));
+  EXPECT_EQ(result.clusters[2U].point_offsets, (std::vector<std::size_t>{2U}));
   EXPECT_EQ(result.clusters[0U].sensor_mask, 0U);
   EXPECT_EQ(result.clusters[1U].sensor_mask, 0U);
-  EXPECT_EQ(result.clusters[2U].sensor_mask,
-            std::uint64_t{1U} << 17U);
+  EXPECT_EQ(result.clusters[2U].sensor_mask, std::uint64_t{1U} << 17U);
 }
 
 TEST(MultiSensorMerger, ResolvesArbitrarySensorIdsInSeamDefinitions) {
@@ -281,8 +506,7 @@ TEST(MultiSensorMerger, RejectsMalformedPointAndClusterLabelsFailClosed) {
 
   auto unknown_point_label = make_sensor(511U, 0.0, 2.0, 0.0);
   unknown_point_label.segmentation.labels_by_input[0U] = 1;
-  EXPECT_THROW((void)merger.merge({unknown_point_label}),
-               std::runtime_error);
+  EXPECT_THROW((void)merger.merge({unknown_point_label}), std::runtime_error);
 
   auto illegal_negative_label = make_sensor(512U, 0.0, 2.0, 0.0);
   illegal_negative_label.segmentation.labels_by_input[0U] = -3;

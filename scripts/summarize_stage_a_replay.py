@@ -42,6 +42,10 @@ INPUT_EXISTENCE_PROBABILITY_POLICY = (
     "sdk_existence_probability_minimum_uint8"
 )
 LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8 = 128
+VERTICAL_GROUND_CLEANUP_POLICY = (
+    "post_merge_vertical_span_lt_minimum_reclassify_ground"
+)
+LAGUNA_MINIMUM_VERTICAL_SPAN_M = 0.05
 
 INPUT_TOPICS = {
     "front": "/luminar_front/points",
@@ -83,6 +87,10 @@ class Thresholds:
     max_observed_ground_pair_guard_p95_fraction: float = 0.01
     max_observed_ground_pair_guard_fraction: float = 0.02
     max_ground_guard_zero_support_observed_pixels: int = 0
+    expected_minimum_vertical_span_m: float = (
+        LAGUNA_MINIMUM_VERTICAL_SPAN_M
+    )
+    minimum_vertical_cleanup_reclassified_clusters: int = 1
 
 
 @dataclass(frozen=True)
@@ -733,6 +741,117 @@ def _input_adapter(
     }
 
 
+def _vertical_ground_cleanup(
+    diagnostics: Sequence[DiagnosticObservation],
+    thresholds: Thresholds,
+) -> dict[str, Any]:
+    """Verify the Laguna post-merge ground-leakage cleanup per frame."""
+
+    policy_frames = 0
+    accounting_frames = 0
+    candidate_clusters_total = 0
+    output_clusters_total = 0
+    reclassified_clusters_total = 0
+    reclassified_points_total = 0
+    failures: list[str] = []
+
+    for frame_index, diagnostic in enumerate(diagnostics):
+        values = diagnostic.values
+        minimum_vertical_span = _parse_float(
+            values, "merged_minimum_vertical_span_m"
+        )
+        policy_matches = (
+            values.get("merged_vertical_ground_cleanup_policy")
+            == VERTICAL_GROUND_CLEANUP_POLICY
+            and values.get("merged_vertical_ground_cleanup_enabled")
+            == "true"
+            and minimum_vertical_span is not None
+            and math.isclose(
+                minimum_vertical_span,
+                thresholds.expected_minimum_vertical_span_m,
+                rel_tol=0.0,
+                abs_tol=1.0e-9,
+            )
+        )
+        if policy_matches:
+            policy_frames += 1
+        else:
+            failures.append(
+                f"diagnostic {frame_index} vertical-ground-cleanup "
+                "policy mismatch"
+            )
+
+        candidate_clusters = _parse_counter(
+            values,
+            "merged_vertical_ground_cleanup_candidate_clusters",
+        )
+        output_clusters = _parse_counter(values, "merged_clusters")
+        reclassified_clusters = _parse_counter(
+            values,
+            "merged_vertical_ground_cleanup_reclassified_clusters",
+        )
+        reclassified_points = _parse_counter(
+            values,
+            "merged_vertical_ground_cleanup_reclassified_points",
+        )
+        if (
+            candidate_clusters is None
+            or output_clusters is None
+            or reclassified_clusters is None
+            or reclassified_points is None
+            or candidate_clusters
+            != output_clusters + reclassified_clusters
+        ):
+            failures.append(
+                f"diagnostic {frame_index} vertical-ground-cleanup "
+                "accounting mismatch"
+            )
+            continue
+
+        accounting_frames += 1
+        candidate_clusters_total += candidate_clusters
+        output_clusters_total += output_clusters
+        reclassified_clusters_total += reclassified_clusters
+        reclassified_points_total += reclassified_points
+
+    activated = (
+        reclassified_clusters_total
+        >= thresholds.minimum_vertical_cleanup_reclassified_clusters
+    )
+    if diagnostics and not activated:
+        failures.append(
+            "vertical-ground cleanup did not reclassify any cluster"
+        )
+
+    return {
+        "scope": (
+            "Laguna post-merge ground-leakage adaptation; this policy and "
+            "threshold are not parameters published by the paper."
+        ),
+        "policy": VERTICAL_GROUND_CLEANUP_POLICY,
+        "enabled": True,
+        "minimum_vertical_span_m": (
+            thresholds.expected_minimum_vertical_span_m
+        ),
+        "diagnostic_frames": len(diagnostics),
+        "policy_verified_frames": policy_frames,
+        "accounting_verified_frames": accounting_frames,
+        "candidate_clusters_total": candidate_clusters_total,
+        "output_clusters_total": output_clusters_total,
+        "reclassified_clusters_total": reclassified_clusters_total,
+        "reclassified_points_total": reclassified_points_total,
+        "activated": activated,
+        "all_verified": (
+            bool(diagnostics)
+            and policy_frames == len(diagnostics)
+            and accounting_frames == len(diagnostics)
+            and activated
+            and not failures
+        ),
+        "failures": failures,
+    }
+
+
 def _check(
     checks: dict[str, dict[str, Any]],
     failures: list[str],
@@ -842,6 +961,9 @@ def build_summary(
     failures: list[str] = []
     paper_semantics = _paper_semantics(diagnostics, thresholds)
     input_adapter = _input_adapter(diagnostics)
+    vertical_ground_cleanup = _vertical_ground_cleanup(
+        diagnostics, thresholds
+    )
     for sensor, count in node_input_counts.items():
         _check(
             checks,
@@ -1005,6 +1127,18 @@ def build_summary(
     _check(
         checks,
         failures,
+        "laguna_vertical_ground_cleanup",
+        vertical_ground_cleanup["all_verified"],
+        "==",
+        True,
+        vertical_ground_cleanup["all_verified"] is True,
+        "Laguna post-merge vertical-ground-cleanup diagnostics are "
+        "incomplete or inconsistent: "
+        f"{vertical_ground_cleanup['failures']}",
+    )
+    _check(
+        checks,
+        failures,
         "strict_paper_semantics",
         paper_semantics["all_verified"],
         "==",
@@ -1109,6 +1243,7 @@ def build_summary(
             ),
         },
         "input_adapter": input_adapter,
+        "vertical_ground_cleanup": vertical_ground_cleanup,
         "paper_semantics": paper_semantics,
         "thresholds": asdict(thresholds),
         "checks": checks,

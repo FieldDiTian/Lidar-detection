@@ -30,6 +30,10 @@ INPUT_EXISTENCE_PROBABILITY_POLICY = (
     "sdk_existence_probability_minimum_uint8"
 )
 LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8 = 128
+VERTICAL_GROUND_CLEANUP_POLICY = (
+    "post_merge_vertical_span_lt_minimum_reclassify_ground"
+)
+LAGUNA_MINIMUM_VERTICAL_SPAN_M = 0.05
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,10 @@ class Thresholds:
     maximum_ground_pair_changed_xyz_p95_fraction: float = 0.01
     maximum_ground_pair_changed_xyz_fraction: float = 0.02
     maximum_ground_pair_zero_support_pixels: int = 0
+    minimum_vertical_cleanup_reclassified_clusters: int = 1
+    vertical_cleanup_minimum_span_m: float = (
+        LAGUNA_MINIMUM_VERTICAL_SPAN_M
+    )
 
 
 def _finite_number(value: Any) -> float | None:
@@ -90,6 +98,31 @@ def _valid_sha256(value: Any) -> bool:
         isinstance(value, str)
         and len(value) == 64
         and all(character in "0123456789abcdef" for character in value)
+    )
+
+
+def _vertical_cleanup_totals_valid(report: dict[str, Any]) -> bool:
+    """Validate aggregate cluster accounting without imposing a count cap."""
+
+    values = {
+        key: report.get(key)
+        for key in (
+            "candidate_clusters_total",
+            "output_clusters_total",
+            "reclassified_clusters_total",
+            "reclassified_points_total",
+        )
+    }
+    if not all(
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 0
+        for value in values.values()
+    ):
+        return False
+    return values["candidate_clusters_total"] == (
+        values["output_clusters_total"]
+        + values["reclassified_clusters_total"]
     )
 
 
@@ -343,6 +376,59 @@ def assess(
         ),
         thresholds.maximum_ground_pair_zero_support_pixels,
     )
+    replay_vertical_cleanup = _object(
+        replay.get("vertical_ground_cleanup")
+    )
+    exact(
+        "replay_vertical_ground_cleanup_verified",
+        replay_vertical_cleanup.get("all_verified"),
+        True,
+    )
+    exact(
+        "replay_vertical_ground_cleanup_policy",
+        replay_vertical_cleanup.get("policy"),
+        VERTICAL_GROUND_CLEANUP_POLICY,
+    )
+    exact(
+        "replay_vertical_ground_cleanup_enabled",
+        replay_vertical_cleanup.get("enabled"),
+        True,
+    )
+    numeric_exact(
+        "replay_vertical_ground_cleanup_minimum_span_m",
+        replay_vertical_cleanup.get("minimum_vertical_span_m"),
+        thresholds.vertical_cleanup_minimum_span_m,
+    )
+    exact(
+        "replay_vertical_ground_cleanup_diagnostic_frames",
+        replay_vertical_cleanup.get("diagnostic_frames"),
+        replay_paper_semantics.get("diagnostic_frames"),
+    )
+    exact(
+        "replay_vertical_ground_cleanup_policy_frames",
+        replay_vertical_cleanup.get("policy_verified_frames"),
+        replay_vertical_cleanup.get("diagnostic_frames"),
+    )
+    exact(
+        "replay_vertical_ground_cleanup_accounting_frames",
+        replay_vertical_cleanup.get("accounting_verified_frames"),
+        replay_vertical_cleanup.get("diagnostic_frames"),
+    )
+    exact(
+        "replay_vertical_ground_cleanup_cluster_accounting",
+        _vertical_cleanup_totals_valid(replay_vertical_cleanup),
+        True,
+    )
+    at_least(
+        "replay_vertical_ground_cleanup_reclassified_clusters",
+        replay_vertical_cleanup.get("reclassified_clusters_total"),
+        thresholds.minimum_vertical_cleanup_reclassified_clusters,
+    )
+    exact(
+        "replay_vertical_ground_cleanup_activated",
+        replay_vertical_cleanup.get("activated"),
+        True,
+    )
 
     broad_source = _object(broad_replay.get("source_bag"))
     broad_data_flow = _object(broad_replay.get("data_flow"))
@@ -353,6 +439,9 @@ def assess(
     )
     broad_semantics = _object(broad_replay.get("paper_semantics"))
     broad_input_adapter = _object(broad_replay.get("input_adapter"))
+    broad_vertical_cleanup = _object(
+        broad_replay.get("vertical_ground_cleanup")
+    )
     exact(
         "broad_replay_schema",
         broad_replay.get("schema_version"),
@@ -423,6 +512,56 @@ def assess(
     exact(
         "broad_replay_input_adapter_rejection_activated",
         broad_input_adapter.get("rejection_activated"),
+        True,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_verified",
+        broad_vertical_cleanup.get("all_verified"),
+        True,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_policy",
+        broad_vertical_cleanup.get("policy"),
+        VERTICAL_GROUND_CLEANUP_POLICY,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_enabled",
+        broad_vertical_cleanup.get("enabled"),
+        True,
+    )
+    numeric_exact(
+        "broad_replay_vertical_ground_cleanup_minimum_span_m",
+        broad_vertical_cleanup.get("minimum_vertical_span_m"),
+        thresholds.vertical_cleanup_minimum_span_m,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_diagnostic_frames",
+        broad_vertical_cleanup.get("diagnostic_frames"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_policy_frames",
+        broad_vertical_cleanup.get("policy_verified_frames"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_accounting_frames",
+        broad_vertical_cleanup.get("accounting_verified_frames"),
+        thresholds.broad_replay_frames,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_cluster_accounting",
+        _vertical_cleanup_totals_valid(broad_vertical_cleanup),
+        True,
+    )
+    at_least(
+        "broad_replay_vertical_ground_cleanup_reclassified_clusters",
+        broad_vertical_cleanup.get("reclassified_clusters_total"),
+        thresholds.minimum_vertical_cleanup_reclassified_clusters,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_activated",
+        broad_vertical_cleanup.get("activated"),
         True,
     )
     exact(
@@ -1001,6 +1140,7 @@ def assess(
             "human_labelled_ground_truth_available": False,
             "normal_knn_is_automated_geometric_proxy": True,
             "opponent_pose_is_transponder_derived_proxy": True,
+            "laguna_vertical_ground_cleanup_is_dataset_adapter": True,
             "ground_pair_observability_is_same_cohort_ab_audit": True,
             "zero_threshold_output_is_bit_for_bit_reference_checked": True,
             "map_required_for_stage_a": False,

@@ -215,6 +215,18 @@ Per sensor, in parallel:
     This includes the left-right rear seam: the side FOVs have a narrow angular
     gap, but a nearby object can still occupy both edge columns and satisfy the
     paper's Euclidean merge test after both clouds are in `base_link`.
+11. Apply the Laguna truth-free ground-semantic adapter to each already-merged
+    non-ground cluster, before constructing Stage B's compact cloud. A cluster
+    whose `max(z)-min(z)` is **strictly below `0.05 m`** is vertically
+    degenerate at Laguna's chosen observability scale and its points are
+    reclassified as ground. `0.05 m` is five times the Luminar Iris `0.01 m`
+    range precision. This policy is disabled by default for generic
+    configurations and is applied on every synchronized set, including sets
+    where full visualization data is not retained. It uses no transponder/GT,
+    target direction, vehicle count, or track slot. It is a Stage A
+    ground-semantic adapter after cross-sensor merging—not a Stage B
+    vehicle-height gate, vehicle classifier threshold, or parameter published
+    by the paper.
 
 Paper parameters retained unless Laguna evidence requires a documented
 override:
@@ -230,6 +242,8 @@ Laguna SDK existence
 probability minimum:      128/255  (input adapter, not paper)
 Laguna observed-pair
 minimum 3D baseline:      0.005 m   (input adapter, not paper)
+Laguna merged-cluster
+minimum vertical span:     0.05 m    (ground adapter, not paper)
 ```
 
 For NGRIR, window `9` means offsets `k=1..4`, not a radius of nine.

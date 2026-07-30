@@ -190,6 +190,10 @@ def test_laguna_range_image_and_paper_parameters(parameters):
 
     merge = parameters["merge"]
     assert merge["maximum_point_distance_m"] == pytest.approx(1.8)
+    assert merge["vertical_ground_cleanup"] == {
+        "enabled": True,
+        "minimum_vertical_span_m": pytest.approx(0.05),
+    }
     assert merge["front_left"] == {
         "enabled": True,
         "front_side": "maximum",
@@ -218,14 +222,28 @@ def test_one_millisecond_nearest_stamp_synchronization(parameters):
 
     qos_path = REPOSITORY_ROOT / "config" / "laguna_replay_reliable_qos.yaml"
     qos = yaml.safe_load(qos_path.read_text(encoding="utf-8"))
-    assert set(qos) == {
+    lidar_topics = {
         "/luminar_front/points",
         "/luminar_left/points",
         "/luminar_right/points",
     }
-    for profile in qos.values():
+    # The backend replay contract is the three reliable LiDAR inputs.  A
+    # transient-local /tf_static override may be present for late-joining GUI
+    # clients, but it is deliberately optional for a backend-only checkout.
+    assert lidar_topics <= set(qos)
+    assert set(qos) <= lidar_topics | {"/tf_static"}
+    for topic in lidar_topics:
+        profile = qos[topic]
         assert profile["reliability"] == "reliable"
+        assert profile["durability"] == "volatile"
         assert profile["depth"] >= synchronization["qos_depth"]
+    if "/tf_static" in qos:
+        assert qos["/tf_static"] == {
+            "reliability": "reliable",
+            "durability": "transient_local",
+            "history": "keep_last",
+            "depth": 100,
+        }
 
     visualization = parameters["visualization"]
     assert visualization["marker_minimum_points"] > 0

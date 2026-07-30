@@ -97,6 +97,15 @@ def make_diagnostic(
             "processing_errors": str(processing_errors),
             "maximum_processing_queue_depth": "2",
             "maximum_sync_skew_ms": str(max_skew_ms),
+            "merged_vertical_ground_cleanup_policy": (
+                stage_a_summary.VERTICAL_GROUND_CLEANUP_POLICY
+            ),
+            "merged_vertical_ground_cleanup_enabled": "true",
+            "merged_minimum_vertical_span_m": "0.050000",
+            "merged_clusters": "8",
+            "merged_vertical_ground_cleanup_candidate_clusters": "10",
+            "merged_vertical_ground_cleanup_reclassified_clusters": "2",
+            "merged_vertical_ground_cleanup_reclassified_points": "24",
             **sensor_values,
         },
     )
@@ -189,6 +198,32 @@ def test_performance_and_data_flow_acceptance_is_not_quality_claim():
     )
     assert summary["paper_semantics"]["all_verified"] is True
     assert summary["paper_semantics"]["pixel_collisions_total"] == 3
+    assert summary["vertical_ground_cleanup"]["all_verified"] is True
+    assert (
+        summary["vertical_ground_cleanup"]["policy_verified_frames"]
+        == 1
+    )
+    assert (
+        summary["vertical_ground_cleanup"]["accounting_verified_frames"]
+        == 1
+    )
+    assert (
+        summary["vertical_ground_cleanup"]["candidate_clusters_total"]
+        == 10
+    )
+    assert (
+        summary["vertical_ground_cleanup"]["output_clusters_total"]
+        == 8
+    )
+    assert (
+        summary["vertical_ground_cleanup"]["reclassified_clusters_total"]
+        == 2
+    )
+    assert summary["vertical_ground_cleanup"]["activated"] is True
+    assert (
+        summary["checks"]["laguna_vertical_ground_cleanup"]["passed"]
+        is True
+    )
     assert (
         summary["paper_semantics"][
             "ground_guard_zero_support_observed_pixels_total"
@@ -281,6 +316,87 @@ def test_input_adapter_must_reject_at_least_one_sdk_return():
     assert summary["input_adapter"]["accounting_verified_frames"] == 1
     assert summary["input_adapter"]["rejection_activated"] is False
     assert summary["paper_semantics"]["all_verified"] is True
+
+
+@pytest.mark.parametrize(
+    "failure_kind",
+    ("missing", "disabled", "threshold", "accounting"),
+)
+def test_vertical_ground_cleanup_contract_fails_closed(failure_kind):
+    diagnostic = make_diagnostic()
+    if failure_kind == "missing":
+        del diagnostic.values["merged_vertical_ground_cleanup_policy"]
+    elif failure_kind == "disabled":
+        diagnostic.values["merged_vertical_ground_cleanup_policy"] = (
+            "disabled"
+        )
+        diagnostic.values["merged_vertical_ground_cleanup_enabled"] = "false"
+    elif failure_kind == "threshold":
+        diagnostic.values["merged_minimum_vertical_span_m"] = "0.049"
+    else:
+        diagnostic.values[
+            "merged_vertical_ground_cleanup_candidate_clusters"
+        ] = "11"
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    assert summary["accepted"] is False
+    assert summary["vertical_ground_cleanup"]["all_verified"] is False
+    assert (
+        summary["checks"]["laguna_vertical_ground_cleanup"]["passed"]
+        is False
+    )
+    if failure_kind == "accounting":
+        assert (
+            summary["vertical_ground_cleanup"][
+                "accounting_verified_frames"
+            ]
+            == 0
+        )
+    else:
+        assert (
+            summary["vertical_ground_cleanup"]["policy_verified_frames"]
+            == 0
+        )
+
+
+def test_vertical_ground_cleanup_must_activate_without_count_cap():
+    diagnostic = make_diagnostic()
+    diagnostic.values["merged_clusters"] = "10"
+    diagnostic.values[
+        "merged_vertical_ground_cleanup_reclassified_clusters"
+    ] = "0"
+    diagnostic.values[
+        "merged_vertical_ground_cleanup_reclassified_points"
+    ] = "0"
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    cleanup = summary["vertical_ground_cleanup"]
+    assert summary["accepted"] is False
+    assert cleanup["policy_verified_frames"] == 1
+    assert cleanup["accounting_verified_frames"] == 1
+    assert cleanup["reclassified_clusters_total"] == 0
+    assert cleanup["activated"] is False
+    assert cleanup["all_verified"] is False
+    assert (
+        summary["checks"]["laguna_vertical_ground_cleanup"]["passed"]
+        is False
+    )
 
 
 def test_rejects_latency_loss_queue_drop_and_output_loss():

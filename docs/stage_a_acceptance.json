@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "stage": "A - Point Cloud Segmentation",
   "accepted": true,
   "failures": [],
@@ -9,7 +9,8 @@
     "engineering_acceptance_not_human_labelled_accuracy": true,
     "map_required_for_stage_a": false,
     "decoder_reimplemented": false,
-    "decoded_input_reused_from_perception_ws": true
+    "decoded_input_reused_from_perception_ws": true,
+    "current_laguna_vertical_ground_cleanup_evaluated": true
   },
   "dimensional_contract": {
     "stage_a": "3D point cloud segmentation through reversible 2D range/elevation/label index images",
@@ -53,6 +54,7 @@
   },
   "ground_pair_observability_adapter": {
     "paper_parameter": false,
+    "scope": "unchanged_pre_merge_ground_pair_adapter",
     "minimum_3d_connecting_vector_distance_m": 0.005,
     "strict_lower_boundary": true,
     "applies_only_to_two_observed_returns": true,
@@ -85,12 +87,21 @@
     "processed_sets": 100,
     "processing_queue_drops": 0,
     "processing_errors": 0,
-    "algorithm_latency_mean_ms": 30.64845971,
-    "algorithm_latency_p95_ms": 35.3282216,
-    "algorithm_latency_maximum_ms": 36.663726,
+    "algorithm_latency_mean_ms": 18.02551756,
+    "algorithm_latency_p95_ms": 23.3279027,
+    "algorithm_latency_maximum_ms": 26.483753,
     "sdk_rejected_points": 327468,
     "ground_guard_fraction_p95": 0.0006496439104992662,
-    "ground_guard_fraction_maximum": 0.0008347925235167162
+    "ground_guard_fraction_maximum": 0.0008347925235167162,
+    "vertical_ground_cleanup": {
+      "enabled": true,
+      "minimum_vertical_span_m": 0.05,
+      "candidate_clusters": 154982,
+      "reclassified_clusters": 74199,
+      "reclassified_points": 121333,
+      "output_clusters": 80783,
+      "accounting_verified_frames": 100
+    }
   },
   "broad_replay": {
     "accepted": true,
@@ -99,22 +110,33 @@
     "processed_sets": 500,
     "processing_queue_drops": 0,
     "processing_errors": 0,
-    "algorithm_latency_mean_ms": 42.061091716,
-    "algorithm_latency_p95_ms": 73.34491284999999,
-    "algorithm_latency_maximum_ms": 78.242991,
+    "algorithm_latency_mean_ms": 19.590148388000003,
+    "algorithm_latency_p95_ms": 24.614437099999993,
+    "algorithm_latency_maximum_ms": 33.977707,
     "sdk_rejected_points": 2210572,
     "compact_cluster_outputs": 500,
     "diagnostic_outputs": 500,
     "latency_outputs": 500,
-    "each_visualization_output": 100
+    "each_visualization_output": 100,
+    "maximum_sync_skew_ms": 0.192989,
+    "vertical_ground_cleanup": {
+      "enabled": true,
+      "policy": "post_merge_vertical_span_lt_minimum_reclassify_ground",
+      "minimum_vertical_span_m": 0.05,
+      "candidate_clusters": 1054097,
+      "reclassified_clusters": 457628,
+      "reclassified_points": 764585,
+      "output_clusters": 596469,
+      "accounting_verified_frames": 500,
+      "policy_verified_frames": 500
+    }
   },
-  "latest_optimization_validation": {
+  "current_vertical_cleanup_validation": {
     "accepted": true,
-    "commit": "dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4",
-    "sealed_before_stage_b_tuning": true,
-    "frames": 600,
-    "windows": 5,
-    "processed_sets": 600,
+    "source_binding": "exact live worktree files by full-file SHA-256; no commit claimed",
+    "frames": 500,
+    "windows": 10,
+    "processed_sets": 500,
     "processing_queue_drops": 0,
     "processing_errors": 0,
     "motion_compensation": {
@@ -123,29 +145,31 @@
       "reference": "integer midpoint of the three-LiDAR accepted-point capture interval",
       "bucket_width_s": 0.005,
       "maximum_time_quantization_error_s": 0.0025,
-      "applied_sets": 600,
+      "applied_sets": 500,
       "dropped_sets": 0
     },
     "algorithm_latency_ms": {
-      "samples": 600,
-      "mean": 18.80032957166667,
-      "median": 18.667124,
-      "p95": 23.04975719999999,
-      "maximum": 40.006678
+      "samples": 500,
+      "mean": 19.590148388000003,
+      "median": 19.582074,
+      "p95": 24.614437099999993,
+      "maximum": 33.977707
     },
-    "config_sha256": "a3bbce01ea2422a0224ea310cba48128d56926e49393abf5f51fbf5d2e7968ce",
-    "capture_report_sha256": "a476fedec5dfef5c87b05dc09a930b19415d03c326a3af6b2d40dd7eaba4c68f",
-    "summary_sha256": "c6d1f5270a54258393c150bff3a1d04d80734793bb8c05282835775cbb59fb3b",
-    "result_manifest_sha256": "7351a5edea42c427d599e86adf03f95a02536b004d2f67e1fa11bb35e1be3894",
-    "tests": {
-      "total": 509,
-      "errors": 0,
-      "failures": 0,
-      "skipped": 1
+    "config_sha256": "b5fdcb88f32517525023d299b8e1925c16d118ea2a84bc4a68529a3b0d1a718f",
+    "capture_report_sha256": "98524e7e94753686fdf8c5ddf17eb37fb99792966afc1ad9bb5c34378aa0df84",
+    "summary_sha256": "0b3d0bfdd14f72cf13e93b9a9aafcc968b0dbf335be635a5e54899bae20773fe",
+    "verdict_sha256": "cf77b6001b260af9a54fafbb5864a9d58e0b321d0134e621a1cd5f9398f96dc1",
+    "verdict": {
+      "checks": 136,
+      "failed_checks": 0,
+      "failures": 0
     }
   },
   "zero_threshold_compatibility_and_ab": {
     "accepted": true,
+    "scope": "unchanged_pre_merge_ground_pair_adapter",
+    "historical_pre_vertical_cleanup_output": true,
+    "cleanup_enabled_cloud_bitwise_compatibility_claimed": false,
     "paired_frames": 40,
     "zero_threshold_bit_for_bit_cloud_data_identical": true,
     "zero_threshold_cloud_data_sequence_sha256": "711171774cce3b6d74aebb5630e0c8fc3ae9205e1bdcf9d6f3ebd116c4dafd38",
@@ -158,40 +182,45 @@
   },
   "normal_knn_proxy": {
     "frames": 100,
-    "coverage": 0.9482814172669841,
-    "non_ground_tpr": 0.7904115895102781,
-    "non_ground_ppv": 0.9290366232685604,
-    "non_ground_f1": 0.8541360055551905,
+    "coverage": 0.9501782062748079,
+    "non_ground_tpr": 0.7780191156409413,
+    "non_ground_ppv": 0.9370991296547072,
+    "non_ground_f1": 0.8501816572957902,
     "sensor_f1": {
-      "front": 0.8221782667173309,
-      "left": 0.8955732223361238,
-      "right": 0.8373104983245109
+      "front": 0.8185099307008011,
+      "left": 0.8934311442406417,
+      "right": 0.830543945376376
     },
     "sensitivity_reports": 5,
-    "sensitivity_worst_coverage": 0.9291898320684548,
-    "sensitivity_worst_tpr": 0.7835143721675347,
-    "sensitivity_worst_ppv": 0.9129450110337508,
-    "sensitivity_worst_f1": 0.8493383723412106,
-    "sensitivity_worst_sensor_f1": 0.8193102945826729,
-    "sensitivity_f1_span": 0.006283624946833766
+    "sensitivity_worst_coverage": 0.930613292793393,
+    "sensitivity_worst_tpr": 0.7699971827871863,
+    "sensitivity_worst_ppv": 0.9212806657586607,
+    "sensitivity_worst_f1": 0.8455577780277794,
+    "sensitivity_worst_sensor_f1": 0.8153629703118073,
+    "sensitivity_f1_minimum": 0.8455577780277794,
+    "sensitivity_f1_maximum": 0.8525819366520484,
+    "sensitivity_f1_span": 0.007024158624268972
   },
   "opponent_pose_proxy": {
     "accepted": true,
     "proxy_not_point_ground_truth": true,
     "stage_a_frames": 100,
     "reference_aligned_frames": 94,
-    "usable_frames": 47,
-    "median_non_ground_coverage": 0.5636363636363636,
+    "usable_frames": 35,
+    "rejected_frames": 65,
+    "median_non_ground_coverage": 0.5244072524407253,
     "p90_significant_vehicle_clusters": 3.0,
-    "maximum_dominant_extent_x_m": 5.154483487939455,
-    "maximum_dominant_extent_y_m": 3.208900995076471,
-    "maximum_dominant_outside_fraction": 0.09677419354838712,
+    "maximum_dominant_extent_x_m": 5.946802884832709,
+    "maximum_dominant_extent_y_m": 2.4674365801781954,
+    "maximum_dominant_outside_fraction": 0.05555555555555558,
     "probable_mix_frames": 0
   },
   "ground_quality_advisory": {
     "accepted": false,
     "affects_stage_a_verdict": false,
-    "reason": "not the paper normal/PCA plus KNN reference method",
+    "status": "historical_pre_vertical_cleanup",
+    "current_evidence": false,
+    "reason": "not the paper normal/PCA plus KNN reference method and not rerun on the vertical-cleanup broad artifact",
     "frames": 100,
     "coverage": 0.41814964417721023,
     "non_ground_tpr": 0.8682669901772118,
@@ -200,44 +229,66 @@
   },
   "tests": {
     "build_passed": true,
-    "colcon_tests": 325,
+    "colcon_tests": 471,
     "errors": 0,
     "failures": 0,
     "skipped": 1,
-    "skipped_scope": "opt-in exact 32.5M point map runtime audit; Stage B and later"
+    "skipped_scope": "opt-in exact 32.5M point map runtime audit; Stage B and later",
+    "asan_ubsan_multi_sensor_merger_tests": 17,
+    "asan_ubsan_errors": 0,
+    "acceptance_verdict_accepted": true,
+    "acceptance_verdict_checks": 136,
+    "acceptance_verdict_failures": 0,
+    "bound_test_source_sha256": {
+      "multi_sensor_merger": "d4d308e5a2bf779ecfea3ad53f6055dac0cba9f0fa64f63b5b2c705b4adaeeb3",
+      "laguna_config": "8af6e1205c41c7b2edc065302a53d928649875ac33e0f9c3959736994db90427",
+      "stage_a_acceptance": "7ea355b2232d808c485837efbf93dc1f3367fbc985803ac071b6f93d50c88c92",
+      "stage_a_summary": "8f082065172b125e205b9edc526423e1680b55de51a99f561921e4a75cb0c504"
+    }
   },
   "combined_verdict": {
     "accepted": true,
     "failed_checks": [],
-    "artifact_sha256": "77a6baaad880cdcbc59027e2060238dd349db01b38a26f11bd2df906ab4c5cbe"
+    "checks": 136,
+    "artifact_sha256": "cf77b6001b260af9a54fafbb5864a9d58e0b321d0134e621a1cd5f9398f96dc1"
   },
   "artifact_sha256": {
     "segmentation_types_source": "944af630b1cdc8492a24f9808a95b5026442185773bb8093c226c67337af5a9a",
     "range_image_segmenter_source": "041a913bc85d0c998134f7764e5c6ee8a522e3f4b6e239b75b75558c8cd05d0a",
-    "segmentation_node_source": "7113060ee7ccc035891a08188288abad0dfbabc70556ce6282e9e5f5445772e4",
-    "laguna_segmentation_config": "a3bbce01ea2422a0224ea310cba48128d56926e49393abf5f51fbf5d2e7968ce",
+    "multi_sensor_merger_header": "55935e49810aaf9985ca39bb9b5de0b292abf9b9f01e7bf64d89438f2a635cd7",
+    "multi_sensor_merger_source": "aa7638226a25761df5841404b9f09711bc6891ccb13f7c9edaa663f5937b8b07",
+    "segmentation_node_source": "01e0189a06c5f510fee56642e0095e2c27587e27c121aad409a75419575fb61c",
+    "laguna_segmentation_config": "b5fdcb88f32517525023d299b8e1925c16d118ea2a84bc4a68529a3b0d1a718f",
     "perception_ws_adapter_header": "b0a67eefca945f8b7eda170d187c503c47e671871f24c1e6e9436b320d514b7e",
     "perception_ws_adapter_source": "3c4e7fe695178a722ca68dd753d1d0ea29e524607b199cc78188565ab04e22ab",
-    "replay_summary_source": "4884ddad033333c40ed57c456b005c5fef921aeb4a4514a02e6eb77ad949047e",
-    "acceptance_source": "7b7f2a44043cbde49f7c5c959850bbb73fd9b1c22533e115fbdbc50eb5294177",
+    "replay_capture_source": "a273ba590beb0fca3e1a6127e729422e63bfb58a8624ccb0e0292b521a91f5de",
+    "replay_summary_source": "6edd2553350497c4cb4804ee4d1f5613f972c39b3bc0fb4a923617558ab45469",
+    "acceptance_source": "759a70a7f17cede02b005de599c4120fb9f2a76cbe078014e3fe86f718a4bc62",
+    "normal_knn_evaluator_source": "99fa9aa47c36893b7999fc76d35cfe71144aac5e61d6b8d16323d1cef428f933",
+    "opponent_proxy_evaluator_source": "d6de9c6194318618f94855cf3aaa426728088caad56ecf76dcbaf30d42553025",
     "ground_pair_audit_source": "52197def8df8d82de74d17c2c9f6d23a9fa7f02d929be48fbbfeb8954cb64968"
   },
   "evidence_sha256": {
     "assumption_audit": "9f63ce927d036bcab78ae49c98ead4b60bb7c5e5d8ca6ccbc045a800ddf2cf14",
-    "formal_summary": "40a2ba52fac181789ef6a923a715d54e26a5144d71e400a70a42d3133aa275d3",
-    "broad_summary": "57e5698aaef4cbef4b830e924309eb6f1dfcad4c383a64dcce185c48960985fa",
+    "formal_capture": "69f0172690a3cf8f0bbaa88861c4a1eeab4dabbae457c3d0a0bc413d2358a4ae",
+    "formal_summary": "6be9049ddca16d948597cded3e4ec848b96a4050e6f6d42f982a8852f14bc97d",
+    "broad_capture": "98524e7e94753686fdf8c5ddf17eb37fb99792966afc1ad9bb5c34378aa0df84",
+    "broad_summary": "0b3d0bfdd14f72cf13e93b9a9aafcc968b0dbf335be635a5e54899bae20773fe",
     "ground_pair_ab": "91c87775a18133e8c217de382e0e5dca14917a380c2d8e8a1c5d67eb5e588c9e",
-    "normal_default": "f4ec046e0a9ddbc2a62876fa75ae9a31af69922e0d2f61ac793db025b04aed54",
-    "normal_looser": "852f17dce1f81408413cd504014e37db8f0019dadaad50de5fd5cc08cb87e6e2",
-    "normal_strict": "2a9ffad085247a9a1b7112dae0a9bb47a3c198d73a3038b41022742186ed25c4",
-    "normal_n16_r2": "4fda698701c7c0a19e570c36fcfa1dc3d13d51529cdba8aa7e529e74d467a7cb",
-    "normal_n32_r3": "c4532ba6fbae75f8cd14551946f47c5dd5148398aecdcfcb023150f0fb992d1e",
-    "opponent_proxy": "bed514ca99ba4e3883d7a4248ea74586fcf7552d0071ac91f3e2eb2b91812394",
-    "ground_advisory": "3ada076a0e240fcdfa64c72e38b7a7f6061ebb06f95baaa396deaa16cf2d4180"
+    "normal_default": "05ba45d04a4cb170f8671dac8305486cc5fe485a1869335981d5a8223d417549",
+    "normal_looser": "6c27d824d511dbb171de828b58252f38ff8f826afe9706985c9d215f2614cf71",
+    "normal_strict": "dc13bab74ab71b5d410f22f01703009272ec1bc928105b305f27359f2ce62d85",
+    "normal_n16_r2": "610096c3fddf2a1d979234ba00da9a8a1a73843cddc37d3e3bc6c6c2f7adae65",
+    "normal_n32_r3": "0d42c75e45e1c8f2d74a134081a67e7a1a8498ad60d3309a6efcbdae08d794b9",
+    "opponent_proxy": "95991f5d5ff388ac7bb3c24df4060844a39c1571ef02f9bce0f3f8635dc49b59",
+    "combined_verdict": "cf77b6001b260af9a54fafbb5864a9d58e0b321d0134e621a1cd5f9398f96dc1",
+    "historical_ground_advisory": "3ada076a0e240fcdfa64c72e38b7a7f6061ebb06f95baaa396deaa16cf2d4180"
   },
   "large_artifact_sha256": {
-    "formal_mcap": "6dc4d59a3187576fc0fbc2900f8dc5430caf23e39ca9f9d0a3bf1c7d2406742f",
-    "broad_mcap": "2762bc28fe21b383f262384ea603f886292d12dc60523dcd52ca2e083ae5a3f2",
+    "formal_mcap": "850bdd53e8bffc2d029b4aa2d3394c75ddfa28ebb79913b55eb694a51218f3fe",
+    "formal_metadata": "328d75b30f254a748c173b31b39fa6027bba265fb3df11aaf1af49013c7baadf",
+    "broad_mcap": "94a171d13f5378925f6b083ed06ddce06634052d5dfc1d61b4f18c23a63d6e45",
+    "broad_metadata": "82b5cfd8958b6341e7ff093d26090a3a91f7a73e55fda58e074353681ee749a7",
     "zero_reference_mcap": "4a10a23e3d13fb8c0e441149d68b21ded9e7446d33f09ee00b2a3e5cb7c11541",
     "zero_current_mcap": "8ef4d575d0bf44a276b842dc4a060e9f0a0a202d2dff9421d8d2d92f8fdd038b",
     "guarded_5mm_mcap": "f89f981ccb2c4aa7327b8ef9f8268e70b1e455edde61d7f3fea6291b6dabcbe7"
