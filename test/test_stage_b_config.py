@@ -215,6 +215,19 @@ def test_offline_reference_center_calibration_is_frozen_and_runtime_gt_free(
     assert estimator["tangential_bias_slope"] == pytest.approx(
         0.02439289343425735
     )
+    assert estimator["strong_variance_bias_bypass_enabled"] is True
+    assert (
+        estimator["strong_variance_bias_bypass_minimum_point_count"] == 100
+    )
+    assert estimator[
+        "strong_variance_bias_bypass_minimum_gap_ratio"
+    ] == pytest.approx(0.05)
+    assert estimator[
+        "strong_variance_bias_bypass_minimum_observed_length_m"
+    ] == pytest.approx(2.0)
+    assert estimator[
+        "strong_variance_bias_bypass_minimum_observed_width_m"
+    ] == pytest.approx(1.0)
 
     declared = _declared_cpp_parameters(node_source)
     assert {
@@ -226,6 +239,11 @@ def test_offline_reference_center_calibration_is_frozen_and_runtime_gt_free(
         "estimator.radial_bias_slope",
         "estimator.tangential_bias_intercept_m",
         "estimator.tangential_bias_slope",
+        "estimator.strong_variance_bias_bypass_enabled",
+        "estimator.strong_variance_bias_bypass_minimum_point_count",
+        "estimator.strong_variance_bias_bypass_minimum_gap_ratio",
+        "estimator.strong_variance_bias_bypass_minimum_observed_length_m",
+        "estimator.strong_variance_bias_bypass_minimum_observed_width_m",
     }.issubset(declared)
     assert "/transponder/in" not in node_source
     assert "target_id" not in node_source

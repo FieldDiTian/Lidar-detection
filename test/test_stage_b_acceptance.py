@@ -16,20 +16,27 @@ sys.path.insert(0, str(ROOT / "scripts"))
 SEGMENTATION_CONFIG_SHA256 = (
     "b5fdcb88f32517525023d299b8e1925c16d118ea2a84bc4a68529a3b0d1a718f"
 )
-VEHICLE_DETECTION_CONFIG_PATH = (
-    ROOT / "config/laguna_vehicle_detection.yaml"
+# Byte-for-byte snapshot of 08335ba:config/laguna_vehicle_detection.yaml.
+# V1 tests must never follow the mutable checkout config: the sealed V1 bag,
+# calibration, 80-byte wire, and source manifest all bind this exact file.
+HISTORICAL_V1_CONFIG_ROOT = (
+    ROOT / "test/fixtures/stage_b_v1"
 )
-VEHICLE_DETECTION_CONFIG_SHA256 = (
+HISTORICAL_V1_CONFIG_PATH = (
+    HISTORICAL_V1_CONFIG_ROOT
+    / "config/laguna_vehicle_detection.yaml"
+)
+HISTORICAL_V1_CONFIG_SHA256 = (
     "0bb026f5ed9ced93896ba2fe088c83e9dd722454cc8e140eddd3983139e12554"
 )
-VEHICLE_DETECTION_CONFIG_SIZE_BYTES = 6030
+HISTORICAL_V1_CONFIG_SIZE_BYTES = 6030
 
 # These timestamps are fixed ordering witnesses for the sealed-evidence
 # chronology contract.  They are deliberately independent of checkout mtimes;
 # config drift is guarded by the content identity above.
 LAUNCH_FIXTURE_LOCAL_STAMP = "2026-07-29-04-43-32-154203"
 LAUNCH_FIXTURE_WALL_START_NS = 1_785_325_412_154_203_000
-VEHICLE_DETECTION_CONFIG_FIXTURE_MTIME_NS = (
+HISTORICAL_V1_CONFIG_FIXTURE_MTIME_NS = (
     LAUNCH_FIXTURE_WALL_START_NS - 2_000_000_000
 )
 CALIBRATION_FIXTURE_MTIME_NS = (
@@ -1078,7 +1085,7 @@ def source_manifest():
             },
             {
                 "path": "config/laguna_vehicle_detection.yaml",
-                "sha256": VEHICLE_DETECTION_CONFIG_SHA256,
+                "sha256": HISTORICAL_V1_CONFIG_SHA256,
             },
             {
                 "path": (
@@ -1188,18 +1195,29 @@ def frozen_config_parameters():
 
 
 def accepted_vehicle_detection_config_evidence():
-    evidence = acceptance_module._vehicle_detection_config_evidence(ROOT)
+    evidence = acceptance_module._vehicle_detection_config_evidence(
+        HISTORICAL_V1_CONFIG_ROOT
+    )
     identity = evidence["identity"]
-    assert identity["sha256"] == VEHICLE_DETECTION_CONFIG_SHA256
-    assert identity["size_bytes"] == VEHICLE_DETECTION_CONFIG_SIZE_BYTES
+    assert identity["sha256"] == HISTORICAL_V1_CONFIG_SHA256
+    assert identity["size_bytes"] == HISTORICAL_V1_CONFIG_SIZE_BYTES
     assert evidence["config_parameters"] == frozen_config_parameters()
     return evidence
 
 
-def test_vehicle_detection_config_matches_acceptance_golden():
+def test_historical_v1_config_fixture_matches_acceptance_golden():
     evidence = accepted_vehicle_detection_config_evidence()
     assert Path(evidence["identity"]["path"]) == (
-        VEHICLE_DETECTION_CONFIG_PATH.resolve()
+        HISTORICAL_V1_CONFIG_PATH.resolve()
+    )
+    summary = json.loads(
+        (ROOT / "docs/stage_b_acceptance.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert (
+        summary["runtime_binding"]["vehicle_detection_config_sha256"]
+        == HISTORICAL_V1_CONFIG_SHA256
     )
 
 
@@ -1232,7 +1250,7 @@ def capture_report(manifest):
                 "sha256": SEGMENTATION_CONFIG_SHA256,
             },
             "vehicle_detection_config": {
-                "sha256": VEHICLE_DETECTION_CONFIG_SHA256,
+                "sha256": HISTORICAL_V1_CONFIG_SHA256,
             },
         },
         "topic_counts": copy.deepcopy(contract["topic_counts"]),
@@ -1346,13 +1364,13 @@ def center_calibration_report():
         "_live_vehicle_detection_config": {
             "identity": {
                 "path": str(
-                    VEHICLE_DETECTION_CONFIG_PATH.resolve()
+                    HISTORICAL_V1_CONFIG_PATH.resolve()
                 ),
-                "size_bytes": VEHICLE_DETECTION_CONFIG_SIZE_BYTES,
+                "size_bytes": HISTORICAL_V1_CONFIG_SIZE_BYTES,
                 "mtime_ns": (
-                    VEHICLE_DETECTION_CONFIG_FIXTURE_MTIME_NS
+                    HISTORICAL_V1_CONFIG_FIXTURE_MTIME_NS
                 ),
-                "sha256": VEHICLE_DETECTION_CONFIG_SHA256,
+                "sha256": HISTORICAL_V1_CONFIG_SHA256,
             },
             "config_parameters": copy.deepcopy(parameters),
         },
@@ -2865,7 +2883,7 @@ def test_cli_exit_codes_and_evidence_hashes(
     )
     config_evidence = accepted_vehicle_detection_config_evidence()
     config_evidence["identity"]["mtime_ns"] = (
-        VEHICLE_DETECTION_CONFIG_FIXTURE_MTIME_NS
+        HISTORICAL_V1_CONFIG_FIXTURE_MTIME_NS
     )
     monkeypatch.setattr(
         acceptance_module,

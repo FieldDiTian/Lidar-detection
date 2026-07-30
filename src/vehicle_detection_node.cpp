@@ -189,6 +189,7 @@ struct DetectionCounters {
   std::uint64_t robust_size_accepted{0U};
   std::uint64_t soft_boundary_centers_applied{0U};
   std::uint64_t offline_reference_bias_corrections_applied{0U};
+  std::uint64_t strong_variance_bias_bypasses{0U};
   double operational_center_shift_sum_m{0.0};
   double operational_center_shift_max_m{0.0};
   std::uint64_t detections{0U};
@@ -337,6 +338,28 @@ private:
         "estimator.tangential_bias_intercept_m", -0.11638297193265519);
     config.tangential_bias_slope = declare_parameter<double>(
         "estimator.tangential_bias_slope", 0.02439289343425735);
+    config.strong_variance_bias_bypass_enabled = declare_parameter<bool>(
+        "estimator.strong_variance_bias_bypass_enabled", true);
+    const auto strong_variance_minimum_point_count =
+        declare_parameter<std::int64_t>(
+            "estimator.strong_variance_bias_bypass_minimum_point_count", 100);
+    if (strong_variance_minimum_point_count < 1) {
+      throw std::invalid_argument(
+          "strong variance bias-bypass point count must be positive");
+    }
+    config.strong_variance_bias_bypass_minimum_point_count =
+        static_cast<std::size_t>(strong_variance_minimum_point_count);
+    config.strong_variance_bias_bypass_minimum_gap_ratio =
+        declare_parameter<double>(
+            "estimator.strong_variance_bias_bypass_minimum_gap_ratio", 0.05);
+    config.strong_variance_bias_bypass_minimum_observed_length_m =
+        declare_parameter<double>(
+            "estimator.strong_variance_bias_bypass_minimum_observed_length_m",
+            2.0);
+    config.strong_variance_bias_bypass_minimum_observed_width_m =
+        declare_parameter<double>(
+            "estimator.strong_variance_bias_bypass_minimum_observed_width_m",
+            1.0);
     estimator_config_ = config;
     oriented_iou_nms_enabled_ =
         declare_parameter<bool>("postprocess.oriented_iou_nms_enabled", true);
@@ -431,6 +454,27 @@ private:
         !estimator_config_.soft_boundary_center_enabled) {
       throw std::invalid_argument(
           "offline-reference bias requires the soft boundary center");
+    }
+    if (!std::isfinite(
+            estimator_config_.strong_variance_bias_bypass_minimum_gap_ratio) ||
+        estimator_config_.strong_variance_bias_bypass_minimum_gap_ratio <
+            0.0 ||
+        estimator_config_.strong_variance_bias_bypass_minimum_gap_ratio >
+            1.0 ||
+        !std::isfinite(
+            estimator_config_
+                .strong_variance_bias_bypass_minimum_observed_length_m) ||
+        estimator_config_
+                .strong_variance_bias_bypass_minimum_observed_length_m <=
+            0.0 ||
+        !std::isfinite(
+            estimator_config_
+                .strong_variance_bias_bypass_minimum_observed_width_m) ||
+        estimator_config_
+                .strong_variance_bias_bypass_minimum_observed_width_m <=
+            0.0) {
+      throw std::invalid_argument(
+          "strong-variance bias-bypass thresholds must be finite and valid");
     }
   }
 
@@ -900,6 +944,13 @@ private:
                       oriented_iou_threshold_,
                       &estimation.stats.final_pose_duplicate_suppressed);
                 }
+                estimation.stats.strong_variance_bias_bypasses =
+                    static_cast<std::size_t>(std::count_if(
+                        estimation.detections.begin(),
+                        estimation.detections.end(),
+                        [](const VehicleDetection2d &detection) {
+                          return detection.strong_variance_bias_bypassed;
+                        }));
                 ++counters_.processed_frames;
                 counters_.duplicate_suppression_candidates +=
                     estimation.stats.duplicate_suppression_candidates;
@@ -921,6 +972,8 @@ private:
                 counters_.offline_reference_bias_corrections_applied +=
                     estimation.stats
                         .offline_reference_bias_corrections_applied;
+                counters_.strong_variance_bias_bypasses +=
+                    estimation.stats.strong_variance_bias_bypasses;
                 counters_.operational_center_shift_sum_m +=
                     estimation.stats.operational_center_shift_sum_m;
                 counters_.operational_center_shift_max_m =
@@ -1417,6 +1470,29 @@ private:
         status, "offline_reference_bias_corrections_applied_total",
         value_string(
             counters_.offline_reference_bias_corrections_applied));
+    add_value(status, "strong_variance_bias_bypass_enabled",
+              estimator_config_.strong_variance_bias_bypass_enabled ? "true"
+                                                                    : "false");
+    add_value(
+        status, "strong_variance_bias_bypass_minimum_point_count",
+        value_string(
+            estimator_config_.strong_variance_bias_bypass_minimum_point_count));
+    add_value(
+        status, "strong_variance_bias_bypass_minimum_gap_ratio",
+        value_string(
+            estimator_config_.strong_variance_bias_bypass_minimum_gap_ratio));
+    add_value(status, "strong_variance_bias_bypass_minimum_observed_length_m",
+              value_string(
+                  estimator_config_
+                      .strong_variance_bias_bypass_minimum_observed_length_m));
+    add_value(status, "strong_variance_bias_bypass_minimum_observed_width_m",
+              value_string(
+                  estimator_config_
+                      .strong_variance_bias_bypass_minimum_observed_width_m));
+    add_value(status, "strong_variance_bias_bypasses_frame",
+              value_string(estimation.strong_variance_bias_bypasses));
+    add_value(status, "strong_variance_bias_bypasses_total",
+              value_string(counters_.strong_variance_bias_bypasses));
     const double frame_mean_center_shift_m =
         estimation.soft_boundary_centers_applied == 0U
             ? 0.0

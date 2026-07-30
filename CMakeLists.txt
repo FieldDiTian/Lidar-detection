@@ -401,6 +401,8 @@ install(
 install(
   FILES
     docs/stage_b_acceptance.json
+    docs/stage_b_bias_guard_acceptance_addendum.json
+    docs/stage_b_bias_guard_center_policy.json
     docs/stage_c_acceptance.json
   DESTINATION share/${PROJECT_NAME}/docs
 )
@@ -416,6 +418,7 @@ install(
     scripts/audit_laguna_assumptions.py
     scripts/audit_stage_a_ground_pair_guard.py
     scripts/audit_stage_b_false_positive_proxy.py
+    scripts/audit_stage_b_center_policy.py
     scripts/audit_stage_b_motion_distortion.py
     scripts/audit_stage_b_raw_observability.py
     scripts/audit_stage_b_replay_time.py
@@ -596,6 +599,14 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_b_acceptance
     test/test_stage_b_acceptance.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_bias_guard_acceptance
+    test/test_stage_b_bias_guard_acceptance.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_center_policy
+    test/test_stage_b_center_policy.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   ament_add_pytest_test(test_stage_b_config

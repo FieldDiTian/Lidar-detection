@@ -1070,6 +1070,120 @@ TEST(VehiclePoseEstimator,
   EXPECT_NEAR(retained[1].pose_in_map.y, 4.0 + expected_x, 1.0e-12);
 }
 
+TEST(VehiclePoseEstimator,
+     StrongVarianceVehicleScaleFitBypassesOnlyFrozenBias) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.ego_rear_to_cg_x_m = 1.0;
+  config.center_bias_min_range_m = 12.0;
+  config.center_bias_max_range_m = 100.0;
+  config.radial_bias_intercept_m = 2.0;
+  config.radial_bias_slope = 0.0;
+  config.tangential_bias_intercept_m = 1.0;
+  config.tangential_bias_slope = 0.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  auto candidate = detection(1, -50.0, -50.0, 0.3, 100U, 80U, 85U, -1.0);
+  candidate.heading_source = HeadingSource::kVariance;
+  candidate.observed_length_m = 2.0;
+  candidate.observed_width_m = 1.0;
+  candidate.soft_boundary_center_in_base = Point2d{20.0, 0.0};
+  std::vector<VehicleDetection2d> retained{candidate};
+
+  EXPECT_EQ(
+      estimator.finalize_retained_detections(retained, Pose2d{10.0, 5.0, 0.0}),
+      0U);
+  EXPECT_TRUE(retained.front().strong_variance_bias_bypassed);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_base.x, 20.0);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_base.y, 0.0);
+  // The base-frame origin is the rear axle: x=20 m is 19 m ahead of the
+  // ego CG, whose map x is 10 m.
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_map.x, 29.0);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_map.y, 5.0);
+}
+
+TEST(VehiclePoseEstimator,
+     StrongVarianceBiasGuardRejectsWeakSparseAndReferenceFits) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.radial_bias_intercept_m = 2.0;
+  config.radial_bias_slope = 0.0;
+  config.tangential_bias_intercept_m = 0.0;
+  config.tangential_bias_slope = 0.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  const auto make_candidate =
+      [](HeadingSource source, std::size_t points,
+         std::size_t reference_inliers, std::size_t variance_inliers,
+         double observed_length, double observed_width) {
+        auto candidate = detection(1, 0.0, 0.0, 0.0, points, reference_inliers,
+                                   variance_inliers, -1.0);
+        candidate.heading_source = source;
+        candidate.observed_length_m = observed_length;
+        candidate.observed_width_m = observed_width;
+        candidate.soft_boundary_center_in_base = Point2d{20.0, 0.0};
+        return candidate;
+      };
+
+  std::vector<VehicleDetection2d> retained{
+      make_candidate(HeadingSource::kReference, 100U, 80U, 90U, 3.0, 1.5),
+      make_candidate(HeadingSource::kVariance, 99U, 79U, 89U, 3.0, 1.5),
+      make_candidate(HeadingSource::kVariance, 100U, 80U, 84U, 3.0, 1.5),
+      make_candidate(HeadingSource::kVariance, 100U, 80U, 90U, 1.9, 1.5),
+      make_candidate(HeadingSource::kVariance, 100U, 80U, 90U, 3.0, 0.9)};
+
+  EXPECT_EQ(estimator.finalize_retained_detections(retained, Pose2d{}), 5U);
+  for (const auto &candidate : retained) {
+    EXPECT_FALSE(candidate.strong_variance_bias_bypassed);
+    EXPECT_DOUBLE_EQ(candidate.pose_in_base.x, 18.0);
+    EXPECT_DOUBLE_EQ(candidate.pose_in_base.y, 0.0);
+  }
+}
+
+TEST(VehiclePoseEstimator, StrongVarianceBiasBypassCanBeDisabled) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.strong_variance_bias_bypass_enabled = false;
+  config.radial_bias_intercept_m = 2.0;
+  config.radial_bias_slope = 0.0;
+  config.tangential_bias_intercept_m = 0.0;
+  config.tangential_bias_slope = 0.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  auto candidate = detection(1, 0.0, 0.0, 0.0, 100U, 80U, 90U, -1.0);
+  candidate.heading_source = HeadingSource::kVariance;
+  candidate.observed_length_m = 3.0;
+  candidate.observed_width_m = 1.5;
+  candidate.soft_boundary_center_in_base = Point2d{20.0, 0.0};
+  std::vector<VehicleDetection2d> retained{candidate};
+
+  EXPECT_EQ(estimator.finalize_retained_detections(retained, Pose2d{}), 1U);
+  EXPECT_FALSE(retained.front().strong_variance_bias_bypassed);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_base.x, 18.0);
+}
+
+TEST(VehiclePoseEstimator, DisabledFrozenBiasNeedsNoBypass) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.offline_reference_bias_correction_enabled = false;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  auto candidate = detection(1, 0.0, 0.0, 0.0, 100U, 80U, 90U, -1.0);
+  candidate.heading_source = HeadingSource::kVariance;
+  candidate.observed_length_m = 3.0;
+  candidate.observed_width_m = 1.5;
+  candidate.soft_boundary_center_in_base = Point2d{20.0, 0.0};
+  std::vector<VehicleDetection2d> retained{candidate};
+
+  EXPECT_EQ(estimator.finalize_retained_detections(retained, Pose2d{}), 0U);
+  EXPECT_FALSE(retained.front().strong_variance_bias_bypassed);
+  EXPECT_DOUBLE_EQ(retained.front().pose_in_base.x, 20.0);
+}
+
 TEST(VehiclePoseEstimator, BiasCorrectionIsContinuousAcrossFitRangeBounds) {
   auto track = straight_track();
   VehiclePoseEstimationConfig config;
@@ -1112,6 +1226,27 @@ TEST(VehiclePoseEstimator, RejectsInvalidOfflineBiasDomain) {
       std::invalid_argument);
 }
 
+TEST(VehiclePoseEstimator, RejectsInvalidStrongVarianceBiasGuardThresholds) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.strong_variance_bias_bypass_minimum_point_count = 0U;
+  EXPECT_THROW(
+      VehiclePoseEstimator(config, &track, [](double, double) { return 0.0; }),
+      std::invalid_argument);
+
+  config = VehiclePoseEstimationConfig{};
+  config.strong_variance_bias_bypass_minimum_gap_ratio = 1.01;
+  EXPECT_THROW(
+      VehiclePoseEstimator(config, &track, [](double, double) { return 0.0; }),
+      std::invalid_argument);
+
+  config = VehiclePoseEstimationConfig{};
+  config.strong_variance_bias_bypass_minimum_observed_width_m = 0.0;
+  EXPECT_THROW(
+      VehiclePoseEstimator(config, &track, [](double, double) { return 0.0; }),
+      std::invalid_argument);
+}
+
 TEST(VehiclePoseEstimator, CanDisableOperationalSoftCenterForPaperAblation) {
   auto track = straight_track();
   VehiclePoseEstimationConfig config;
@@ -1122,8 +1257,10 @@ TEST(VehiclePoseEstimator, CanDisableOperationalSoftCenterForPaperAblation) {
   auto candidate = detection(1, 7.0, 8.0, 0.3, 10U, 8U, 7U, -1.0);
   candidate.pose_in_map = Pose2d{9.0, 10.0, 0.4};
   candidate.soft_boundary_center_in_base = Point2d{20.0, 30.0};
+  candidate.strong_variance_bias_bypassed = true;
   std::vector<VehicleDetection2d> retained{candidate};
   EXPECT_EQ(estimator.finalize_retained_detections(retained, Pose2d{}), 0U);
+  EXPECT_FALSE(retained.front().strong_variance_bias_bypassed);
   EXPECT_DOUBLE_EQ(retained.front().pose_in_base.x, 7.0);
   EXPECT_DOUBLE_EQ(retained.front().pose_in_base.y, 8.0);
   EXPECT_DOUBLE_EQ(retained.front().pose_in_map.x, 9.0);

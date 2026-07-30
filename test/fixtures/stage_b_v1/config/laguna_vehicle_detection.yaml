@@ -1,0 +1,125 @@
+laguna_vehicle_detection:
+  ros__parameters:
+    use_sim_time: true
+
+    input:
+      # Stage A's full-rate compact cluster cloud. This is intentionally not a
+      # decoded-LiDAR topic: decoding and point-field adaptation stay in
+      # perception-ws / Stage A.
+      clustered_points_topic: /lidar_detection/clustered_non_ground_points
+      ego_odometry_topic: /localization/global/odom
+      actual_path_topic: /bmp/actual_path
+      left_boundary_topic: /bmp/left_boundary
+      right_boundary_topic: /bmp/right_boundary
+
+    frames:
+      base: base_link
+      map: map
+      # race_common publishes /localization/global/odom as map -> cg.
+      ego_child: cg
+
+    map:
+      # This verified master PCD is already in Laguna TTL/map coordinates.
+      # Stage B applies no datum transform or reanchor.
+      path: /media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd
+      sha256: 6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9
+      planar_voxel_size_m: 0.25
+      bounds_tolerance_m: 0.001
+      # Startup rejects timestamp-paired track paths if identity-frame XY
+      # agreement with the fixed map exceeds either bound.
+      conformance_median_max_m: 2.0
+      conformance_p95_max_m: 10.0
+
+    track:
+      # The recorded Laguna boundary publisher updates at about 0.1 Hz.
+      maximum_age_s: 12.0
+      ego_margin_m: 1.0
+
+    timing:
+      # Require bracketing ego samples on each side of every LiDAR stamp.
+      odom_maximum_side_gap_s: 0.020
+      odom_buffer_s: 5.0
+      # A cloud is held briefly so the causally-later odometry sample can
+      # arrive. The timeout advances in ROS/bag time, so slow, paused, and
+      # single-step playback cannot expire it on wall time.
+      odom_wait_timeout_s: 0.100
+      pending_cloud_queue_size: 8
+
+    estimator:
+      # Configurable operational planar AV-24 prior. These values are the
+      # scaled x/z axis spans of race_metadata's raw body mesh, interpreted as
+      # W/L. They are not a surveyed body, collision geometry, or the envelope
+      # produced by the current AV-24 visual-joint transform. They define only
+      # the paper's fixed {x, y, psi, W, L} rectangle; Stage B has no height
+      # gate and publishes z=0.
+      vehicle_length_m: 4.8666334
+      vehicle_width_m: 2.0241857
+
+      # Section III-B leaves "longest dimension" unspecified. Because its
+      # target model contains W/L but no height, this implementation uses the
+      # longest XY minimum-bounding-rectangle edge, followed by strict
+      # track-surface inclusion. This is a disclosed planar interpretation,
+      # not a claim that the paper explicitly resolved the XY/XYZ ambiguity.
+      # There is no configurable point-count or height gate.
+      track_margin_m: 0.0
+      # Equation (5) counts points inside the fixed W/L rectangle itself.
+      fixed_rectangle_inlier_margin_m: 0.0
+      variance_search_step_deg: 1.0
+
+      # Laguna side-LiDAR returns sometimes merge a few wall/outlier points
+      # into an otherwise valid car cluster. Preserve the paper's longest-size
+      # rejection as a 1.10*L hard cap, while requiring both MBR-aligned
+      # 2%-98% planar spans to remain within nominal L.
+      robust_size_gate_enabled: true
+      robust_size_trim_fraction: 0.02
+      robust_size_hard_cap_scale: 1.10
+
+      # base_link is at the rear axle while the ego odometry pose is at cg.
+      ego_rear_to_cg_x_m: 1.248
+
+      # Operational center correction fitted only offline from the 13 Laguna
+      # development windows against /transponder/in. At runtime it consumes
+      # only this frame's point-cloud-derived soft boundary center. REF/VAR
+      # selection and oriented-IoU NMS retain the paper-aligned hard fit. To
+      # avoid artificial velocity spikes, the correction ramps continuously
+      # from zero at the sensor origin to the 12 m fitted-domain boundary and
+      # clamps coefficient evaluation at 100 m instead of switching off.
+      soft_boundary_center_enabled: true
+      offline_reference_bias_correction_enabled: true
+      center_bias_min_range_m: 12.0
+      center_bias_max_range_m: 100.0
+      radial_bias_intercept_m: -0.9048396155951788
+      radial_bias_slope: 0.007439964410256283
+      tangential_bias_intercept_m: -0.11638297193265519
+      tangential_bias_slope: 0.02439289343425735
+
+    postprocess:
+      # Laguna can split one physical vehicle into overlapping Stage A
+      # clusters. The first deterministic greedy NMS operates on the paper's
+      # hard planar {x,y,psi,W,L} fit. The operational center correction can
+      # move retained boxes, so a second pass is required on the final poses.
+      # IoU uses only the fixed vehicle footprint above; no height, class,
+      # transponder, or ground-truth field enters the online decision. The
+      # nonzero overlap threshold preserves lightly overlapping hypotheses
+      # from distinct vehicles while removing strong same-object duplicates.
+      # There is no detection-count or target-count cap.
+      oriented_iou_nms_enabled: true
+      oriented_iou_threshold: 0.10
+      final_pose_oriented_iou_nms_enabled: true
+
+      # Stage A necessarily sees returns from the AV-24 body around the three
+      # roof/side LiDAR mounts. Reject only final fixed-size boxes that
+      # geometrically overlap the known ego footprint in base_link. A rear
+      # target with physical clearance is retained; this is deliberately not a
+      # radial exclusion zone.
+      ego_footprint_filter_enabled: true
+      ego_footprint_iou_threshold: 0.01
+
+    outputs:
+      detections_topic: /lidar_detection/vehicle_detections
+      markers_topic: /lidar_detection/vehicle_detection_markers
+      ego_markers_topic: /lidar_detection/ego_vehicle_markers
+      map_poses_topic: /lidar_detection/vehicle_detection_map_poses
+      diagnostics_topic: /lidar_detection/vehicle_detection_diagnostics
+      latency_topic: /lidar_detection/vehicle_detection_latency_ms
+      total_latency_topic: /lidar_detection/vehicle_detection_total_latency_ms

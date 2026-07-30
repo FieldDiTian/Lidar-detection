@@ -315,7 +315,12 @@ void validate_config(const VehiclePoseEstimationConfig &config) {
       !std::isfinite(config.radial_bias_intercept_m) ||
       !std::isfinite(config.radial_bias_slope) ||
       !std::isfinite(config.tangential_bias_intercept_m) ||
-      !std::isfinite(config.tangential_bias_slope)) {
+      !std::isfinite(config.tangential_bias_slope) ||
+      !std::isfinite(config.strong_variance_bias_bypass_minimum_gap_ratio) ||
+      !std::isfinite(
+          config.strong_variance_bias_bypass_minimum_observed_length_m) ||
+      !std::isfinite(
+          config.strong_variance_bias_bypass_minimum_observed_width_m)) {
     throw std::invalid_argument(
         "margins, CG offset, and center-bias parameters must be finite");
   }
@@ -333,6 +338,14 @@ void validate_config(const VehiclePoseEstimationConfig &config) {
       config.center_bias_max_range_m <= config.center_bias_min_range_m) {
     throw std::invalid_argument(
         "center-bias range must be positive and strictly increasing");
+  }
+  if (config.strong_variance_bias_bypass_minimum_point_count == 0U ||
+      config.strong_variance_bias_bypass_minimum_gap_ratio < 0.0 ||
+      config.strong_variance_bias_bypass_minimum_gap_ratio > 1.0 ||
+      config.strong_variance_bias_bypass_minimum_observed_length_m <= 0.0 ||
+      config.strong_variance_bias_bypass_minimum_observed_width_m <= 0.0) {
+    throw std::invalid_argument(
+        "strong-variance bias-bypass thresholds are invalid");
   }
   if (config.offline_reference_bias_correction_enabled &&
       !config.soft_boundary_center_enabled) {
@@ -1215,6 +1228,9 @@ std::size_t VehiclePoseEstimator::finalize_retained_detections(
   }
 
   std::size_t bias_corrections_applied = 0U;
+  for (auto &detection : detections) {
+    detection.strong_variance_bias_bypassed = false;
+  }
   if (!config_.soft_boundary_center_enabled) {
     return bias_corrections_applied;
   }
@@ -1225,8 +1241,28 @@ std::size_t VehiclePoseEstimator::finalize_retained_detections(
           "soft boundary center must be finite before finalization");
     }
     const double range_m = std::hypot(center.x, center.y);
+    const std::size_t variance_advantage =
+        detection.variance_inliers > detection.reference_inliers
+            ? detection.variance_inliers - detection.reference_inliers
+            : 0U;
+    const double variance_advantage_ratio =
+        detection.point_count == 0U
+            ? 0.0
+            : static_cast<double>(variance_advantage) /
+                  static_cast<double>(detection.point_count);
+    const bool bypass_frozen_bias =
+        config_.strong_variance_bias_bypass_enabled &&
+        detection.heading_source == HeadingSource::kVariance &&
+        detection.point_count >=
+            config_.strong_variance_bias_bypass_minimum_point_count &&
+        variance_advantage_ratio >=
+            config_.strong_variance_bias_bypass_minimum_gap_ratio &&
+        detection.observed_length_m >=
+            config_.strong_variance_bias_bypass_minimum_observed_length_m &&
+        detection.observed_width_m >=
+            config_.strong_variance_bias_bypass_minimum_observed_width_m;
     if (config_.offline_reference_bias_correction_enabled &&
-        range_m > kEpsilon) {
+        range_m > kEpsilon && !bypass_frozen_bias) {
       const double fitted_range_m =
           std::clamp(range_m, config_.center_bias_min_range_m,
                      config_.center_bias_max_range_m);
@@ -1254,6 +1290,9 @@ std::size_t VehiclePoseEstimator::finalize_retained_detections(
       center.y -=
           radial_bias_m * radial_y + tangential_bias_m * tangential_y;
       ++bias_corrections_applied;
+    } else if (config_.offline_reference_bias_correction_enabled &&
+               range_m > kEpsilon && bypass_frozen_bias) {
+      detection.strong_variance_bias_bypassed = true;
     }
 
     const Point2d center_map =

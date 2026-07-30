@@ -117,6 +117,11 @@ struct VehicleDetection2d {
   Pose2d pose_in_map;
   Point2d soft_boundary_center_in_base;
   HeadingSource heading_source{HeadingSource::kReference};
+  /// True when a strong variance-selected vehicle-scale fit kept the
+  /// point-cloud-only soft fixed-rectangle center but deliberately skipped
+  /// the frozen polar calibration, whose development support was
+  /// REF-dominant.
+  bool strong_variance_bias_bypassed{false};
   std::size_t point_count{0U};
   std::size_t reference_inliers{0U};
   std::size_t variance_inliers{0U};
@@ -160,6 +165,17 @@ struct VehiclePoseEstimationConfig {
   double radial_bias_slope{0.007439964410256283};
   double tangential_bias_intercept_m{-0.11638297193265519};
   double tangential_bias_slope{0.02439289343425735};
+
+  /// Applicability guard for the frozen polar center calibration. A
+  /// vehicle-scale cluster for which the variance heading wins Equation (5)
+  /// by a material fraction keeps the selected soft fixed-W/L center without
+  /// applying the REF-dominant calibration. The decision is per-frame and
+  /// consumes only Stage B evidence; no GT, target ID, or history is used.
+  bool strong_variance_bias_bypass_enabled{true};
+  std::size_t strong_variance_bias_bypass_minimum_point_count{100U};
+  double strong_variance_bias_bypass_minimum_gap_ratio{0.05};
+  double strong_variance_bias_bypass_minimum_observed_length_m{2.0};
+  double strong_variance_bias_bypass_minimum_observed_width_m{1.0};
 };
 
 struct VehiclePoseEstimationStats {
@@ -180,6 +196,7 @@ struct VehiclePoseEstimationStats {
   std::size_t final_pose_duplicate_suppressed{0U};
   std::size_t soft_boundary_centers_applied{0U};
   std::size_t offline_reference_bias_corrections_applied{0U};
+  std::size_t strong_variance_bias_bypasses{0U};
   double operational_center_shift_sum_m{0.0};
   double operational_center_shift_max_m{0.0};
 };

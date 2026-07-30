@@ -93,6 +93,21 @@ laguna_vehicle_detection:
       tangential_bias_intercept_m: -0.11638297193265519
       tangential_bias_slope: 0.02439289343425735
 
+      # The frozen polar calibration was fitted on REF-dominant development
+      # windows. A separate opening-window ablation found a vehicle-scale
+      # cohort where VAR wins Equation (5) decisively and the uncalibrated soft
+      # fixed-W/L center is already accurate. Bypass only the frozen bias for
+      # that GT-free cohort. Hard fitting, heading selection, and the first
+      # hard-pose NMS are unchanged; the final-pose NMS still evaluates the
+      # corrected published centers. The formal sealed GT-associated cohort
+      # triggers this rule 0 times; all 1,147 sealed candidates trigger once,
+      # so online replay must revalidate final postprocessing.
+      strong_variance_bias_bypass_enabled: true
+      strong_variance_bias_bypass_minimum_point_count: 100
+      strong_variance_bias_bypass_minimum_gap_ratio: 0.05
+      strong_variance_bias_bypass_minimum_observed_length_m: 2.0
+      strong_variance_bias_bypass_minimum_observed_width_m: 1.0
+
     postprocess:
       # Laguna can split one physical vehicle into overlapping Stage A
       # clusters. The first deterministic greedy NMS operates on the paper's
