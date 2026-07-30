@@ -14,6 +14,8 @@ from scripts.run_stage_b_windows import (
     DECODED_START_NS,
     OUTPUT_TOPICS,
     RAW_START_NS,
+    RAW_TOPICS,
+    REVIEW_RAW_TOPICS,
     STAGE_C_OUTPUT_TOPICS,
     Window,
     _capture_report,
@@ -310,6 +312,9 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
     assert arguments.pipeline == "stage-b"
     assert arguments.execution_mode == "standalone"
     assert arguments.output_report is None
+    assert arguments.log_directory is None
+    assert arguments.live_only is False
+    assert arguments.include_review_topics is False
     assert _stage_b_launch_command(
         _segmentation_config_provenance(None)
     ) == (
@@ -319,6 +324,61 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
         "laguna_detection.launch.py",
         "use_sim_time:=true",
     )
+
+
+def test_live_only_cli_needs_no_result_bag_path() -> None:
+    arguments = argument_parser().parse_args(
+        [
+            "--raw-bag",
+            "raw",
+            "--decoded-bag",
+            "decoded",
+            "--log-directory",
+            "/tmp/laguna-live-test",
+            "--window",
+            "526:60",
+            "--live-only",
+            "--include-review-topics",
+        ]
+    )
+
+    assert arguments.output is None
+    assert arguments.log_directory == Path("/tmp/laguna-live-test")
+    assert arguments.live_only is True
+    assert arguments.include_review_topics is True
+
+
+def test_review_raw_player_uses_existing_transient_local_qos(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = {}
+
+    class FakeManagedProcess:
+        def __init__(self, command, log_path, environment):
+            captured["command"] = tuple(command)
+            captured["log_path"] = log_path
+            captured["environment"] = environment
+
+    monkeypatch.setattr(runner, "ManagedProcess", FakeManagedProcess)
+    qos_path = tmp_path / "replay_qos.yaml"
+    runner._start_raw_player(
+        Window(526.0, 60.0),
+        tmp_path / "raw.mcap",
+        tmp_path / "raw.log",
+        {"ROS_DOMAIN_ID": "181"},
+        RAW_TOPICS + REVIEW_RAW_TOPICS,
+        qos_path,
+    )
+
+    command = captured["command"]
+    qos_index = command.index("--qos-profile-overrides-path")
+    assert command[qos_index + 1] == str(qos_path)
+    topics_index = command.index("--topics")
+    assert command[topics_index + 1 : topics_index + 1 + len(RAW_TOPICS)] == (
+        RAW_TOPICS
+    )
+    assert set(REVIEW_RAW_TOPICS).issubset(command[topics_index + 1 :])
 
 
 def test_explicit_segmentation_config_is_resolved_hashed_and_launched(
@@ -690,6 +750,10 @@ def test_capture_report_records_exact_config_command_and_windows(
     assert "mid-window rosbag2 cache flush" in report["runtime_binding"][
         "recorder_cache_contract"
     ]
+    assert report["runtime_binding"]["replayed_raw_topics"] == list(RAW_TOPICS)
+    assert "no subscriber edge into Stage A, B, or C" in report[
+        "runtime_binding"
+    ]["review_topic_contract"]
     assert report["runtime_binding"]["recorded_visualization_topics"] == list(
         runner.VISUALIZATION_TOPICS
     )
@@ -697,6 +761,43 @@ def test_capture_report_records_exact_config_command_and_windows(
         window["decoded_offset_s"] for window in report["windows"]
     ] == [214.0, 257.0]
     assert report["windows"][0]["duration_s"] == 12.0
+
+
+def test_review_topics_are_explicit_opt_in_and_never_replace_core_inputs(
+    tmp_path: Path,
+) -> None:
+    arguments = argument_parser().parse_args(
+        [
+            "--raw-bag",
+            "raw",
+            "--decoded-bag",
+            "decoded",
+            "--output",
+            "output",
+            "--window",
+            "214:12",
+            "--include-review-topics",
+        ]
+    )
+    arguments.repository = tmp_path / "repo"
+    report = _capture_report(
+        arguments,
+        _segmentation_config_provenance(None),
+        runtime_package=_runtime_package_fixture(tmp_path),
+    )
+
+    replayed = report["runtime_binding"]["replayed_raw_topics"]
+    assert replayed == [*RAW_TOPICS, *REVIEW_RAW_TOPICS]
+    assert set(RAW_TOPICS).issubset(replayed)
+    assert set(REVIEW_RAW_TOPICS).isdisjoint(
+        {
+            "/luminar_front/points",
+            "/luminar_left/points",
+            "/luminar_right/points",
+            "/lidar_detection/clustered_non_ground_points",
+            "/lidar_detection/vehicle_detections",
+        }
+    )
 
 
 def test_stage_c_capture_report_binds_online_abc_runtime(

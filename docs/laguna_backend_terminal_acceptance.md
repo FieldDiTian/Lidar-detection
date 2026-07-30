@@ -107,6 +107,58 @@ Fresh post-fix evidence:
   median/P95/max: 79.572/89.596/139.560 ms; this includes replay odometry
   headroom and is not the algorithm compute latency
 
+### Recorder-free online terminal recheck
+
+The runner also supports a strict online-only mode.  In this mode `--output`
+must be omitted, `ros2 bag record` is never started, and no result MCAP is
+created.  The original information MCAP remains the only `/clock` publisher;
+the existing decoded three-LiDAR MCAP remains a separate clock-less player.
+
+The 2026-07-30 recheck used one continuous `526:60` window:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source /home/roar/Documents/race_common/install/setup.bash
+source /home/roar/Documents/Lidar-detection/install_online_frontend_v1/setup.bash
+export ROS_DOMAIN_ID=198
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+
+python3 /home/roar/Documents/Lidar-detection/scripts/run_stage_b_windows.py \
+  --pipeline stage-c \
+  --execution-mode composed \
+  --raw-bag /media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap \
+  --decoded-bag /media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded \
+  --log-directory /tmp/laguna_live_backend_20260730_v2 \
+  --window 526:60 \
+  --repository /home/roar/Documents/Lidar-detection \
+  --segmentation-config /home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml \
+  --stage-b-config /home/roar/Documents/Lidar-detection/config/laguna_vehicle_detection.yaml \
+  --stage-c-config /home/roar/Documents/Lidar-detection/config/laguna_target_tracking.yaml \
+  --live-only
+```
+
+An independent terminal subscriber, started before the runner and not
+connected to any algorithm input, observed:
+
+- Stage A cloud, Stage B detections, Stage C canonical tracks, ego markers,
+  all three diagnostic topics, and all three latency topics: 600 messages each
+- every Stage A/B/C diagnostic maximum level: 0 for all 600 frames
+- canonical target-count histogram: `0:116, 1:71, 2:413`
+- canonical semantic interval median/P95/max:
+  99.999998/100.000409/100.001198 ms
+- canonical wall-arrival interval median/P95/max:
+  100.018/116.939/132.877 ms
+- wall-arrival gaps above 150 ms: 0
+- Stage A latency mean/P95/max: 23.049/28.428/31.371 ms
+- Stage B latency mean/P95/max: 6.746/8.577/9.977 ms
+- Stage C latency mean/P95/max: 0.087/0.123/0.249 ms
+- runner terminal result: `result_bag_created: false`,
+  `expected_semantic_frames: 600`
+
+This is the backend acceptance path to use before starting any Foxglove
+frontend.  Empty canonical arrays are valid 10 Hz frames and remain visible to
+the subscriber; they are not data outages.
+
 ## Stage B result
 
 The scan-end Stage B evaluator processed all 600 frames and 1,133 detection

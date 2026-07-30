@@ -75,6 +75,15 @@ RAW_TOPICS = (
     "/bmp/left_boundary",
     "/bmp/right_boundary",
 )
+# These original-bag topics are required only by the independent review
+# frontend.  They remain opt-in so the formal backend replay contract and A/B/C
+# input graph stay unchanged.  No review topic is consumed by segmentation,
+# detection, or tracking.
+REVIEW_RAW_TOPICS = (
+    "/perception/tracked_objects",
+    "/tf",
+    "/tf_static",
+)
 DECODED_TOPICS = (
     "/luminar_front/points",
     "/luminar_left/points",
@@ -387,6 +396,8 @@ def _start_raw_player(
     raw_bag: Path,
     log_path: Path,
     environment: dict[str, str],
+    raw_topics: Sequence[str] = RAW_TOPICS,
+    qos_path: Path | None = None,
 ) -> ManagedProcess:
     command = [
         "ros2",
@@ -407,11 +418,22 @@ def _start_raw_player(
         "100",
         "--start-paused",
         "--disable-keyboard-controls",
-        "--topics",
-        *RAW_TOPICS,
-        "--remap",
-        "__node:=stage_b_raw_player",
     ]
+    if qos_path is not None:
+        command.extend(
+            [
+                "--qos-profile-overrides-path",
+                str(qos_path),
+            ]
+        )
+    command.extend(
+        [
+            "--topics",
+            *raw_topics,
+            "--remap",
+            "__node:=stage_b_raw_player",
+        ]
+    )
     return ManagedProcess(command, log_path, environment)
 
 
@@ -817,6 +839,9 @@ def _capture_report(
     visualization_topics = (
         VISUALIZATION_TOPICS if pipeline == "stage-b" else ()
     )
+    raw_topics = list(RAW_TOPICS)
+    if bool(getattr(arguments, "include_review_topics", False)):
+        raw_topics.extend(REVIEW_RAW_TOPICS)
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
         "artifact_kind": (
@@ -901,6 +926,12 @@ def _capture_report(
             "replay_clock_headroom_contract": (
                 "decoded scan-start stamp + complete 99.2 ms scan + future "
                 "odometry bracket; offline replay adapter only"
+            ),
+            "replayed_raw_topics": raw_topics,
+            "review_topic_contract": (
+                "optional tracked-object and TF topics are published only "
+                "for the independent visualization frontend and have no "
+                "subscriber edge into Stage A, B, or C"
             ),
             "decoded_endpoint_stability_s": DECODED_ENDPOINT_STABILITY_S,
             "decoded_endpoint_stability_contract": (
@@ -1032,7 +1063,19 @@ def argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--raw-bag", type=Path, required=True)
     parser.add_argument("--decoded-bag", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="result MCAP path; required unless --live-only is selected",
+    )
+    parser.add_argument(
+        "--log-directory",
+        type=Path,
+        help=(
+            "new directory for player and launch logs; required with "
+            "--live-only and otherwise derived from --output"
+        ),
+    )
     parser.add_argument(
         "--window",
         type=parse_window,
@@ -1078,6 +1121,23 @@ def argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--ready-timeout-s", type=float, default=60.0)
+    parser.add_argument(
+        "--live-only",
+        action="store_true",
+        help=(
+            "run the original raw and decoded bags through online A/B/C "
+            "without starting ros2 bag record or creating a result MCAP"
+        ),
+    )
+    parser.add_argument(
+        "--include-review-topics",
+        action="store_true",
+        help=(
+            "also replay original /perception/tracked_objects, /tf, and "
+            "/tf_static for a separate live visualization frontend; these "
+            "topics never enter Stage A/B/C"
+        ),
+    )
     return parser
 
 
@@ -1097,7 +1157,25 @@ def run(
     if execution_mode == "composed" and pipeline != "stage-c":
         raise ValueError("composed execution requires --pipeline stage-c")
     repository = arguments.repository.resolve()
-    output = arguments.output.resolve()
+    live_only = bool(getattr(arguments, "live_only", False))
+    output_argument = getattr(arguments, "output", None)
+    log_directory_argument = getattr(arguments, "log_directory", None)
+    if live_only:
+        if output_argument is not None:
+            raise ValueError("--output must be omitted with --live-only")
+        if log_directory_argument is None:
+            raise ValueError("--log-directory is required with --live-only")
+        output: Path | None = None
+        log_directory = log_directory_argument.resolve()
+    else:
+        if output_argument is None:
+            raise ValueError("--output is required unless --live-only is used")
+        if log_directory_argument is not None:
+            raise ValueError(
+                "--log-directory is only valid together with --live-only"
+            )
+        output = output_argument.resolve()
+        log_directory = output.parent / f"{output.name}_run_logs"
     raw_bag = arguments.raw_bag.resolve()
     decoded_bag = arguments.decoded_bag.resolve()
     qos_path = repository / "config/laguna_replay_reliable_qos.yaml"
@@ -1114,6 +1192,9 @@ def run(
             getattr(arguments, "stage_c_config", None)
         )
     output_topics = _pipeline_output_topics(pipeline)
+    raw_topics = RAW_TOPICS
+    if bool(getattr(arguments, "include_review_topics", False)):
+        raw_topics = RAW_TOPICS + REVIEW_RAW_TOPICS
     visualization_topics = (
         VISUALIZATION_TOPICS if pipeline == "stage-b" else ()
     )
@@ -1122,9 +1203,8 @@ def run(
         if pipeline == "stage-b"
         else "stage_abc_formal_recorder"
     )
-    if output.exists():
+    if output is not None and output.exists():
         raise FileExistsError(f"refusing to overwrite result: {output}")
-    log_directory = output.parent / f"{output.name}_run_logs"
     if log_directory.exists():
         raise FileExistsError(
             f"refusing to overwrite logs: {log_directory}"
@@ -1135,7 +1215,7 @@ def run(
     if "ROS_DOMAIN_ID" not in os.environ:
         raise RuntimeError("set an isolated ROS_DOMAIN_ID explicitly")
 
-    output.parent.mkdir(parents=True, exist_ok=True)
+    log_directory.parent.mkdir(parents=True, exist_ok=True)
     log_directory.mkdir(parents=False)
     environment = dict(os.environ)
     children: list[ManagedProcess] = []
@@ -1148,10 +1228,11 @@ def run(
         critical_names = {
             "/stage_b_raw_player",
             "/stage_b_lidar_player",
-            f"/{recorder_node_name}",
             "/laguna_segmentation",
             "/laguna_vehicle_detection",
         }
+        if not live_only:
+            critical_names.add(f"/{recorder_node_name}")
         if pipeline == "stage-c":
             critical_names.add("/laguna_target_tracking")
         if execution_mode == "composed":
@@ -1198,6 +1279,14 @@ def run(
                 raw_bag,
                 log_directory / f"raw_{index:02d}.log",
                 environment,
+                raw_topics,
+                (
+                    qos_path
+                    if bool(
+                        getattr(arguments, "include_review_topics", False)
+                    )
+                    else None
+                ),
             )
             children.append(raw)
             controller.call(
@@ -1220,7 +1309,8 @@ def run(
                 minimum_occurrences=accepted_before + 1,
             )
 
-            if recorder is None:
+            if recorder is None and not live_only:
+                assert output is not None
                 recorder = _start_recorder(
                     output,
                     recorder_log,
@@ -1278,7 +1368,10 @@ def run(
                 )
             expected_frames += round(window.duration_s * 10.0)
 
-        if recorder is None:
+        if live_only:
+            launch.interrupt()
+            return {"expected_semantic_frames": expected_frames}
+        if recorder is None or output is None:
             raise RuntimeError("no recorder was started")
         time.sleep(1.0)
         recorder.interrupt()
@@ -1298,6 +1391,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = argument_parser().parse_args(argv)
     report: dict[str, Any] | None = None
     try:
+        if arguments.live_only and arguments.output_report is not None:
+            raise ValueError(
+                "--output-report is unavailable with --live-only because "
+                "no result MCAP is captured"
+            )
+        if not arguments.live_only and arguments.output is None:
+            raise ValueError(
+                "--output is required unless --live-only is selected"
+            )
         if (
             arguments.output_report is not None
             and arguments.output_report.resolve().exists()
@@ -1343,13 +1445,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arguments.pipeline, arguments.execution_mode
             )
         )
-        report = _capture_report(
-            arguments,
-            segmentation_config,
-            vehicle_detection_config,
-            target_tracking_config,
-            runtime_package,
-        )
+        if not arguments.live_only:
+            report = _capture_report(
+                arguments,
+                segmentation_config,
+                vehicle_detection_config,
+                target_tracking_config,
+                runtime_package,
+            )
         counts = run(
             arguments,
             segmentation_config=segmentation_config,
@@ -1371,7 +1474,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "execution_status": "PREFLIGHT_FAILED",
                     "capture_completed": False,
                     "accepted": False,
-                    "output_bag": str(arguments.output.resolve()),
+                    "output_bag": (
+                        str(arguments.output.resolve())
+                        if arguments.output is not None
+                        else None
+                    ),
                     "segmentation_config_original_path": (
                         str(arguments.segmentation_config)
                         if arguments.segmentation_config is not None
@@ -1403,6 +1510,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    if arguments.live_only:
+        print(
+            yaml.safe_dump(
+                {
+                    "completed": True,
+                    "mode": "live_only",
+                    "result_bag_created": False,
+                    "expected_semantic_frames": counts[
+                        "expected_semantic_frames"
+                    ],
+                    "log_directory": str(
+                        arguments.log_directory.resolve()
+                    ),
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
     if report is not None:
         successful_capture = {
             "execution_status": "CAPTURE_COMPLETE",
