@@ -48,6 +48,8 @@ EXPECTED_TOPICS = {
 ALLOWED_AUXILIARY_TOPICS = {
     "/lidar_detection/cluster_markers":
         "visualization_msgs/msg/MarkerArray",
+    "/lidar_detection/ego_vehicle_markers":
+        "visualization_msgs/msg/MarkerArray",
     "/lidar_detection/non_ground_points": "sensor_msgs/msg/PointCloud2",
     "/lidar_detection/segmented_points": "sensor_msgs/msg/PointCloud2",
 }

@@ -124,6 +124,7 @@ struct TrackingCounters {
   std::uint64_t large_gap_resets{0U};
   std::uint64_t input_measurements{0U};
   std::uint64_t associations{0U};
+  std::uint64_t released_associated_measurements{0U};
   std::uint64_t tracks_created{0U};
   std::uint64_t tracks_deleted{0U};
   std::uint64_t primary_output_frames{0U};
@@ -497,6 +498,8 @@ private:
       ++counters_.valid_frames;
       counters_.input_measurements += measurements.size();
       counters_.associations += step_stats.associations;
+      counters_.released_associated_measurements +=
+          step_stats.released_associated_measurements;
       counters_.tracks_created += step_stats.created_tracks;
       counters_.tracks_deleted += step_stats.deleted_tracks;
     } catch (const std::invalid_argument &error) {
@@ -1028,6 +1031,10 @@ private:
               value_string(step_stats.associations));
     add_value(status, "associations_total",
               value_string(counters_.associations));
+    add_value(status, "released_associated_measurements_frame",
+              value_string(step_stats.released_associated_measurements));
+    add_value(status, "released_associated_measurements_total",
+              value_string(counters_.released_associated_measurements));
     add_value(status, "tracks_created_frame",
               value_string(step_stats.created_tracks));
     add_value(status, "tracks_created_total",

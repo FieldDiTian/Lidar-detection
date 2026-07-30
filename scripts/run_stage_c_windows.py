@@ -94,6 +94,35 @@ STAGE_B_CONTRACT_PROFILES = {
         s_ref_by_window=(120, 116, 118, 114, 120),
         s_meas_by_window=(120, 9, 33, 111, 119),
     ),
+    "ego-dedup5-v1": StageBContractProfile(
+        name="ego-dedup5-v1",
+        development_only=True,
+        aggregate_sha256=(
+            "baf1f8e16bb967e3cf279f42185a6433e"
+            "f7cedd40a473e46af4eeeea2a89d188"
+        ),
+        semantic_stamp_sha256=(
+            "9418d29d6de3f4d2a13a2d734cc046e"
+            "7f9af6471601afc841d3e50327e523f1c"
+        ),
+        bag_relative_path=(
+            Path("stage_b_artifacts") / "stage_b_ego_dedup_v1"
+        ),
+        manifest_relative_path=Path(
+            "stage_b_artifacts/stage_b_ego_dedup_v1_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_b_artifacts/stage_b_ego_dedup_v1_evaluation.json"
+        ),
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=588,
+        s_meas=392,
+        s_ref_by_window=(120, 116, 118, 114, 120),
+        s_meas_by_window=(120, 9, 33, 111, 119),
+    ),
     "development-formal8-v2": StageBContractProfile(
         name="development-formal8-v2",
         development_only=True,

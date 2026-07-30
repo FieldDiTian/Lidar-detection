@@ -491,6 +491,53 @@ TEST(CvtrTrackerTest, ExactEliminationThresholdIsRetained) {
   EXPECT_EQ(tracker.track_count(), 0U);
 }
 
+TEST(CvtrTrackerTest,
+     AssociatedMeasurementIsRebornWhenMatchedTrackIsEliminated) {
+  auto config = CvtrTrackerConfig{};
+  config.management_window = 20U;
+  config.confirmation_hits = 6U;
+  config.elimination_hits = 5U;
+  CvtrTracker tracker(config);
+
+  // Enter the final management iteration with three hits in a 19-sample
+  // history. The current association is the fourth hit, so the old track
+  // must still fail the strict Me=5 elimination threshold.
+  tracker.step(0.0, {measurement(0.0, 0.0, 100)});
+  tracker.step(0.1, {measurement(0.0, 0.0, 101)});
+  tracker.step(0.2, {measurement(0.0, 0.0, 102)});
+  for (std::size_t iteration = 3U; iteration < 19U; ++iteration) {
+    const auto miss =
+        tracker.step(0.1 * static_cast<double>(iteration), {});
+    ASSERT_EQ(miss.deleted_tracks, 0U);
+  }
+  ASSERT_EQ(tracker.track_count(), 1U);
+  ASSERT_EQ(tracker.estimates()[0].history_size, 19U);
+  ASSERT_EQ(tracker.estimates()[0].hits_in_window, 3U);
+
+  const auto rollover =
+      tracker.step(1.9, {measurement(0.0, 0.0, 547)});
+
+  EXPECT_EQ(rollover.associations, 1U);
+  EXPECT_EQ(rollover.deleted_tracks, 1U);
+  ASSERT_EQ(rollover.deleted_track_ids.size(), 1U);
+  EXPECT_EQ(rollover.deleted_track_ids[0], 1U);
+  EXPECT_EQ(rollover.released_associated_measurements, 1U);
+  ASSERT_EQ(rollover.released_measurement_indices.size(), 1U);
+  EXPECT_EQ(rollover.released_measurement_indices[0], 0U);
+  EXPECT_EQ(rollover.created_tracks, 1U);
+  ASSERT_EQ(rollover.created_track_ids.size(), 1U);
+  EXPECT_EQ(rollover.created_track_ids[0], 2U);
+
+  const auto tracks = tracker.estimates();
+  ASSERT_EQ(tracks.size(), 1U);
+  EXPECT_EQ(tracks[0].id, 2U);
+  EXPECT_EQ(tracks[0].lifecycle, TrackLifecycle::kTentative);
+  EXPECT_TRUE(tracks[0].associated_this_iteration);
+  EXPECT_EQ(tracks[0].source_index, 547);
+  EXPECT_EQ(tracks[0].age_iterations, 1U);
+  EXPECT_EQ(tracks[0].hits_in_window, 1U);
+}
+
 TEST(CvtrTrackerTest, NearZeroTurnRateIsContinuous) {
   auto straight_config = CvtrTrackerConfig{};
   straight_config.confirmation_hits = 2U;

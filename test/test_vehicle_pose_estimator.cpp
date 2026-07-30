@@ -541,6 +541,90 @@ TEST(OrientedVehicleIou, RejectsInvalidGeometry) {
                std::invalid_argument);
 }
 
+TEST(EgoFootprintFilter, RemovesOverlapKeepsTightRearAndPreservesOrder) {
+  constexpr double length = 4.0;
+  constexpr double width = 2.0;
+  constexpr double threshold = 0.01;
+  const Pose2d ego{10.0, 5.0, 0.4};
+  const auto pose_at_longitudinal_offset = [&ego](double offset) {
+    return Pose2d{ego.x + std::cos(ego.yaw) * offset,
+                  ego.y + std::sin(ego.yaw) * offset, ego.yaw};
+  };
+  const auto tight_rear = pose_at_longitudinal_offset(-(length + 1.0e-3));
+  const auto ego_overlap = pose_at_longitudinal_offset(0.1);
+  const auto far_forward = pose_at_longitudinal_offset(2.0 * length);
+  EXPECT_DOUBLE_EQ(oriented_vehicle_iou(tight_rear, ego, length, width), 0.0);
+
+  std::vector<VehicleDetection2d> candidates{
+      detection(30, tight_rear.x, tight_rear.y, tight_rear.yaw, 10U, 8U, 7U,
+                -1.0),
+      detection(10, ego_overlap.x, ego_overlap.y, ego_overlap.yaw, 10U, 8U, 7U,
+                -1.0),
+      detection(20, far_forward.x, far_forward.y, far_forward.yaw, 10U, 8U, 7U,
+                -1.0),
+  };
+
+  std::size_t filtered = 99U;
+  const auto retained = filter_ego_footprint_overlaps(
+      candidates, ego, length, width, threshold, &filtered);
+  ASSERT_EQ(retained.size(), 2U);
+  EXPECT_EQ(retained[0].cluster_label, 30);
+  EXPECT_EQ(retained[1].cluster_label, 20);
+  EXPECT_EQ(filtered, 1U);
+}
+
+TEST(EgoFootprintFilter, UsesStrictGreaterThanThreshold) {
+  constexpr double length = 4.0;
+  constexpr double width = 2.0;
+  const Pose2d ego{};
+  const auto candidate = detection(7, 2.0, 0.0, 0.0, 10U, 8U, 7U, -1.0);
+  const double overlap =
+      oriented_vehicle_iou(candidate.pose_in_base, ego, length, width);
+  ASSERT_GT(overlap, 0.0);
+
+  std::size_t filtered = 99U;
+  const auto equal_threshold = filter_ego_footprint_overlaps(
+      {candidate}, ego, length, width, overlap, &filtered);
+  ASSERT_EQ(equal_threshold.size(), 1U);
+  EXPECT_EQ(equal_threshold.front().cluster_label, 7);
+  EXPECT_EQ(filtered, 0U);
+
+  const auto lower_threshold = filter_ego_footprint_overlaps(
+      {candidate}, ego, length, width, std::nextafter(overlap, 0.0), &filtered);
+  EXPECT_TRUE(lower_threshold.empty());
+  EXPECT_EQ(filtered, 1U);
+}
+
+TEST(EgoFootprintFilter, RejectsInvalidContractInputs) {
+  const auto candidate = detection(7, 1.0, 2.0, 0.3, 10U, 8U, 7U, -1.0);
+  auto invalid_detection = candidate;
+  invalid_detection.pose_in_base.y =
+      std::numeric_limits<double>::quiet_NaN();
+
+  EXPECT_THROW(filter_ego_footprint_overlaps(
+                   {candidate},
+                   Pose2d{0.0, 0.0,
+                          std::numeric_limits<double>::infinity()},
+                   4.0, 2.0, 0.01),
+               std::invalid_argument);
+  EXPECT_THROW(filter_ego_footprint_overlaps({invalid_detection}, Pose2d{},
+                                             4.0, 2.0, 0.01),
+               std::invalid_argument);
+  EXPECT_THROW(filter_ego_footprint_overlaps({candidate}, Pose2d{}, 0.0, 2.0,
+                                             0.01),
+               std::invalid_argument);
+  EXPECT_THROW(filter_ego_footprint_overlaps(
+                   {candidate}, Pose2d{}, 4.0, 2.0,
+                   std::numeric_limits<double>::quiet_NaN()),
+               std::invalid_argument);
+  EXPECT_THROW(filter_ego_footprint_overlaps({candidate}, Pose2d{}, 4.0, 2.0,
+                                             -0.01),
+               std::invalid_argument);
+  EXPECT_THROW(filter_ego_footprint_overlaps({candidate}, Pose2d{}, 4.0, 2.0,
+                                             1.0),
+               std::invalid_argument);
+}
+
 TEST(DuplicateSuppression, SelectsStrongestEvidenceAndRestoresInputOrder) {
   const std::vector<VehicleDetection2d> candidates{
       detection(30, 0.0, 0.0, 0.0, 30U, 25U, 24U, -2.0),

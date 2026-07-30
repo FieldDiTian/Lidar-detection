@@ -95,16 +95,27 @@ laguna_vehicle_detection:
 
     postprocess:
       # Laguna can split one physical vehicle into overlapping Stage A
-      # clusters. Apply deterministic greedy NMS only after every cluster has
-      # completed the paper's planar {x,y,psi,W,L} estimator. IoU uses the
-      # fixed vehicle footprint above; no height, class, transponder, or
-      # ground-truth field enters the online decision.
+      # clusters. The first deterministic greedy NMS operates on the paper's
+      # hard planar {x,y,psi,W,L} fit. The operational center correction can
+      # move retained boxes, so a second pass is required on the final poses.
+      # IoU uses only the fixed vehicle footprint above; no height, class,
+      # transponder, or ground-truth field enters the online decision.
       oriented_iou_nms_enabled: true
       oriented_iou_threshold: 0.10
+      final_pose_oriented_iou_nms_enabled: true
+
+      # Stage A necessarily sees returns from the AV-24 body around the three
+      # roof/side LiDAR mounts. Reject only final fixed-size boxes that
+      # geometrically overlap the known ego footprint in base_link. A rear
+      # target with physical clearance is retained; this is deliberately not a
+      # radial exclusion zone.
+      ego_footprint_filter_enabled: true
+      ego_footprint_iou_threshold: 0.01
 
     outputs:
       detections_topic: /lidar_detection/vehicle_detections
       markers_topic: /lidar_detection/vehicle_detection_markers
+      ego_markers_topic: /lidar_detection/ego_vehicle_markers
       map_poses_topic: /lidar_detection/vehicle_detection_map_poses
       diagnostics_topic: /lidar_detection/vehicle_detection_diagnostics
       latency_topic: /lidar_detection/vehicle_detection_latency_ms

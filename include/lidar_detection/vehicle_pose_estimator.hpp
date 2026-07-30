@@ -166,8 +166,12 @@ struct VehiclePoseEstimationStats {
   std::size_t rejected_pose_fit{0U};
   std::size_t reference_selected{0U};
   std::size_t variance_selected{0U};
+  std::size_t ego_footprint_candidates{0U};
+  std::size_t ego_footprint_filtered{0U};
   std::size_t duplicate_suppression_candidates{0U};
   std::size_t duplicate_suppressed{0U};
+  std::size_t final_pose_duplicate_suppression_candidates{0U};
+  std::size_t final_pose_duplicate_suppressed{0U};
   std::size_t soft_boundary_centers_applied{0U};
   std::size_t offline_reference_bias_corrections_applied{0U};
   double operational_center_shift_sum_m{0.0};
@@ -201,6 +205,16 @@ double trimmed_longest_planar_span(const std::vector<Point2d> &points,
 /// Intersection-over-union of two fixed planar vehicle footprints.
 double oriented_vehicle_iou(const Pose2d &first, const Pose2d &second,
                             double length_m, double width_m);
+
+/// Remove detections whose fixed planar footprint overlaps the ego footprint.
+/// All poses are expressed in base_link. A detection is removed only when its
+/// oriented IoU is strictly greater than `oriented_iou_threshold`; retained
+/// detections preserve their input order.
+std::vector<VehicleDetection2d> filter_ego_footprint_overlaps(
+    const std::vector<VehicleDetection2d> &detections,
+    const Pose2d &ego_footprint_pose_in_base, double length_m, double width_m,
+    double oriented_iou_threshold,
+    std::size_t *filtered_count = nullptr);
 
 /// Deterministic greedy NMS over fixed planar vehicle footprints. Quality is
 /// ordered by point/inlier support and then by stable Stage B evidence fields;

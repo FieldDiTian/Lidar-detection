@@ -106,6 +106,11 @@ struct CvtrStepStats {
   std::size_t tracks_before{0U};
   std::size_t feasible_association_pairs{0U};
   std::size_t associations{0U};
+  // An associated measurement is released when the track that consumed it
+  // fails the M/N elimination rule in the same iteration. The normal birth
+  // loop then creates a fresh tentative track from that measurement.
+  std::size_t released_associated_measurements{0U};
+  std::vector<std::size_t> released_measurement_indices;
   std::size_t created_tracks{0U};
   std::size_t deleted_tracks{0U};
   std::size_t tentative_tracks{0U};

@@ -151,14 +151,35 @@ def test_duplicate_suppression_is_planar_and_ground_truth_free(
     assert postprocess["oriented_iou_nms_enabled"] is True
     assert postprocess["oriented_iou_threshold"] == pytest.approx(0.10)
     assert 0.0 < postprocess["oriented_iou_threshold"] <= 1.0
+    assert postprocess["final_pose_oriented_iou_nms_enabled"] is True
+    assert postprocess["ego_footprint_filter_enabled"] is True
+    assert postprocess["ego_footprint_iou_threshold"] == pytest.approx(0.01)
+    assert 0.0 <= postprocess["ego_footprint_iou_threshold"] < 1.0
 
     declared = _declared_cpp_parameters(node_source)
     assert {
         "postprocess.oriented_iou_nms_enabled",
         "postprocess.oriented_iou_threshold",
+        "postprocess.final_pose_oriented_iou_nms_enabled",
+        "postprocess.ego_footprint_filter_enabled",
+        "postprocess.ego_footprint_iou_threshold",
     }.issubset(declared)
     assert '"fixed_planar_oriented_iou"' in node_source
+    assert '"fixed_planar_oriented_iou_after_final_pose"' in node_source
+    assert '"fixed_base_link_vehicle_footprint"' in node_source
     assert "transponder" not in node_source.lower()
+
+
+def test_ego_visualization_has_a_dedicated_stable_marker_topic(
+    parameters, node_source
+):
+    assert (
+        parameters["outputs"]["ego_markers_topic"]
+        == "/lidar_detection/ego_vehicle_markers"
+    )
+    assert "outputs.ego_markers_topic" in _declared_cpp_parameters(node_source)
+    assert "ego_markers_publisher_" in node_source
+    assert "make_ego_markers" in node_source
 
 
 def test_offline_reference_center_calibration_is_frozen_and_runtime_gt_free(

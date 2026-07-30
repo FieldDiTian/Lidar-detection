@@ -899,6 +899,51 @@ double oriented_vehicle_iou(const Pose2d &first, const Pose2d &second,
   return std::clamp(intersection_area / union_area, 0.0, 1.0);
 }
 
+std::vector<VehicleDetection2d> filter_ego_footprint_overlaps(
+    const std::vector<VehicleDetection2d> &detections,
+    const Pose2d &ego_footprint_pose_in_base, double length_m, double width_m,
+    double oriented_iou_threshold, std::size_t *filtered_count) {
+  const std::array<double, 6U> contract_values{
+      ego_footprint_pose_in_base.x, ego_footprint_pose_in_base.y,
+      ego_footprint_pose_in_base.yaw, length_m, width_m,
+      oriented_iou_threshold};
+  if (!std::all_of(contract_values.begin(), contract_values.end(),
+                   [](double value) { return std::isfinite(value); }) ||
+      length_m <= 0.0 || width_m <= 0.0 ||
+      oriented_iou_threshold < 0.0 || oriented_iou_threshold >= 1.0) {
+    throw std::invalid_argument(
+        "ego footprint filtering requires a finite ego pose, positive "
+        "dimensions, and IoU threshold in [0,1)");
+  }
+  if (!std::all_of(
+          detections.begin(), detections.end(),
+          [](const VehicleDetection2d &detection) {
+            return std::isfinite(detection.pose_in_base.x) &&
+                   std::isfinite(detection.pose_in_base.y) &&
+                   std::isfinite(detection.pose_in_base.yaw);
+          })) {
+    throw std::invalid_argument(
+        "ego footprint filtering requires finite detection poses");
+  }
+
+  std::vector<VehicleDetection2d> retained;
+  retained.reserve(detections.size());
+  std::size_t removed = 0U;
+  for (const auto &detection : detections) {
+    if (oriented_vehicle_iou(detection.pose_in_base,
+                             ego_footprint_pose_in_base, length_m, width_m) >
+        oriented_iou_threshold) {
+      ++removed;
+      continue;
+    }
+    retained.push_back(detection);
+  }
+  if (filtered_count != nullptr) {
+    *filtered_count = removed;
+  }
+  return retained;
+}
+
 std::vector<VehicleDetection2d>
 suppress_duplicate_detections(const std::vector<VehicleDetection2d> &detections,
                               double length_m, double width_m,

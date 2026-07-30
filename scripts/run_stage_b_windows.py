@@ -78,6 +78,7 @@ OUTPUT_TOPICS = (
     "/lidar_detection/segmentation_latency_ms",
     "/lidar_detection/vehicle_detections",
     "/lidar_detection/vehicle_detection_markers",
+    "/lidar_detection/ego_vehicle_markers",
     "/lidar_detection/vehicle_detection_map_poses",
     "/lidar_detection/vehicle_detection_diagnostics",
     "/lidar_detection/vehicle_detection_latency_ms",

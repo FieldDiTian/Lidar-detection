@@ -730,18 +730,28 @@ CvtrStepStats CvtrTracker::step(
 
   std::vector<Track> survivors;
   survivors.reserve(tracks_.size() + measurement_count);
-  for (auto &track : tracks_) {
+  for (std::size_t track_index = 0U; track_index < track_count;
+       ++track_index) {
+    auto &track = tracks_[track_index];
     const bool dead =
         track.association_history.size() == config_.management_window &&
         hit_count(track) < config_.elimination_hits;
     if (dead) {
       stats.deleted_track_ids.push_back(track.id);
+      if (matched_measurements[track_index].has_value()) {
+        const std::size_t measurement_index =
+            *matched_measurements[track_index];
+        measurement_used[measurement_index] = false;
+        stats.released_measurement_indices.push_back(measurement_index);
+      }
     } else {
       survivors.push_back(std::move(track));
     }
   }
   tracks_ = std::move(survivors);
   stats.deleted_tracks = stats.deleted_track_ids.size();
+  stats.released_associated_measurements =
+      stats.released_measurement_indices.size();
 
   for (std::size_t measurement_index = 0U;
        measurement_index < measurement_count; ++measurement_index) {

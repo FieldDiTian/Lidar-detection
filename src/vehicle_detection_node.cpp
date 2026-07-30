@@ -178,6 +178,10 @@ struct DetectionCounters {
   std::uint64_t path_models_rejected{0U};
   std::uint64_t duplicate_suppression_candidates{0U};
   std::uint64_t duplicate_suppressed{0U};
+  std::uint64_t final_pose_duplicate_suppression_candidates{0U};
+  std::uint64_t final_pose_duplicate_suppressed{0U};
+  std::uint64_t ego_footprint_candidates{0U};
+  std::uint64_t ego_footprint_filtered{0U};
   std::uint64_t robust_size_accepted{0U};
   std::uint64_t soft_boundary_centers_applied{0U};
   std::uint64_t offline_reference_bias_corrections_applied{0U};
@@ -332,11 +336,19 @@ private:
         declare_parameter<bool>("postprocess.oriented_iou_nms_enabled", true);
     oriented_iou_threshold_ =
         declare_parameter<double>("postprocess.oriented_iou_threshold", 0.10);
+    final_pose_oriented_iou_nms_enabled_ = declare_parameter<bool>(
+        "postprocess.final_pose_oriented_iou_nms_enabled", true);
+    ego_footprint_filter_enabled_ = declare_parameter<bool>(
+        "postprocess.ego_footprint_filter_enabled", true);
+    ego_footprint_iou_threshold_ = declare_parameter<double>(
+        "postprocess.ego_footprint_iou_threshold", 0.01);
 
     detections_topic_ = declare_parameter<std::string>(
         "outputs.detections_topic", "/lidar_detection/vehicle_detections");
     markers_topic_ = declare_parameter<std::string>(
         "outputs.markers_topic", "/lidar_detection/vehicle_detection_markers");
+    ego_markers_topic_ = declare_parameter<std::string>(
+        "outputs.ego_markers_topic", "/lidar_detection/ego_vehicle_markers");
     map_poses_topic_ = declare_parameter<std::string>(
         "outputs.map_poses_topic",
         "/lidar_detection/vehicle_detection_map_poses");
@@ -375,6 +387,12 @@ private:
         oriented_iou_threshold_ <= 0.0 || oriented_iou_threshold_ > 1.0) {
       throw std::invalid_argument(
           "postprocess.oriented_iou_threshold must be in (0,1]");
+    }
+    if (!std::isfinite(ego_footprint_iou_threshold_) ||
+        ego_footprint_iou_threshold_ < 0.0 ||
+        ego_footprint_iou_threshold_ >= 1.0) {
+      throw std::invalid_argument(
+          "postprocess.ego_footprint_iou_threshold must be in [0,1)");
     }
     const std::array<double, 6U> finite_center_bias_parameters{
         estimator_config_.center_bias_min_range_m,
@@ -438,6 +456,9 @@ private:
         detections_topic_, rclcpp::QoS(10U).reliable());
     markers_publisher_ = create_publisher<visualization_msgs::msg::MarkerArray>(
         markers_topic_, rclcpp::QoS(2U).reliable());
+    ego_markers_publisher_ =
+        create_publisher<visualization_msgs::msg::MarkerArray>(
+            ego_markers_topic_, rclcpp::QoS(2U).reliable());
     map_poses_publisher_ = create_publisher<geometry_msgs::msg::PoseArray>(
         map_poses_topic_, rclcpp::QoS(10U).reliable());
     diagnostics_publisher_ =
@@ -737,6 +758,7 @@ private:
     header.stamp = now();
     header.frame_id = base_frame_;
     markers_publisher_->publish(make_markers(header, {}));
+    ego_markers_publisher_->publish(make_ego_markers(header, std::nullopt));
 
     geometry_msgs::msg::PoseArray poses;
     poses.header = header;
@@ -762,6 +784,7 @@ private:
         std::numeric_limits<double>::infinity();
     double odom_before_gap_s = std::numeric_limits<double>::infinity();
     double odom_after_gap_s = std::numeric_limits<double>::infinity();
+    std::optional<Pose2d> ego;
     std::string outcome{"processed"};
     std::uint8_t level = DiagnosticStatus::OK;
 
@@ -771,11 +794,15 @@ private:
         ++counters_.frame_errors;
         outcome = "input frame mismatch";
         level = DiagnosticStatus::ERROR;
-      } else if (track_models_.empty()) {
+      } else {
+        ego = interpolated_ego(cloud_stamp_ns, odom_before_gap_s,
+                               odom_after_gap_s);
+      }
+      if (level != DiagnosticStatus::ERROR && track_models_.empty()) {
         ++counters_.no_track_frames;
         outcome = "no timestamp-paired track model";
         level = DiagnosticStatus::WARN;
-      } else {
+      } else if (level != DiagnosticStatus::ERROR) {
         const auto *track_model = track_model_at_or_before(cloud_stamp_ns);
         if (track_model == nullptr) {
           ++counters_.stale_track_frames;
@@ -795,8 +822,6 @@ private:
             outcome = "track model stale";
             level = DiagnosticStatus::WARN;
           } else {
-            const auto ego = interpolated_ego(cloud_stamp_ns, odom_before_gap_s,
-                                              odom_after_gap_s);
             if (!ego.has_value()) {
               ++counters_.no_pose_frames;
               outcome = "ego pose interpolation unavailable";
@@ -848,11 +873,41 @@ private:
                           estimation.stats.operational_center_shift_max_m,
                           shift_m);
                 }
+                estimation.stats.ego_footprint_candidates =
+                    estimation.detections.size();
+                if (ego_footprint_filter_enabled_) {
+                  estimation.detections = filter_ego_footprint_overlaps(
+                      estimation.detections,
+                      Pose2d{estimator_config_.ego_rear_to_cg_x_m, 0.0, 0.0},
+                      estimator_config_.vehicle_length_m,
+                      estimator_config_.vehicle_width_m,
+                      ego_footprint_iou_threshold_,
+                      &estimation.stats.ego_footprint_filtered);
+                }
+                estimation.stats.final_pose_duplicate_suppression_candidates =
+                    estimation.detections.size();
+                if (final_pose_oriented_iou_nms_enabled_) {
+                  estimation.detections = suppress_duplicate_detections(
+                      estimation.detections,
+                      estimator_config_.vehicle_length_m,
+                      estimator_config_.vehicle_width_m,
+                      oriented_iou_threshold_,
+                      &estimation.stats.final_pose_duplicate_suppressed);
+                }
                 ++counters_.processed_frames;
                 counters_.duplicate_suppression_candidates +=
                     estimation.stats.duplicate_suppression_candidates;
                 counters_.duplicate_suppressed +=
                     estimation.stats.duplicate_suppressed;
+                counters_.final_pose_duplicate_suppression_candidates +=
+                    estimation.stats
+                        .final_pose_duplicate_suppression_candidates;
+                counters_.final_pose_duplicate_suppressed +=
+                    estimation.stats.final_pose_duplicate_suppressed;
+                counters_.ego_footprint_candidates +=
+                    estimation.stats.ego_footprint_candidates;
+                counters_.ego_footprint_filtered +=
+                    estimation.stats.ego_footprint_filtered;
                 counters_.robust_size_accepted +=
                     estimation.stats.accepted_robust_size;
                 counters_.soft_boundary_centers_applied +=
@@ -883,7 +938,7 @@ private:
     }
 
     // One output per Stage A algorithm cloud, including an empty 2D array.
-    publish_outputs(cloud.header, estimation.detections);
+    publish_outputs(cloud.header, estimation.detections, ego);
     ++counters_.output_frames;
     const auto processing_finish = Clock::now();
     const double latency_ms = std::chrono::duration<double, std::milli>(
@@ -1045,6 +1100,103 @@ private:
     return array;
   }
 
+  visualization_msgs::msg::MarkerArray
+  make_ego_markers(const std_msgs::msg::Header &input_header,
+                   const std::optional<Pose2d> &ego_cg_pose_in_map) const {
+    visualization_msgs::msg::MarkerArray array;
+    visualization_msgs::msg::Marker clear;
+    clear.header = input_header;
+    clear.header.frame_id = map_frame_;
+    clear.action = visualization_msgs::msg::Marker::DELETEALL;
+    array.markers.push_back(clear);
+    if (!ego_cg_pose_in_map.has_value()) {
+      return array;
+    }
+
+    visualization_msgs::msg::Marker body;
+    body.header = clear.header;
+    body.ns = "ego_vehicle_body";
+    body.id = 0;
+    body.type = visualization_msgs::msg::Marker::LINE_LIST;
+    body.action = visualization_msgs::msg::Marker::ADD;
+    body.pose.position.x = ego_cg_pose_in_map->x;
+    body.pose.position.y = ego_cg_pose_in_map->y;
+    body.pose.orientation = yaw_quaternion(ego_cg_pose_in_map->yaw);
+    body.scale.x = 0.12;
+    body.color.r = 0.05F;
+    body.color.g = 0.85F;
+    body.color.b = 1.0F;
+    body.color.a = 1.0F;
+
+    const double half_length = 0.5 * estimator_config_.vehicle_length_m;
+    const double half_width = 0.5 * estimator_config_.vehicle_width_m;
+    constexpr double kBodyHeightM = 1.0;
+    const std::array<std::array<double, 3U>, 8U> corners{{
+        {{half_length, half_width, 0.0}},
+        {{half_length, -half_width, 0.0}},
+        {{-half_length, -half_width, 0.0}},
+        {{-half_length, half_width, 0.0}},
+        {{half_length, half_width, kBodyHeightM}},
+        {{half_length, -half_width, kBodyHeightM}},
+        {{-half_length, -half_width, kBodyHeightM}},
+        {{-half_length, half_width, kBodyHeightM}},
+    }};
+    constexpr std::array<std::array<std::size_t, 2U>, 12U> edges{{
+        {{0U, 1U}}, {{1U, 2U}}, {{2U, 3U}}, {{3U, 0U}},
+        {{4U, 5U}}, {{5U, 6U}}, {{6U, 7U}}, {{7U, 4U}},
+        {{0U, 4U}}, {{1U, 5U}}, {{2U, 6U}}, {{3U, 7U}},
+    }};
+    body.points.reserve(2U * edges.size());
+    for (const auto &edge : edges) {
+      for (const auto index : edge) {
+        geometry_msgs::msg::Point point;
+        point.x = corners[index][0U];
+        point.y = corners[index][1U];
+        point.z = corners[index][2U];
+        body.points.push_back(point);
+      }
+    }
+    array.markers.push_back(std::move(body));
+
+    visualization_msgs::msg::Marker heading;
+    heading.header = clear.header;
+    heading.ns = "ego_vehicle_heading";
+    heading.id = 0;
+    heading.type = visualization_msgs::msg::Marker::ARROW;
+    heading.action = visualization_msgs::msg::Marker::ADD;
+    heading.pose.position.x = ego_cg_pose_in_map->x;
+    heading.pose.position.y = ego_cg_pose_in_map->y;
+    heading.pose.position.z = 0.5 * kBodyHeightM;
+    heading.pose.orientation = yaw_quaternion(ego_cg_pose_in_map->yaw);
+    heading.scale.x = 0.5 * estimator_config_.vehicle_length_m;
+    heading.scale.y = 0.18;
+    heading.scale.z = 0.18;
+    heading.color.r = 0.05F;
+    heading.color.g = 0.85F;
+    heading.color.b = 1.0F;
+    heading.color.a = 1.0F;
+    array.markers.push_back(std::move(heading));
+
+    visualization_msgs::msg::Marker label;
+    label.header = clear.header;
+    label.ns = "ego_vehicle_label";
+    label.id = 0;
+    label.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+    label.action = visualization_msgs::msg::Marker::ADD;
+    label.pose.position.x = ego_cg_pose_in_map->x;
+    label.pose.position.y = ego_cg_pose_in_map->y;
+    label.pose.position.z = kBodyHeightM + 0.8;
+    label.pose.orientation.w = 1.0;
+    label.scale.z = 0.7;
+    label.color.r = 0.05F;
+    label.color.g = 0.85F;
+    label.color.b = 1.0F;
+    label.color.a = 1.0F;
+    label.text = "EGO";
+    array.markers.push_back(std::move(label));
+    return array;
+  }
+
   geometry_msgs::msg::PoseArray
   make_map_poses(const std_msgs::msg::Header &input_header,
                  const std::vector<VehicleDetection2d> &detections) const {
@@ -1064,9 +1216,12 @@ private:
   }
 
   void publish_outputs(const std_msgs::msg::Header &header,
-                       const std::vector<VehicleDetection2d> &detections) {
+                       const std::vector<VehicleDetection2d> &detections,
+                       const std::optional<Pose2d> &ego_cg_pose_in_map) {
     detections_publisher_->publish(make_detection_cloud(header, detections));
     markers_publisher_->publish(make_markers(header, detections));
+    ego_markers_publisher_->publish(
+        make_ego_markers(header, ego_cg_pose_in_map));
     map_poses_publisher_->publish(make_map_poses(header, detections));
   }
 
@@ -1188,6 +1343,34 @@ private:
               value_string(counters_.duplicate_suppression_candidates));
     add_value(status, "duplicate_suppressed_total",
               value_string(counters_.duplicate_suppressed));
+    add_value(status, "final_pose_duplicate_suppression_enabled",
+              final_pose_oriented_iou_nms_enabled_ ? "true" : "false");
+    add_value(status, "final_pose_duplicate_suppression_policy",
+              "fixed_planar_oriented_iou_after_final_pose");
+    add_value(
+        status, "final_pose_duplicate_suppression_candidates_frame",
+        value_string(estimation.final_pose_duplicate_suppression_candidates));
+    add_value(status, "final_pose_duplicate_suppressed_frame",
+              value_string(estimation.final_pose_duplicate_suppressed));
+    add_value(
+        status, "final_pose_duplicate_suppression_candidates_total",
+        value_string(counters_.final_pose_duplicate_suppression_candidates));
+    add_value(status, "final_pose_duplicate_suppressed_total",
+              value_string(counters_.final_pose_duplicate_suppressed));
+    add_value(status, "ego_footprint_filter_enabled",
+              ego_footprint_filter_enabled_ ? "true" : "false");
+    add_value(status, "ego_footprint_filter_policy",
+              "fixed_base_link_vehicle_footprint");
+    add_value(status, "ego_footprint_iou_threshold",
+              value_string(ego_footprint_iou_threshold_));
+    add_value(status, "ego_footprint_candidates_frame",
+              value_string(estimation.ego_footprint_candidates));
+    add_value(status, "ego_footprint_filtered_frame",
+              value_string(estimation.ego_footprint_filtered));
+    add_value(status, "ego_footprint_candidates_total",
+              value_string(counters_.ego_footprint_candidates));
+    add_value(status, "ego_footprint_filtered_total",
+              value_string(counters_.ego_footprint_filtered));
     add_value(status, "soft_boundary_center_policy",
               "inverse_l2_boundary_evidence_after_hard_nms");
     add_value(status, "soft_boundary_center_enabled",
@@ -1276,6 +1459,7 @@ private:
   std::string map_sha256_actual_;
   std::string detections_topic_;
   std::string markers_topic_;
+  std::string ego_markers_topic_;
   std::string map_poses_topic_;
   std::string diagnostics_topic_;
   std::string latency_topic_;
@@ -1294,6 +1478,9 @@ private:
   VehiclePoseEstimationConfig estimator_config_;
   bool oriented_iou_nms_enabled_{true};
   double oriented_iou_threshold_{0.10};
+  bool final_pose_oriented_iou_nms_enabled_{true};
+  bool ego_footprint_filter_enabled_{true};
+  double ego_footprint_iou_threshold_{0.01};
 
   MapSurfaceIndex map_index_;
   StageAClusterAdapter cluster_adapter_;
@@ -1316,6 +1503,8 @@ private:
       detections_publisher_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
       markers_publisher_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
+      ego_markers_publisher_;
   rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr
       map_poses_publisher_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
