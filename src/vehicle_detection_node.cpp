@@ -32,6 +32,10 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
+#ifdef LIDAR_DETECTION_COMPONENT_BUILD
+#include <rclcpp_components/register_node_macro.hpp>
+#endif
+
 #include <openssl/evp.h>
 
 #include "lidar_detection/map_surface_index.hpp"
@@ -219,7 +223,9 @@ struct TimedTrackModel {
 
 class VehicleDetectionNode : public rclcpp::Node {
 public:
-  VehicleDetectionNode() : Node("laguna_vehicle_detection") {
+  explicit VehicleDetectionNode(
+      const rclcpp::NodeOptions &options = rclcpp::NodeOptions())
+      : Node("laguna_vehicle_detection", options) {
     load_parameters();
     const auto map_start = Clock::now();
     map_sha256_actual_ = sha256_file(map_path_);
@@ -1516,6 +1522,9 @@ private:
 
 } // namespace lidar_detection
 
+#ifdef LIDAR_DETECTION_COMPONENT_BUILD
+RCLCPP_COMPONENTS_REGISTER_NODE(lidar_detection::VehicleDetectionNode)
+#else
 int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
   try {
@@ -1528,3 +1537,4 @@ int main(int argc, char **argv) {
   rclcpp::shutdown();
   return 0;
 }
+#endif

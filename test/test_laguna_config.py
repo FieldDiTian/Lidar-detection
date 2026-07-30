@@ -246,6 +246,7 @@ def test_one_millisecond_nearest_stamp_synchronization(parameters):
         }
 
     visualization = parameters["visualization"]
+    assert visualization["enabled"] is True
     assert visualization["marker_minimum_points"] > 0
     assert visualization["publish_every_n_sets"] == 5
 

@@ -132,6 +132,7 @@ laguna_segmentation:
       latency_warning_ms: 100.0
 
     visualization:
+      enabled: true
       marker_alpha: 0.35
       marker_minimum_scale_m: 0.05
       marker_minimum_points: 5

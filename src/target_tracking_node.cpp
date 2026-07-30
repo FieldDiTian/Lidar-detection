@@ -31,6 +31,10 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
+#ifdef LIDAR_DETECTION_COMPONENT_BUILD
+#include <rclcpp_components/register_node_macro.hpp>
+#endif
+
 #include "lidar_detection/cvtr_tracker.hpp"
 #include "lidar_detection/prediction_horizon_guard.hpp"
 #include "lidar_detection/sensor_time_epoch_guard.hpp"
@@ -137,7 +141,9 @@ struct TrackingCounters {
 
 class TargetTrackingNode : public rclcpp::Node {
 public:
-  TargetTrackingNode() : Node("laguna_target_tracking") {
+  explicit TargetTrackingNode(
+      const rclcpp::NodeOptions &options = rclcpp::NodeOptions())
+      : Node("laguna_target_tracking", options) {
     const auto tracker_config = load_parameters();
     tracker_ = std::make_unique<CvtrTracker>(tracker_config);
     ui_target_selector_ = std::make_unique<StableUiTargetSelector>(
@@ -1482,6 +1488,9 @@ private:
 
 } // namespace lidar_detection
 
+#ifdef LIDAR_DETECTION_COMPONENT_BUILD
+RCLCPP_COMPONENTS_REGISTER_NODE(lidar_detection::TargetTrackingNode)
+#else
 int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
   try {
@@ -1494,3 +1503,4 @@ int main(int argc, char **argv) {
   rclcpp::shutdown();
   return 0;
 }
+#endif

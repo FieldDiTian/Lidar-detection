@@ -21,6 +21,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
@@ -163,6 +164,9 @@ add_library(lidar_detection_core
   src/stage_a_cluster_adapter.cpp
   src/vehicle_pose_estimator.cpp
 )
+set_target_properties(lidar_detection_core PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+)
 target_include_directories(lidar_detection_core
   PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
@@ -193,6 +197,9 @@ if(LIDAR_DETECTION_BUILD_STAGE_C)
     src/cvtr_tracker.cpp
     src/stable_ui_target_selector.cpp
     src/vehicle_detection_measurement_adapter.cpp
+  )
+  set_target_properties(lidar_detection_stage_c_core PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
   )
   target_include_directories(lidar_detection_stage_c_core
     PUBLIC
@@ -233,6 +240,34 @@ ament_target_dependencies(segmentation_node
   visualization_msgs
 )
 
+add_library(segmentation_component SHARED
+  src/segmentation_node.cpp
+)
+target_link_libraries(segmentation_component
+  lidar_detection_core
+)
+target_compile_definitions(segmentation_component PRIVATE
+  LIDAR_DETECTION_COMPONENT_BUILD=1
+)
+target_compile_options(segmentation_component PRIVATE
+  -Wall
+  -Wextra
+  -Wpedantic
+)
+ament_target_dependencies(segmentation_component
+  diagnostic_msgs
+  geometry_msgs
+  nav_msgs
+  rclcpp
+  rclcpp_components
+  sensor_msgs
+  std_msgs
+  visualization_msgs
+)
+rclcpp_components_register_nodes(segmentation_component
+  "lidar_detection::LagunaSegmentationNode"
+)
+
 add_executable(vehicle_detection_node
   src/vehicle_detection_node.cpp
 )
@@ -253,6 +288,35 @@ ament_target_dependencies(vehicle_detection_node
   sensor_msgs
   std_msgs
   visualization_msgs
+)
+
+add_library(vehicle_detection_component SHARED
+  src/vehicle_detection_node.cpp
+)
+target_link_libraries(vehicle_detection_component
+  lidar_detection_core
+  OpenSSL::Crypto
+)
+target_compile_definitions(vehicle_detection_component PRIVATE
+  LIDAR_DETECTION_COMPONENT_BUILD=1
+)
+target_compile_options(vehicle_detection_component PRIVATE
+  -Wall
+  -Wextra
+  -Wpedantic
+)
+ament_target_dependencies(vehicle_detection_component
+  diagnostic_msgs
+  geometry_msgs
+  nav_msgs
+  rclcpp
+  rclcpp_components
+  sensor_msgs
+  std_msgs
+  visualization_msgs
+)
+rclcpp_components_register_nodes(vehicle_detection_component
+  "lidar_detection::VehicleDetectionNode"
 )
 
 if(LIDAR_DETECTION_BUILD_STAGE_C)
@@ -276,17 +340,48 @@ if(LIDAR_DETECTION_BUILD_STAGE_C)
     std_msgs
     visualization_msgs
   )
+
+  add_library(target_tracking_component SHARED
+    src/target_tracking_node.cpp
+  )
+  target_link_libraries(target_tracking_component
+    lidar_detection_stage_c_core
+  )
+  target_compile_definitions(target_tracking_component PRIVATE
+    LIDAR_DETECTION_COMPONENT_BUILD=1
+  )
+  target_compile_options(target_tracking_component PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+  )
+  ament_target_dependencies(target_tracking_component
+    diagnostic_msgs
+    geometry_msgs
+    nav_msgs
+    rclcpp
+    rclcpp_components
+    sensor_msgs
+    std_msgs
+    visualization_msgs
+  )
+  rclcpp_components_register_nodes(target_tracking_component
+    "lidar_detection::TargetTrackingNode"
+  )
 endif()
 
 set(_LIDAR_DETECTION_INSTALL_TARGETS
   lidar_detection_core
   segmentation_node
+  segmentation_component
   vehicle_detection_node
+  vehicle_detection_component
 )
 if(LIDAR_DETECTION_BUILD_STAGE_C)
   list(APPEND _LIDAR_DETECTION_INSTALL_TARGETS
     lidar_detection_stage_c_core
     target_tracking_node
+    target_tracking_component
   )
 endif()
 install(
@@ -539,6 +634,10 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_b_runner
     test/test_stage_b_runner.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_backend_composition
+    test/test_backend_composition.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   ament_add_pytest_test(test_stage_b_result_manifest

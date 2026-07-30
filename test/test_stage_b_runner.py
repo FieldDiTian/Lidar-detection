@@ -308,6 +308,7 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
     assert arguments.stage_b_config is None
     assert arguments.stage_c_config is None
     assert arguments.pipeline == "stage-b"
+    assert arguments.execution_mode == "standalone"
     assert arguments.output_report is None
     assert _stage_b_launch_command(
         _segmentation_config_provenance(None)
@@ -407,6 +408,210 @@ def test_stage_c_pipeline_uses_integrated_launch_and_all_hashed_configs(
         "/lidar_detection/tracked_vehicles_ui_selected",
     }
     assert forbidden.isdisjoint(_pipeline_output_topics("stage-c"))
+
+
+def test_stage_c_composed_launch_is_explicit_and_preserves_all_parameters(
+    tmp_path: Path,
+) -> None:
+    paths = [
+        tmp_path / "stage_a.yaml",
+        tmp_path / "stage_b.yaml",
+        tmp_path / "stage_c.yaml",
+    ]
+    for path in paths:
+        path.write_text("parameters\n", encoding="utf-8")
+    stage_a = _segmentation_config_provenance(paths[0])
+    stage_b = _vehicle_detection_config_provenance(paths[1])
+    stage_c = _target_tracking_config_provenance(paths[2])
+
+    assert _pipeline_launch_command(
+        "stage-c", stage_a, stage_b, stage_c, "composed"
+    ) == (
+        "ros2",
+        "launch",
+        "lidar_detection",
+        "laguna_tracking_composed.launch.py",
+        "use_sim_time:=true",
+        f"stage_a_params_file:={paths[0].resolve()}",
+        f"stage_b_params_file:={paths[1].resolve()}",
+        f"stage_c_params_file:={paths[2].resolve()}",
+    )
+    with pytest.raises(
+        ValueError, match="composed execution requires --pipeline stage-c"
+    ):
+        _pipeline_launch_command(
+            "stage-b", stage_a, stage_b, stage_c, "composed"
+        )
+
+
+def test_composed_runtime_provenance_hashes_components_and_launch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prefix = tmp_path / "install" / "lidar_detection"
+    library_directory = prefix / "lib"
+    launch_directory = prefix / "share" / "lidar_detection" / "launch"
+    registry_directory = (
+        prefix
+        / "share"
+        / "ament_index"
+        / "resource_index"
+        / "rclcpp_components"
+    )
+    container_prefix = tmp_path / "install" / "rclcpp_components"
+    container_directory = (
+        container_prefix / "lib" / "rclcpp_components"
+    )
+    library_directory.mkdir(parents=True)
+    launch_directory.mkdir(parents=True)
+    registry_directory.mkdir(parents=True)
+    container_directory.mkdir(parents=True)
+    payloads = {
+        "segmentation_component": b"segmentation component",
+        "vehicle_detection_component": b"vehicle detection component",
+        "target_tracking_component": b"target tracking component",
+    }
+    for name, payload in payloads.items():
+        (library_directory / f"lib{name}.so").write_bytes(payload)
+    launch_payload = b"composed launch"
+    launch_path = launch_directory / "laguna_tracking_composed.launch.py"
+    launch_path.write_bytes(launch_payload)
+    registry_payload = (
+        b"lidar_detection::LagunaSegmentationNode;"
+        b"lib/libsegmentation_component.so\n"
+        b"lidar_detection::VehicleDetectionNode;"
+        b"lib/libvehicle_detection_component.so\n"
+        b"lidar_detection::TargetTrackingNode;"
+        b"lib/libtarget_tracking_component.so\n"
+    )
+    registry_path = registry_directory / "lidar_detection"
+    registry_path.write_bytes(registry_payload)
+    container_payload = b"component container mt"
+    container_path = container_directory / "component_container_mt"
+    container_path.write_bytes(container_payload)
+
+    def fake_package_prefix(command, **kwargs):
+        assert kwargs == {
+            "check": True,
+            "capture_output": True,
+            "text": True,
+        }
+        if command[-1] == "lidar_detection":
+            return SimpleNamespace(stdout=str(prefix) + "\n")
+        assert command[-1] == "rclcpp_components"
+        return SimpleNamespace(stdout=str(container_prefix) + "\n")
+
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        fake_package_prefix,
+    )
+    provenance = _runtime_package_provenance("stage-c", "composed")
+
+    assert provenance["executables"] == {}
+    container = provenance["component_container"]
+    assert container["package"] == "rclcpp_components"
+    assert container["executable"] == "component_container_mt"
+    assert container["name"] == "laguna_detection_pipeline_mt"
+    assert container["executable_identity"]["sha256"] == hashlib.sha256(
+        container_payload
+    ).hexdigest()
+    assert set(provenance["components"]) == set(payloads)
+    for name, payload in payloads.items():
+        identity = provenance["components"][name]
+        assert identity["sha256"] == hashlib.sha256(payload).hexdigest()
+        assert identity["plugin"] == runner.COMPONENT_PLUGINS[name]
+        assert identity["registry_library"] == f"lib/lib{name}.so"
+    registry = provenance["component_registry"]
+    assert registry["sha256"] == hashlib.sha256(
+        registry_payload
+    ).hexdigest()
+    assert registry["mappings"] == {
+        plugin: f"lib/lib{name}.so"
+        for name, plugin in runner.COMPONENT_PLUGINS.items()
+    }
+    launch_identity = provenance["launch_files"][
+        "laguna_tracking_composed.launch.py"
+    ]
+    assert launch_identity["sha256"] == hashlib.sha256(
+        launch_payload
+    ).hexdigest()
+
+
+def test_composed_runtime_provenance_rejects_registry_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prefix = tmp_path / "install" / "lidar_detection"
+    registry = (
+        prefix
+        / "share"
+        / "ament_index"
+        / "resource_index"
+        / "rclcpp_components"
+        / "lidar_detection"
+    )
+    registry.parent.mkdir(parents=True)
+    registry.write_text(
+        "lidar_detection::LagunaSegmentationNode;"
+        "lib/libwrong_component.so\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda command, **kwargs: SimpleNamespace(stdout=str(prefix) + "\n"),
+    )
+
+    with pytest.raises(
+        RuntimeError, match="component registry does not match"
+    ):
+        _runtime_package_provenance("stage-c", "composed")
+
+
+def test_composed_capture_report_records_transport_contract(
+    tmp_path: Path,
+) -> None:
+    configs = [
+        tmp_path / "stage_a.yaml",
+        tmp_path / "stage_b.yaml",
+        tmp_path / "stage_c.yaml",
+    ]
+    for config in configs:
+        config.write_text("parameters\n", encoding="utf-8")
+    arguments = SimpleNamespace(
+        pipeline="stage-c",
+        execution_mode="composed",
+        repository=tmp_path / "repo",
+        output=tmp_path / "capture",
+        raw_bag=tmp_path / "raw",
+        decoded_bag=tmp_path / "decoded",
+        window=[parse_window("214:12")],
+    )
+    runtime_package = {
+        "components": {
+            name: {"plugin": plugin}
+            for name, plugin in runner.COMPONENT_PLUGINS.items()
+        }
+    }
+    report = _capture_report(
+        arguments,
+        _segmentation_config_provenance(configs[0]),
+        _vehicle_detection_config_provenance(configs[1]),
+        _target_tracking_config_provenance(configs[2]),
+        runtime_package,
+    )
+
+    binding = report["runtime_binding"]
+    assert report["execution_mode"] == "composed"
+    assert binding["launch_command"][3] == (
+        "laguna_tracking_composed.launch.py"
+    )
+    assert binding["inter_stage_transport"] == "rclcpp_intra_process"
+    assert "A->B PointCloud2 and B->C PointCloud2" in (
+        binding["inter_stage_transport_contract"]
+    )
+    assert binding["runtime_package"] == runtime_package
 
 
 def test_stage_c_result_accounting_requires_all_abc_frame_topics(

@@ -31,6 +31,10 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
+#ifdef LIDAR_DETECTION_COMPONENT_BUILD
+#include <rclcpp_components/register_node_macro.hpp>
+#endif
+
 #include "lidar_detection/ego_motion_deskewer.hpp"
 #include "lidar_detection/multi_sensor_merger.hpp"
 #include "lidar_detection/perception_ws_luminar_adapter.hpp"
@@ -258,7 +262,9 @@ void add_value(DiagnosticStatus &status, const std::string &key,
 
 class LagunaSegmentationNode : public rclcpp::Node {
 public:
-  LagunaSegmentationNode() : Node("laguna_segmentation") {
+  explicit LagunaSegmentationNode(
+      const rclcpp::NodeOptions &options = rclcpp::NodeOptions())
+      : Node("laguna_segmentation", options) {
     load_parameters();
     create_publishers();
     create_subscriptions();
@@ -509,6 +515,8 @@ private:
         "outputs.latency_topic", "/lidar_detection/segmentation_latency_ms");
     latency_warning_ms_ =
         declare_parameter<double>("diagnostics.latency_warning_ms", 100.0);
+    visualization_enabled_ =
+        declare_parameter<bool>("visualization.enabled", true);
     marker_alpha_ =
         declare_parameter<double>("visualization.marker_alpha", 0.35);
     marker_minimum_scale_m_ =
@@ -997,6 +1005,7 @@ private:
               ego_motion_deskew_failure_name(waited.deskew.failure);
 
           const bool publish_visualization =
+              visualization_enabled_ &&
               (sequence - 1U) % visualization_publish_every_n_sets_ == 0U;
           const MultiSensorMergeResult empty;
           const auto output_start = std::chrono::steady_clock::now();
@@ -1048,6 +1057,7 @@ private:
 
       const auto next_sequence = counter_snapshot().processed_sets + 1U;
       const bool publish_visualization =
+          visualization_enabled_ &&
           (next_sequence - 1U) % visualization_publish_every_n_sets_ == 0U;
       const auto merge_start = std::chrono::steady_clock::now();
       std::vector<SensorSegmentation> sensor_results;
@@ -1499,6 +1509,8 @@ private:
               number_string(counters.maximum_total_latency_ms));
     add_value(status, "visualization_published",
               visualization_published ? "true" : "false");
+    add_value(status, "visualization_enabled",
+              visualization_enabled_ ? "true" : "false");
     add_value(status, "visualization_publish_every_n_sets",
               count_string(visualization_publish_every_n_sets_));
     add_value(status, "published_visualization_sets",
@@ -1564,6 +1576,8 @@ private:
     add_value(status, "total_latency_ms", number_string(total_latency_ms));
     add_value(status, "visualization_published",
               visualization_published ? "true" : "false");
+    add_value(status, "visualization_enabled",
+              visualization_enabled_ ? "true" : "false");
     message.status.push_back(std::move(status));
     diagnostics_publisher_->publish(message);
   }
@@ -1616,6 +1630,7 @@ private:
   double marker_alpha_{0.35};
   double marker_minimum_scale_m_{0.05};
   std::size_t marker_minimum_points_{5U};
+  bool visualization_enabled_{true};
   std::size_t visualization_publish_every_n_sets_{5U};
 
   std::string segmented_topic_;
@@ -1655,6 +1670,9 @@ private:
 
 } // namespace lidar_detection
 
+#ifdef LIDAR_DETECTION_COMPONENT_BUILD
+RCLCPP_COMPONENTS_REGISTER_NODE(lidar_detection::LagunaSegmentationNode)
+#else
 int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
   try {
@@ -1668,3 +1686,4 @@ int main(int argc, char **argv) {
   rclcpp::shutdown();
   return 0;
 }
+#endif

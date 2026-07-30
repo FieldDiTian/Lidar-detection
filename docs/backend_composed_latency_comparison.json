@@ -1,0 +1,869 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "backend_composed_latency_comparison",
+  "analysis_date": "2026-07-30",
+  "artifacts": {
+    "standalone": {
+      "name": "stage_c_live_original_likelihood_bootstrap125_v1",
+      "bag": "stage_c_artifacts/stage_c_live_original_likelihood_bootstrap125_v1",
+      "execution_mode": "separate_processes",
+      "algorithm_frames": 600,
+      "clock_messages": 13876
+    },
+    "composed": {
+      "name": "stage_c_live_original_composed_dense_v2",
+      "bag": "stage_c_artifacts/stage_c_live_original_composed_dense_v2",
+      "execution_mode": "component_container_mt_with_intra_process_comms",
+      "algorithm_frames": 600,
+      "clock_messages": 13830
+    }
+  },
+  "pairing": {
+    "key": "algorithm_message_header_stamp_ns",
+    "paired_frames": 600,
+    "header_stamp_sets_identical": true,
+    "windows": 5,
+    "frames_per_window": 120,
+    "window_boundaries_detected_from_sensor_stamp_gaps": true,
+    "difference_sign": "composed_minus_standalone"
+  },
+  "time_method": {
+    "mcap_publish_time": "DDS source wall-clock timestamp stored in MCAP Message.publish_time",
+    "mcap_log_time": "recorder receive wall-clock timestamp stored in MCAP Message.log_time",
+    "stage_a_start_estimate_ns": "segmentation_diagnostics.publish_time_ns - segmentation_diagnostics.total_latency_ms * 1e6",
+    "stage_a_to_stage_b_receive_boundary_estimate_ms": "(vehicle_detection_diagnostics.publish_time_ns - vehicle_detection_diagnostics.total_latency_ms * 1e6 - clustered_non_ground_points.publish_time_ns) / 1e6",
+    "stage_a_start_to_stage_b_publish_ms": "(vehicle_detections.publish_time_ns - stage_a_start_estimate_ns) / 1e6",
+    "stage_a_start_to_stage_c_publish_ms": "(tracked_vehicles_all.publish_time_ns - stage_a_start_estimate_ns) / 1e6",
+    "stage_a_cloud_recorder_lag_ms": "(clustered_non_ground_points.log_time_ns - clustered_non_ground_points.publish_time_ns) / 1e6",
+    "stage_c_publish_topic": "/lidar_detection/tracked_vehicles_all",
+    "stage_c_publish_topic_reason": "This is the first canonical Stage C algorithm cloud published by publish_outputs().",
+    "limitations": [
+      "The reverse estimates include the small diagnostic construction and publish overhead after the measured interval.",
+      "The two bags were recorded in different wall-clock epochs, so only within-frame time differences and their paired distributions are compared.",
+      "MCAP log_time is recorder timing and is not an end-to-end pipeline timestamp."
+    ]
+  },
+  "confidence_interval_method": {
+    "authoritative_ci": "Student t interval over the five equal-size window mean paired differences",
+    "degrees_of_freedom": 4,
+    "two_sided_confidence": 0.95,
+    "critical_value": 2.776,
+    "reason": "Window clustering avoids treating all 600 temporally adjacent frames as independent.",
+    "per_window_descriptive_ci": "Nominal frame-paired Student t interval with 120 pairs and critical value 1.980; descriptive only."
+  },
+  "core_compute_ms": {
+    "stage_a": {
+      "standalone": {
+        "count": 600,
+        "mean": 20.609524863333334,
+        "median": 20.2792755,
+        "p95": 26.3557713,
+        "maximum": 63.570241
+      },
+      "composed": {
+        "count": 600,
+        "mean": 21.539921698333334,
+        "median": 21.289372,
+        "p95": 27.59046995,
+        "maximum": 35.998641
+      },
+      "paired_difference": {
+        "mean": 0.930396835,
+        "window_cluster_ci95": [
+          -0.115778,
+          1.976572
+        ],
+        "windows": [
+          {
+            "window": 0,
+            "standalone_mean": 22.117952,
+            "composed_mean": 22.176074,
+            "difference_mean": 0.058122,
+            "nominal_frame_paired_ci95": [
+              -0.686663,
+              0.802906
+            ]
+          },
+          {
+            "window": 1,
+            "standalone_mean": 19.404903,
+            "composed_mean": 20.524402,
+            "difference_mean": 1.119498,
+            "nominal_frame_paired_ci95": [
+              0.461534,
+              1.777463
+            ]
+          },
+          {
+            "window": 2,
+            "standalone_mean": 18.170606,
+            "composed_mean": 18.218601,
+            "difference_mean": 0.047996,
+            "nominal_frame_paired_ci95": [
+              -0.571684,
+              0.667675
+            ]
+          },
+          {
+            "window": 3,
+            "standalone_mean": 20.929069,
+            "composed_mean": 22.501249,
+            "difference_mean": 1.57218,
+            "nominal_frame_paired_ci95": [
+              0.605727,
+              2.538633
+            ]
+          },
+          {
+            "window": 4,
+            "standalone_mean": 22.425094,
+            "composed_mean": 24.279283,
+            "difference_mean": 1.854189,
+            "nominal_frame_paired_ci95": [
+              1.222135,
+              2.486243
+            ]
+          }
+        ]
+      }
+    },
+    "stage_b": {
+      "standalone": {
+        "count": 600,
+        "mean": 7.008474658333334,
+        "median": 7.1626245,
+        "p95": 9.93799595,
+        "maximum": 11.687298
+      },
+      "composed": {
+        "count": 600,
+        "mean": 6.571911018333333,
+        "median": 6.674972,
+        "p95": 9.0608953,
+        "maximum": 11.744666
+      },
+      "paired_difference": {
+        "mean": -0.43656364,
+        "window_cluster_ci95": [
+          -0.825347,
+          -0.04778
+        ],
+        "windows": [
+          {
+            "window": 0,
+            "standalone_mean": 7.934335,
+            "composed_mean": 7.023806,
+            "difference_mean": -0.910529,
+            "nominal_frame_paired_ci95": [
+              -1.200101,
+              -0.620958
+            ]
+          },
+          {
+            "window": 1,
+            "standalone_mean": 7.181798,
+            "composed_mean": 6.752947,
+            "difference_mean": -0.428851,
+            "nominal_frame_paired_ci95": [
+              -0.679347,
+              -0.178355
+            ]
+          },
+          {
+            "window": 2,
+            "standalone_mean": 4.244225,
+            "composed_mean": 4.034415,
+            "difference_mean": -0.20981,
+            "nominal_frame_paired_ci95": [
+              -0.375504,
+              -0.044116
+            ]
+          },
+          {
+            "window": 3,
+            "standalone_mean": 7.802468,
+            "composed_mean": 7.276503,
+            "difference_mean": -0.525966,
+            "nominal_frame_paired_ci95": [
+              -0.768979,
+              -0.282953
+            ]
+          },
+          {
+            "window": 4,
+            "standalone_mean": 7.879547,
+            "composed_mean": 7.771885,
+            "difference_mean": -0.107662,
+            "nominal_frame_paired_ci95": [
+              -0.328698,
+              0.113375
+            ]
+          }
+        ]
+      }
+    },
+    "stage_c": {
+      "standalone": {
+        "count": 600,
+        "mean": 0.13867388666666666,
+        "median": 0.1347965,
+        "p95": 0.19835875,
+        "maximum": 0.576415
+      },
+      "composed": {
+        "count": 600,
+        "mean": 0.12534550333333333,
+        "median": 0.1220845,
+        "p95": 0.1890273,
+        "maximum": 0.335823
+      },
+      "paired_difference": {
+        "mean": -0.01332838333333333,
+        "window_cluster_ci95": [
+          -0.022459,
+          -0.004197
+        ],
+        "windows": [
+          {
+            "window": 0,
+            "standalone_mean": 0.151914,
+            "composed_mean": 0.127702,
+            "difference_mean": -0.024213,
+            "nominal_frame_paired_ci95": [
+              -0.03312,
+              -0.015305
+            ]
+          },
+          {
+            "window": 1,
+            "standalone_mean": 0.113736,
+            "composed_mean": 0.102869,
+            "difference_mean": -0.010867,
+            "nominal_frame_paired_ci95": [
+              -0.017626,
+              -0.004107
+            ]
+          },
+          {
+            "window": 2,
+            "standalone_mean": 0.137478,
+            "composed_mean": 0.120455,
+            "difference_mean": -0.017022,
+            "nominal_frame_paired_ci95": [
+              -0.028308,
+              -0.005736
+            ]
+          },
+          {
+            "window": 3,
+            "standalone_mean": 0.143295,
+            "composed_mean": 0.134474,
+            "difference_mean": -0.008821,
+            "nominal_frame_paired_ci95": [
+              -0.016959,
+              -0.000682
+            ]
+          },
+          {
+            "window": 4,
+            "standalone_mean": 0.146947,
+            "composed_mean": 0.141228,
+            "difference_mean": -0.00572,
+            "nominal_frame_paired_ci95": [
+              -0.013033,
+              0.001593
+            ]
+          }
+        ]
+      }
+    },
+    "pipeline_computational_sum": {
+      "definition": "Stage A core + Stage B core + Stage C core; inter-process transport is excluded.",
+      "standalone": {
+        "count": 600,
+        "mean": 27.756673408333334,
+        "median": 27.622855,
+        "p95": 35.4400458,
+        "maximum": 74.639078
+      },
+      "composed": {
+        "count": 600,
+        "mean": 28.23717822,
+        "median": 28.333378,
+        "p95": 35.7526922,
+        "maximum": 46.725522
+      },
+      "paired_difference": {
+        "mean": 0.48050481166666665,
+        "window_cluster_ci95": [
+          -0.793845,
+          1.754855
+        ],
+        "windows": [
+          {
+            "window": 0,
+            "standalone_mean": 30.204202,
+            "composed_mean": 29.327582,
+            "difference_mean": -0.876621,
+            "nominal_frame_paired_ci95": [
+              -1.714861,
+              -0.03838
+            ]
+          },
+          {
+            "window": 1,
+            "standalone_mean": 26.700437,
+            "composed_mean": 27.380218,
+            "difference_mean": 0.679781,
+            "nominal_frame_paired_ci95": [
+              -0.061105,
+              1.420666
+            ]
+          },
+          {
+            "window": 2,
+            "standalone_mean": 22.552308,
+            "composed_mean": 22.373471,
+            "difference_mean": -0.178837,
+            "nominal_frame_paired_ci95": [
+              -0.852228,
+              0.494554
+            ]
+          },
+          {
+            "window": 3,
+            "standalone_mean": 28.874832,
+            "composed_mean": 29.912226,
+            "difference_mean": 1.037393,
+            "nominal_frame_paired_ci95": [
+              0.012568,
+              2.062219
+            ]
+          },
+          {
+            "window": 4,
+            "standalone_mean": 30.451588,
+            "composed_mean": 32.192395,
+            "difference_mean": 1.740807,
+            "nominal_frame_paired_ci95": [
+              1.083926,
+              2.397689
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "stage_a_phase_compute_ms": {
+    "adapter": {
+      "standalone_mean": 2.1433003,
+      "composed_mean": 3.532580048333334,
+      "paired_mean_difference": 1.389279748333334
+    },
+    "segmentation": {
+      "standalone_mean": 10.403427596666667,
+      "composed_mean": 10.40776941,
+      "paired_mean_difference": 0.004341813333333
+    },
+    "sensor_processing_wall": {
+      "standalone_mean": 12.748476965,
+      "composed_mean": 14.133078118333334,
+      "paired_mean_difference": 1.384601153333334
+    },
+    "motion_compensation": {
+      "standalone_mean": 3.515383431666667,
+      "composed_mean": 3.514364003333334,
+      "paired_mean_difference": -0.001019428333333
+    },
+    "merge": {
+      "standalone_mean": 4.343772983333333,
+      "composed_mean": 3.890761846666666,
+      "paired_mean_difference": -0.453011136666667
+    },
+    "unattributed": {
+      "standalone_mean": 0.0018914833333333332,
+      "composed_mean": 0.00171773,
+      "paired_mean_difference": -0.0001737533333333332
+    },
+    "output": {
+      "standalone_mean": 1.3723838566666666,
+      "composed_mean": 0.8595535183333334,
+      "paired_mean_difference": -0.5128303383333334,
+      "window_cluster_ci95": [
+        -0.6541337683777579,
+        -0.37152690828890855
+      ]
+    },
+    "visualization": {
+      "standalone_visualization_frames": 120,
+      "composed_visualization_frames": 0,
+      "standalone_visualization_frame_merge_mean": 6.338055075,
+      "standalone_nonvisual_frame_merge_mean": 3.8452024604166666,
+      "composed_corresponding_visualization_index_merge_mean": 3.865990791666667,
+      "composed_other_frame_merge_mean": 3.896954610416666
+    }
+  },
+  "wall_path_ms": {
+    "stage_a_start_to_stage_b_publish": {
+      "standalone": {
+        "count": 600,
+        "mean": 41.11061333333333,
+        "median": 40.859008,
+        "p95": 55.887232,
+        "maximum": 86.674432
+      },
+      "composed": {
+        "count": 600,
+        "mean": 28.76301013333334,
+        "median": 28.904064,
+        "p95": 36.3424512,
+        "maximum": 47.431168
+      },
+      "paired_difference": {
+        "mean": -12.3476032,
+        "window_cluster_ci95": [
+          -16.139742,
+          -8.555464
+        ],
+        "windows": [
+          {
+            "window": 0,
+            "standalone_mean": 44.129905,
+            "composed_mean": 29.958199,
+            "difference_mean": -14.171706,
+            "nominal_frame_paired_ci95": [
+              -15.363346,
+              -12.980065
+            ]
+          },
+          {
+            "window": 1,
+            "standalone_mean": 42.142679,
+            "composed_mean": 28.005811,
+            "difference_mean": -14.136868,
+            "nominal_frame_paired_ci95": [
+              -15.306203,
+              -12.967534
+            ]
+          },
+          {
+            "window": 2,
+            "standalone_mean": 29.68656,
+            "composed_mean": 22.641749,
+            "difference_mean": -7.044811,
+            "nominal_frame_paired_ci95": [
+              -7.974737,
+              -6.114884
+            ]
+          },
+          {
+            "window": 3,
+            "standalone_mean": 42.922426,
+            "composed_mean": 30.519426,
+            "difference_mean": -12.402999,
+            "nominal_frame_paired_ci95": [
+              -13.808819,
+              -10.99718
+            ]
+          },
+          {
+            "window": 4,
+            "standalone_mean": 46.671497,
+            "composed_mean": 32.689865,
+            "difference_mean": -13.981632,
+            "nominal_frame_paired_ci95": [
+              -15.319752,
+              -12.643512
+            ]
+          }
+        ]
+      }
+    },
+    "stage_a_start_to_stage_c_publish": {
+      "standalone": {
+        "count": 600,
+        "mean": 41.33470976,
+        "median": 41.191168,
+        "p95": 56.0483584,
+        "maximum": 86.923264
+      },
+      "composed": {
+        "count": 600,
+        "mean": 28.907744,
+        "median": 29.030528,
+        "p95": 36.4543488,
+        "maximum": 47.566592
+      },
+      "paired_difference": {
+        "mean": -12.42696576,
+        "window_cluster_ci95": [
+          -16.217697,
+          -8.636234
+        ],
+        "windows": [
+          {
+            "window": 0,
+            "standalone_mean": 44.342848,
+            "composed_mean": 30.10265,
+            "difference_mean": -14.240198,
+            "nominal_frame_paired_ci95": [
+              -15.432012,
+              -13.048385
+            ]
+          },
+          {
+            "window": 1,
+            "standalone_mean": 42.366161,
+            "composed_mean": 28.140542,
+            "difference_mean": -14.225619,
+            "nominal_frame_paired_ci95": [
+              -15.396581,
+              -13.054658
+            ]
+          },
+          {
+            "window": 2,
+            "standalone_mean": 29.908299,
+            "composed_mean": 22.781683,
+            "difference_mean": -7.126615,
+            "nominal_frame_paired_ci95": [
+              -8.055018,
+              -6.198213
+            ]
+          },
+          {
+            "window": 3,
+            "standalone_mean": 43.146298,
+            "composed_mean": 30.666208,
+            "difference_mean": -12.48009,
+            "nominal_frame_paired_ci95": [
+              -13.889871,
+              -11.070308
+            ]
+          },
+          {
+            "window": 4,
+            "standalone_mean": 46.909943,
+            "composed_mean": 32.847637,
+            "difference_mean": -14.062306,
+            "nominal_frame_paired_ci95": [
+              -15.399937,
+              -12.724675
+            ]
+          }
+        ]
+      }
+    },
+    "stage_a_publish_to_stage_b_publish": {
+      "standalone": {
+        "count": 600,
+        "mean": 20.011330305,
+        "median": 18.740283,
+        "p95": 31.1131776,
+        "maximum": 33.712323
+      },
+      "composed": {
+        "count": 600,
+        "mean": 6.710916781666667,
+        "median": 6.8842955,
+        "p95": 9.2490187,
+        "maximum": 12.015196
+      },
+      "paired_difference": {
+        "mean": -13.300413523333333,
+        "window_cluster_ci95": [
+          -17.707375,
+          -8.893452
+        ],
+        "window_mean_differences": [
+          -14.278864,
+          -15.314058,
+          -7.0882,
+          -14.011522,
+          -15.809422
+        ]
+      }
+    },
+    "stage_a_to_stage_b_receive_boundary_estimate": {
+      "standalone": {
+        "count": 600,
+        "mean": 13.1083328,
+        "median": 11.263488,
+        "p95": 22.065024,
+        "maximum": 22.679296
+      },
+      "composed": {
+        "count": 600,
+        "mean": 0.25186986666666666,
+        "median": 0.179072,
+        "p95": 0.51712,
+        "maximum": 0.941824
+      },
+      "paired_difference": {
+        "mean": -12.856462933333334,
+        "window_cluster_ci95": [
+          -17.187622,
+          -8.525304
+        ],
+        "windows": [
+          {
+            "window": 0,
+            "standalone_mean": 13.598033,
+            "composed_mean": 0.233858,
+            "difference_mean": -13.364175,
+            "nominal_frame_paired_ci95": [
+              -14.364284,
+              -12.364066
+            ]
+          },
+          {
+            "window": 1,
+            "standalone_mean": 15.145865,
+            "composed_mean": 0.260397,
+            "difference_mean": -14.885468,
+            "nominal_frame_paired_ci95": [
+              -15.911199,
+              -13.859736
+            ]
+          },
+          {
+            "window": 2,
+            "standalone_mean": 7.108772,
+            "composed_mean": 0.243859,
+            "difference_mean": -6.864913,
+            "nominal_frame_paired_ci95": [
+              -7.806138,
+              -5.923689
+            ]
+          },
+          {
+            "window": 3,
+            "standalone_mean": 13.755522,
+            "composed_mean": 0.277137,
+            "difference_mean": -13.478385,
+            "nominal_frame_paired_ci95": [
+              -14.584618,
+              -12.372152
+            ]
+          },
+          {
+            "window": 4,
+            "standalone_mean": 15.933472,
+            "composed_mean": 0.244098,
+            "difference_mean": -15.689374,
+            "nominal_frame_paired_ci95": [
+              -16.823501,
+              -14.555247
+            ]
+          }
+        ]
+      }
+    },
+    "stage_b_publish_to_stage_c_publish": {
+      "standalone": {
+        "count": 600,
+        "mean": 0.22409358666666662,
+        "median": 0.214084,
+        "p95": 0.33570965,
+        "maximum": 2.427662
+      },
+      "composed": {
+        "count": 600,
+        "mean": 0.14473802333333333,
+        "median": 0.1341915,
+        "p95": 0.32732165,
+        "maximum": 0.477568
+      },
+      "paired_difference": {
+        "mean": -0.07935556333333334,
+        "window_cluster_ci95": [
+          -0.08855330848404301,
+          -0.07015781818262366
+        ],
+        "window_mean_differences": [
+          -0.06847091666666666,
+          -0.088752475,
+          -0.08180000833333333,
+          -0.077095375,
+          -0.08065904166666667
+        ]
+      }
+    }
+  },
+  "recorder_timing_ms": {
+    "stage_a_cloud_log_minus_publish": {
+      "standalone": {
+        "count": 600,
+        "mean": 13.174716973333334,
+        "median": 10.9099425,
+        "p95": 21.6875429,
+        "maximum": 21.99395
+      },
+      "composed": {
+        "count": 600,
+        "mean": 9.60149419,
+        "median": 10.8148355,
+        "p95": 21.5587557,
+        "maximum": 21.871324
+      },
+      "paired_difference": {
+        "mean": -3.5732227833333337,
+        "window_cluster_ci95": [
+          -5.358408,
+          -1.788037
+        ],
+        "windows": [
+          {
+            "window": 0,
+            "standalone_mean": 13.407928,
+            "composed_mean": 9.952394,
+            "difference_mean": -3.455535,
+            "nominal_frame_paired_ci95": [
+              -4.945902,
+              -1.965168
+            ]
+          },
+          {
+            "window": 1,
+            "standalone_mean": 15.640305,
+            "composed_mean": 11.248978,
+            "difference_mean": -4.391327,
+            "nominal_frame_paired_ci95": [
+              -5.862986,
+              -2.919668
+            ]
+          },
+          {
+            "window": 2,
+            "standalone_mean": 6.828945,
+            "composed_mean": 5.24841,
+            "difference_mean": -1.580535,
+            "nominal_frame_paired_ci95": [
+              -2.421542,
+              -0.739528
+            ]
+          },
+          {
+            "window": 3,
+            "standalone_mean": 14.259689,
+            "composed_mean": 11.219751,
+            "difference_mean": -3.039939,
+            "nominal_frame_paired_ci95": [
+              -4.770735,
+              -1.309143
+            ]
+          },
+          {
+            "window": 4,
+            "standalone_mean": 15.736718,
+            "composed_mean": 10.337939,
+            "difference_mean": -5.398779,
+            "nominal_frame_paired_ci95": [
+              -6.924352,
+              -3.873206
+            ]
+          }
+        ]
+      }
+    },
+    "stage_b_published_before_stage_a_recorder_log": {
+      "standalone_frames": 28,
+      "composed_frames": 444,
+      "total_frames": 600
+    },
+    "stage_c_published_before_stage_a_recorder_log": {
+      "standalone_frames": 28,
+      "composed_frames": 444,
+      "total_frames": 600
+    },
+    "interpretation": "The composed Stage B/C path commonly completes before the recorder finishes receiving the Stage A cloud, directly demonstrating that intra-process delivery bypasses the recorder and serialized DDS observation path."
+  },
+  "payload_identity": {
+    "algorithm_topic_frames_byte_identical": true,
+    "paired_frames_per_topic": 600,
+    "topic_sha256": {
+      "/lidar_detection/clustered_non_ground_points": "cc242b64e54a3f4dc7be06f5ccd62de7bebad6410bce6977f7ebd92688085ffa",
+      "/lidar_detection/vehicle_detections": "b005af37d76b2c7ca230dfa6aa7538410336049e4fdf0bf1d8702f2030b0447a",
+      "/lidar_detection/tracked_vehicles_all": "05ef4f75a8846bcb8b1c9c10caa63e5fc7c45089a030c2306f2fbd995cceca69",
+      "/lidar_detection/tracked_vehicles": "30b18dc199f9be49dc8a8567630a8cf3d424fb91bbbbe6e1971d93da33e933d0"
+    },
+    "combined_algorithm_output": {
+      "topics": [
+        "/lidar_detection/clustered_non_ground_points",
+        "/lidar_detection/vehicle_detections",
+        "/lidar_detection/vehicle_detection_map_poses",
+        "/lidar_detection/vehicle_detection_markers",
+        "/lidar_detection/ego_vehicle_markers",
+        "/lidar_detection/tracked_vehicles",
+        "/lidar_detection/tracked_vehicles_all",
+        "/lidar_detection/tracked_vehicle_poses",
+        "/lidar_detection/tracked_vehicle_markers",
+        "/lidar_detection/primary_track_speed_mps"
+      ],
+      "messages": 6000,
+      "standalone_sha256": "1991041ef9018769116616979fb2f952bbb056b29c0143ca69e71aae0da82e0e",
+      "composed_sha256": "1991041ef9018769116616979fb2f952bbb056b29c0143ca69e71aae0da82e0e",
+      "equal": true
+    },
+    "expected_nonidentical_topics": [
+      "/clock",
+      "/lidar_detection/segmentation_latency_ms",
+      "/lidar_detection/segmentation_diagnostics",
+      "/lidar_detection/vehicle_detection_latency_ms",
+      "/lidar_detection/vehicle_detection_total_latency_ms",
+      "/lidar_detection/vehicle_detection_diagnostics",
+      "/lidar_detection/target_tracking_latency_ms",
+      "/lidar_detection/target_tracking_diagnostics"
+    ]
+  },
+  "semantic_identity": {
+    "evaluation_subtrees": [
+      "frames",
+      "association",
+      "figure_11",
+      "figure_12",
+      "id_continuity",
+      "open_world",
+      "scan_sets",
+      "stratified_diagnostics"
+    ],
+    "canonical_json_bytes": 415581,
+    "standalone_sha256": "f59ebe3b9515d18e9719d729fe9d78e43673e54b45fdbadc7c0d1f6ea7b0598b",
+    "composed_sha256": "f59ebe3b9515d18e9719d729fe9d78e43673e54b45fdbadc7c0d1f6ea7b0598b",
+    "equal": true
+  },
+  "compute_sum_explanation": {
+    "observed_mean_change_ms": 0.48050481166666665,
+    "decomposition_ms": {
+      "stage_a": 0.930396835,
+      "stage_b": -0.43656364,
+      "stage_c": -0.01332838333333333
+    },
+    "dominant_stage_a_phase_change": "adapter +1.389280 ms mean",
+    "offsetting_stage_a_phase_change": "merge -0.453011 ms mean",
+    "transport_not_in_sum": true,
+    "interpretation": [
+      "The small computational-sum mean increase is arithmetically caused by the Stage A adapter increase exceeding the Stage B and C reductions.",
+      "The sum excludes the inter-process transport boundary, so it cannot measure the principal intra-process benefit.",
+      "The five-window confidence interval for Stage A and for the computational sum includes zero; one standalone/composed run pair does not establish a causal Stage A regression.",
+      "Stage A maximum latency fell from 63.570241 ms to 35.998641 ms and pipeline maximum fell from 74.639078 ms to 46.725522 ms despite the small mean increase."
+    ]
+  },
+  "conclusion": {
+    "intra_process_stage_a_to_stage_b_boundary_reduced": true,
+    "evidence": {
+      "boundary_mean_reduction_ms": 12.856462933333334,
+      "boundary_window_cluster_ci95_ms": [
+        8.525304,
+        17.187622
+      ],
+      "all_window_mean_differences_favor_composed": true,
+      "payload_and_semantics_unchanged": true
+    },
+    "backend_wall_latency_improved": true,
+    "computational_sum_mean_improved": false,
+    "computational_sum_mean_change_statistically_resolved_across_five_windows": false,
+    "paper_26ms_mean_compute_comparison_passed": false,
+    "paper_26ms_mean_compute_comparison_value_ms": 28.23717822
+  }
+}

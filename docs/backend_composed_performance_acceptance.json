@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "laguna_backend_composed_performance_acceptance",
+  "status": "BACKEND_PERFORMANCE_ACCEPTED",
+  "accepted": true,
+  "frontend_in_scope": false,
+  "section_v": {
+    "verdict": "COMPARISON_SHORTFALL",
+    "reproduced": false
+  },
+  "runtime_contract": {
+    "pipeline": "stage-c",
+    "execution_mode": "composed",
+    "clock_authority": "original raw bag only",
+    "raw_bag": "/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
+    "decoded_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
+    "result_bag_is_runtime_input": false,
+    "windows_s": [
+      [526.0, 12.0],
+      [702.0, 12.0],
+      [978.0, 12.0],
+      [1326.0, 12.0],
+      [1476.0, 12.0]
+    ],
+    "expected_frames": 600,
+    "standalone_artifact": "stage_c_artifacts/stage_c_live_original_likelihood_bootstrap125_v1",
+    "composed_artifact": "stage_c_artifacts/stage_c_live_original_composed_dense_v2"
+  },
+  "implementation": {
+    "container": "rclcpp_components/component_container_mt",
+    "intra_process": true,
+    "component_count": 3,
+    "standalone_entrypoints_preserved": true,
+    "stage_a_heavy_visualization_disabled_in_composed_mode": true,
+    "stage_a_algorithm_cloud_preserved": true,
+    "dense_cluster_grouping": {
+      "bounded_dense_slots": 65536,
+      "sparse_or_large_label_fallback": "ordered_map",
+      "microbenchmark": {
+        "points": 120000,
+        "clusters": 512,
+        "baseline_ms": 1.97922,
+        "candidate_ms": 1.11808,
+        "speedup": 1.77,
+        "reduction_percent": 43.5
+      }
+    }
+  },
+  "wall_latency_ms": {
+    "evidence": "docs/backend_composed_latency_comparison.json",
+    "paired_sensor_stamps": 600,
+    "a_to_b_receive_boundary_mean": {
+      "standalone": 13.1083,
+      "composed": 0.25187,
+      "difference": -12.8565,
+      "window_clustered_95_percent_ci": [-17.1876, -8.5253]
+    },
+    "a_cloud_publish_to_b_output_mean": {
+      "standalone": 20.0113,
+      "composed": 6.7109,
+      "difference": -13.3004,
+      "window_clustered_95_percent_ci": [-17.7074, -8.8935]
+    },
+    "a_start_to_b_output_mean": {
+      "standalone": 41.1106,
+      "composed": 28.7630,
+      "difference": -12.3476,
+      "window_clustered_95_percent_ci": [-16.1397, -8.5555]
+    },
+    "a_start_to_c_output_mean": {
+      "standalone": 41.3347,
+      "composed": 28.9077,
+      "difference": -12.4270,
+      "window_mean_differences": [
+        -14.2402,
+        -14.2256,
+        -7.1266,
+        -12.4801,
+        -14.0623
+      ],
+      "window_clustered_95_percent_ci": [-16.2177, -8.6362]
+    }
+  },
+  "core_compute_latency_ms": {
+    "stage_a": {
+      "standalone": {
+        "mean": 20.609524863333334,
+        "p95": 26.3557713,
+        "maximum": 63.570241
+      },
+      "composed": {
+        "mean": 21.539921698333334,
+        "p95": 27.59046995,
+        "maximum": 35.998641
+      }
+    },
+    "stage_b": {
+      "standalone": {
+        "mean": 7.008474658333333,
+        "p95": 9.93799595,
+        "maximum": 11.687298
+      },
+      "composed": {
+        "mean": 6.571911018333333,
+        "p95": 9.060895299999999,
+        "maximum": 11.744666
+      }
+    },
+    "stage_c": {
+      "standalone": {
+        "mean": 0.13867388666666666,
+        "p95": 0.19835875,
+        "maximum": 0.576415
+      },
+      "composed": {
+        "mean": 0.12534550333333333,
+        "p95": 0.18902729999999998,
+        "maximum": 0.335823
+      }
+    },
+    "sum": {
+      "standalone": {
+        "mean": 27.756673408333334,
+        "p95": 35.44004579999999,
+        "maximum": 74.639078
+      },
+      "composed": {
+        "mean": 28.23717822,
+        "p95": 35.7526922,
+        "maximum": 46.725522000000005
+      },
+      "mean_difference": 0.4805048116666666,
+      "window_clustered_95_percent_ci": [-0.7938, 1.7549],
+      "excludes_inter_process_transport": true
+    }
+  },
+  "data_flow": {
+    "recorded_algorithm_topics": 17,
+    "messages_per_algorithm_topic": 600,
+    "stage_a_input_sync_processed": [600, 600, 600],
+    "stage_b_input_processed_output": [600, 600, 600],
+    "stage_c_input_valid_output": [600, 600, 600],
+    "queue_drops": 0,
+    "processing_errors": 0,
+    "unexpected_time_resets": 0,
+    "expected_large_gap_resets": 4,
+    "stage_a_visualization_enabled_frames": 0
+  },
+  "semantic_equivalence": {
+    "topics": 10,
+    "messages": 6000,
+    "serialized_cdr_byte_equal": true,
+    "accuracy_metrics_equal": true,
+    "position_error_m": {
+      "median": 0.8014378984216177,
+      "p95": 1.6679790065441005
+    },
+    "absolute_speed_error_mps": {
+      "median": 0.4501570887870585,
+      "p95": 2.049531436690519
+    },
+    "unexpected_id_switches": 0,
+    "fragmentations": 1
+  },
+  "stage_a_non_regression": {
+    "summary_accepted": false,
+    "only_failure": "pre-existing observed ground-pair guard maximum fraction",
+    "maximum_fraction": 0.023376130884663306,
+    "threshold": 0.02,
+    "p95_fraction": 0.001192892076295775,
+    "identical_to_standalone_baseline": true
+  },
+  "scene_advisory": {
+    "confirmed_target_count_histogram": {
+      "0": 164,
+      "1": 130,
+      "2": 216,
+      "3": 79,
+      "4": 11
+    },
+    "frames_above_collection_two_vehicle_prior": 90,
+    "online_target_count_cap": false,
+    "cybertruck_ground_truth_available": false,
+    "unmatched_semantic_status": "OPEN_WORLD_UNRESOLVED"
+  },
+  "tests": {
+    "backend_ctest": {
+      "passed": 41,
+      "failed": 0
+    },
+    "dense_adapter_asan_ubsan": {
+      "passed": 5,
+      "failed": 0
+    }
+  },
+  "known_remaining_backend_work": [
+    "reduce duplicate and scene-inconsistent confirmed targets without count caps",
+    "reduce zero-confirmed-target frames",
+    "improve position and speed error with a causal runtime method"
+  ]
+}

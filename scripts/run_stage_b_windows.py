@@ -102,6 +102,12 @@ REPORT_SCHEMA_VERSION = 1
 REPORT_ARTIFACT_KIND = "stage_b_window_replay_capture_report"
 STAGE_C_REPORT_ARTIFACT_KIND = "stage_abc_window_replay_capture_report"
 PIPELINES = ("stage-b", "stage-c")
+EXECUTION_MODES = ("standalone", "composed")
+COMPONENT_PLUGINS = {
+    "segmentation_component": "lidar_detection::LagunaSegmentationNode",
+    "vehicle_detection_component": "lidar_detection::VehicleDetectionNode",
+    "target_tracking_component": "lidar_detection::TargetTrackingNode",
+}
 
 
 @dataclass(frozen=True)
@@ -528,11 +534,16 @@ def _target_tracking_config_provenance(
 
 def _runtime_package_provenance(
     pipeline: str = "stage-b",
+    execution_mode: str = "standalone",
 ) -> dict[str, Any]:
-    """Bind a capture to the installed executables resolved by this shell."""
+    """Bind a capture to every installed project binary used at runtime."""
 
     if pipeline not in PIPELINES:
         raise ValueError(f"unsupported pipeline: {pipeline}")
+    if execution_mode not in EXECUTION_MODES:
+        raise ValueError(f"unsupported execution mode: {execution_mode}")
+    if execution_mode == "composed" and pipeline != "stage-c":
+        raise ValueError("composed execution requires --pipeline stage-c")
     completed = subprocess.run(
         ["ros2", "pkg", "prefix", "lidar_detection"],
         check=True,
@@ -543,26 +554,22 @@ def _runtime_package_provenance(
     if not prefix_text:
         raise RuntimeError("ros2 pkg prefix lidar_detection returned no path")
     package_prefix = Path(prefix_text).resolve(strict=True)
-    executables: dict[str, Any] = {}
-    executable_names = ["segmentation_node", "vehicle_detection_node"]
-    if pipeline == "stage-c":
-        executable_names.append("target_tracking_node")
-    for name in executable_names:
-        invoked_path = package_prefix / "lib" / "lidar_detection" / name
+    def identity(invoked_path: Path) -> dict[str, Any]:
         if not invoked_path.is_file():
             raise FileNotFoundError(
-                f"installed lidar_detection executable is missing: "
+                f"installed lidar_detection runtime file is missing: "
                 f"{invoked_path}"
             )
         resolved_path = invoked_path.resolve(strict=True)
-        executables[name] = {
+        return {
             "invoked_path": str(invoked_path),
             "resolved_path": str(resolved_path),
             "size_bytes": resolved_path.stat().st_size,
             "sha256": _file_sha256(resolved_path),
             "hash_kind": "full-file SHA-256",
         }
-    return {
+
+    result = {
         "package": "lidar_detection",
         "package_prefix": str(package_prefix),
         "resolution_command": [
@@ -571,8 +578,121 @@ def _runtime_package_provenance(
             "prefix",
             "lidar_detection",
         ],
-        "executables": executables,
     }
+    if execution_mode == "standalone":
+        executable_names = ["segmentation_node", "vehicle_detection_node"]
+        if pipeline == "stage-c":
+            executable_names.append("target_tracking_node")
+        result["executables"] = {
+            name: identity(
+                package_prefix / "lib" / "lidar_detection" / name
+            )
+            for name in executable_names
+        }
+        return result
+
+    component_registry_path = (
+        package_prefix
+        / "share"
+        / "ament_index"
+        / "resource_index"
+        / "rclcpp_components"
+        / "lidar_detection"
+    )
+    component_registry_identity = identity(component_registry_path)
+    component_registry_text = component_registry_path.read_text(
+        encoding="utf-8"
+    )
+    registry_mappings: dict[str, str] = {}
+    for line_number, raw_line in enumerate(
+        component_registry_text.splitlines(), start=1
+    ):
+        line = raw_line.strip()
+        if not line:
+            continue
+        fields = line.split(";", maxsplit=1)
+        if len(fields) != 2 or not all(fields):
+            raise RuntimeError(
+                "invalid rclcpp_components registry entry at "
+                f"{component_registry_path}:{line_number}"
+            )
+        plugin, relative_library = fields
+        if plugin in registry_mappings:
+            raise RuntimeError(
+                f"duplicate component plugin in registry: {plugin}"
+            )
+        registry_mappings[plugin] = relative_library
+    expected_mappings = {
+        plugin: f"lib/lib{name}.so"
+        for name, plugin in COMPONENT_PLUGINS.items()
+    }
+    if registry_mappings != expected_mappings:
+        raise RuntimeError(
+            "installed component registry does not match the expected "
+            f"A/B/C plugins: expected={expected_mappings}, "
+            f"actual={registry_mappings}"
+        )
+    components = {
+        name: {
+            **identity(package_prefix / registry_mappings[plugin]),
+            "plugin": plugin,
+            "registry_library": registry_mappings[plugin],
+        }
+        for name, plugin in COMPONENT_PLUGINS.items()
+    }
+    launch_path = (
+        package_prefix
+        / "share"
+        / "lidar_detection"
+        / "launch"
+        / "laguna_tracking_composed.launch.py"
+    )
+    container_completed = subprocess.run(
+        ["ros2", "pkg", "prefix", "rclcpp_components"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    container_prefix_text = container_completed.stdout.strip()
+    if not container_prefix_text:
+        raise RuntimeError(
+            "ros2 pkg prefix rclcpp_components returned no path"
+        )
+    container_prefix = Path(container_prefix_text).resolve(strict=True)
+    container_path = (
+        container_prefix
+        / "lib"
+        / "rclcpp_components"
+        / "component_container_mt"
+    )
+    result.update(
+        {
+            "executables": {},
+            "components": components,
+            "component_registry": {
+                **component_registry_identity,
+                "format": "plugin;package-relative-library",
+                "mappings": dict(sorted(registry_mappings.items())),
+            },
+            "launch_files": {
+                "laguna_tracking_composed.launch.py": identity(launch_path)
+            },
+            "component_container": {
+                "package": "rclcpp_components",
+                "executable": "component_container_mt",
+                "name": "laguna_detection_pipeline_mt",
+                "package_prefix": str(container_prefix),
+                "resolution_command": [
+                    "ros2",
+                    "pkg",
+                    "prefix",
+                    "rclcpp_components",
+                ],
+                "executable_identity": identity(container_path),
+            },
+        }
+    )
+    return result
 
 
 def _stage_b_launch_command(
@@ -608,10 +728,15 @@ def _pipeline_launch_command(
     segmentation_config: Mapping[str, Any],
     vehicle_detection_config: Mapping[str, Any],
     target_tracking_config: Mapping[str, Any],
+    execution_mode: str = "standalone",
 ) -> tuple[str, ...]:
     """Build the exact A/B or A/B/C launch invocation."""
 
+    if execution_mode not in EXECUTION_MODES:
+        raise ValueError(f"unsupported execution mode: {execution_mode}")
     if pipeline == "stage-b":
+        if execution_mode != "standalone":
+            raise ValueError("composed execution requires --pipeline stage-c")
         return _stage_b_launch_command(
             segmentation_config, vehicle_detection_config
         )
@@ -621,7 +746,11 @@ def _pipeline_launch_command(
         "ros2",
         "launch",
         "lidar_detection",
-        "laguna_tracking.launch.py",
+        (
+            "laguna_tracking.launch.py"
+            if execution_mode == "standalone"
+            else "laguna_tracking_composed.launch.py"
+        ),
         "use_sim_time:=true",
     ]
     for argument_name, provenance in (
@@ -663,12 +792,19 @@ def _capture_report(
     runtime_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     pipeline = getattr(arguments, "pipeline", "stage-b")
+    execution_mode = getattr(arguments, "execution_mode", "standalone")
+    if execution_mode not in EXECUTION_MODES:
+        raise ValueError(f"unsupported execution mode: {execution_mode}")
+    if execution_mode == "composed" and pipeline != "stage-c":
+        raise ValueError("composed execution requires --pipeline stage-c")
     if vehicle_detection_config is None:
         vehicle_detection_config = _vehicle_detection_config_provenance(None)
     if target_tracking_config is None:
         target_tracking_config = _target_tracking_config_provenance(None)
     if runtime_package is None:
-        runtime_package = _runtime_package_provenance(pipeline)
+        runtime_package = _runtime_package_provenance(
+            pipeline, execution_mode
+        )
     repository = arguments.repository.resolve()
     visualization_topics = (
         VISUALIZATION_TOPICS if pipeline == "stage-b" else ()
@@ -681,6 +817,7 @@ def _capture_report(
             else STAGE_C_REPORT_ARTIFACT_KIND
         ),
         "pipeline": pipeline,
+        "execution_mode": execution_mode,
         "execution_status": "NOT_RUN",
         "capture_completed": False,
         "accepted": False,
@@ -706,30 +843,51 @@ def _capture_report(
                     segmentation_config,
                     vehicle_detection_config,
                     target_tracking_config,
+                    execution_mode,
                 )
             ),
             "parameter_transport": (
-                (
-                    "laguna_detection.launch.py"
-                    if pipeline == "stage-b"
-                    else "laguna_tracking.launch.py"
+                "laguna_tracking_composed.launch.py parameter files -> "
+                "ComposableNode parameters for LagunaSegmentationNode, "
+                "VehicleDetectionNode, and TargetTrackingNode"
+                if execution_mode == "composed"
+                else (
+                    (
+                        "laguna_detection.launch.py"
+                        if pipeline == "stage-b"
+                        else "laguna_tracking.launch.py"
+                    )
+                    + " stage_a_params_file -> "
+                    "laguna_segmentation.launch.py params_file -> "
+                    "segmentation_node --ros-args --params-file; "
+                    + (
+                        "laguna_detection.launch.py"
+                        if pipeline == "stage-b"
+                        else "laguna_tracking.launch.py"
+                    )
+                    + " stage_b_params_file -> vehicle_detection_node "
+                    "--ros-args --params-file"
+                    + (
+                        ""
+                        if pipeline == "stage-b"
+                        else "; laguna_tracking.launch.py "
+                        "stage_c_params_file -> target_tracking_node "
+                        "--ros-args --params-file"
+                    )
                 )
-                + " stage_a_params_file -> "
-                "laguna_segmentation.launch.py params_file -> "
-                "segmentation_node --ros-args --params-file; "
-                + (
-                    "laguna_detection.launch.py"
-                    if pipeline == "stage-b"
-                    else "laguna_tracking.launch.py"
-                )
-                + " stage_b_params_file -> vehicle_detection_node "
-                "--ros-args --params-file"
-                + (
-                    ""
-                    if pipeline == "stage-b"
-                    else "; laguna_tracking.launch.py stage_c_params_file -> "
-                    "target_tracking_node --ros-args --params-file"
-                )
+            ),
+            "inter_stage_transport": (
+                "rclcpp_intra_process"
+                if execution_mode == "composed"
+                else "dds_inter_process"
+            ),
+            "inter_stage_transport_contract": (
+                "Stage A, B, and C share component_container_mt with "
+                "use_intra_process_comms=true; the A->B PointCloud2 and B->C "
+                "PointCloud2 edges retain their original topic names, message "
+                "schemas, QoS declarations, headers, and payload construction"
+                if execution_mode == "composed"
+                else "standalone nodes retain the original DDS process edges"
             ),
             "replay_clock_headroom_s": PREFILL_CLOCK_HEADROOM_S,
             "replay_clock_headroom_contract": (
@@ -848,6 +1006,16 @@ def argument_parser() -> argparse.ArgumentParser:
             "directly from the same original raw + decoded bags"
         ),
     )
+    parser.add_argument(
+        "--execution-mode",
+        choices=EXECUTION_MODES,
+        default="standalone",
+        help=(
+            "standalone preserves the existing node processes; composed is "
+            "an explicit Stage-C-only A/B/C component_container_mt path with "
+            "intra-process communication"
+        ),
+    )
     parser.add_argument("--raw-bag", type=Path, required=True)
     parser.add_argument("--decoded-bag", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -907,8 +1075,13 @@ def run(
     target_tracking_config: Mapping[str, Any] | None = None,
 ) -> dict[str, int]:
     pipeline = getattr(arguments, "pipeline", "stage-b")
+    execution_mode = getattr(arguments, "execution_mode", "standalone")
     if pipeline not in PIPELINES:
         raise ValueError(f"unsupported pipeline: {pipeline}")
+    if execution_mode not in EXECUTION_MODES:
+        raise ValueError(f"unsupported execution mode: {execution_mode}")
+    if execution_mode == "composed" and pipeline != "stage-c":
+        raise ValueError("composed execution requires --pipeline stage-c")
     repository = arguments.repository.resolve()
     output = arguments.output.resolve()
     raw_bag = arguments.raw_bag.resolve()
@@ -967,6 +1140,8 @@ def run(
         }
         if pipeline == "stage-c":
             critical_names.add("/laguna_target_tracking")
+        if execution_mode == "composed":
+            critical_names.add("/laguna_detection_pipeline_mt")
         existing = {
             f"{namespace.rstrip('/')}/{name}".replace("//", "/")
             for name, namespace in controller.get_node_names_and_namespaces()
@@ -982,6 +1157,7 @@ def run(
                 segmentation_config,
                 vehicle_detection_config,
                 target_tracking_config,
+                execution_mode,
             ),
             launch_log,
             environment,
@@ -1145,8 +1321,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         runtime_package = (
             _runtime_package_provenance()
-            if arguments.pipeline == "stage-b"
-            else _runtime_package_provenance(arguments.pipeline)
+            if (
+                arguments.pipeline == "stage-b"
+                and arguments.execution_mode == "standalone"
+            )
+            else _runtime_package_provenance(
+                arguments.pipeline, arguments.execution_mode
+            )
         )
         report = _capture_report(
             arguments,
@@ -1172,6 +1353,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         else STAGE_C_REPORT_ARTIFACT_KIND
                     ),
                     "pipeline": arguments.pipeline,
+                    "execution_mode": arguments.execution_mode,
                     "execution_status": "PREFLIGHT_FAILED",
                     "capture_completed": False,
                     "accepted": False,
