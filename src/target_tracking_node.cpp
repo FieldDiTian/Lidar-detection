@@ -82,18 +82,19 @@ template <typename ValueT> std::string value_string(ValueT value) {
 
 std::string bool_string(bool value) { return value ? "true" : "false"; }
 
-std::string canonical_reportability_quality_hit_contract(
+std::string canonical_reportability_contract(
     const CvtrTrackerConfig &config) {
-  const auto full_support =
-      config.canonical_reportability_full_support_minimum_point_count;
-  const auto partial_support =
-      config.canonical_reportability_partial_support_minimum_point_count;
-  const auto partial_area =
-      config
-          .canonical_reportability_partial_support_minimum_observed_area_m2;
-  return "POINTS_GE_" + value_string(full_support) + "_OR_POINTS_GE_" +
-         value_string(partial_support) + "_AND_OBSERVED_AREA_GE_" +
-         value_string(partial_area) + "M2";
+  return "MAP_MOTION_SPEED_GE_" +
+         value_string(
+             config.canonical_reportability_motion_minimum_speed_mps) +
+         "MPS_FOR_" +
+         value_string(
+             config.canonical_reportability_motion_required_consecutive_fits) +
+         "_FITS_OR_" +
+         value_string(
+             config.canonical_reportability_strong_geometry_required_hits) +
+         "_OF_" + value_string(config.canonical_reportability_history_frames) +
+         "_STRONG_GEOMETRY_FRAMES";
 }
 
 geometry_msgs::msg::Quaternion yaw_quaternion(double yaw) {
@@ -151,6 +152,7 @@ struct TrackingCounters {
   std::uint64_t measurement_time_offsets{0U};
   std::uint64_t measurement_time_past_applied{0U};
   std::uint64_t measurement_time_future_clamped{0U};
+  std::uint64_t canonical_conflict_suppressed_tracks{0U};
   std::uint64_t primary_output_frames{0U};
   double maximum_latency_ms{0.0};
 };
@@ -426,35 +428,109 @@ private:
     config.canonical_reportability_enabled = declare_parameter<bool>(
         "tracker.canonical_reportability.enabled",
         config.canonical_reportability_enabled);
-    config.canonical_reportability_required_quality_hits =
+    config.canonical_reportability_history_frames =
         positive_size(
             declare_parameter<std::int64_t>(
-                "tracker.canonical_reportability.required_quality_hits",
+                          "tracker.canonical_reportability.history_frames",
                 static_cast<std::int64_t>(
-                    config.canonical_reportability_required_quality_hits)),
-            "tracker.canonical_reportability.required_quality_hits");
-    config.canonical_reportability_full_support_minimum_point_count =
+                    config.canonical_reportability_history_frames)),
+                      "tracker.canonical_reportability.history_frames");
+    config.canonical_reportability_motion_minimum_point_count =
         positive_size(
             declare_parameter<std::int64_t>(
-                "tracker.canonical_reportability.full_support_minimum_point_count",
-                static_cast<std::int64_t>(
-                    config
-                        .canonical_reportability_full_support_minimum_point_count)),
-            "tracker.canonical_reportability.full_support_minimum_point_count");
-    config.canonical_reportability_partial_support_minimum_point_count =
-        positive_size(
-            declare_parameter<std::int64_t>(
-                "tracker.canonical_reportability.partial_support_minimum_point_count",
+            "tracker.canonical_reportability.motion.minimum_point_count",
                 static_cast<std::int64_t>(
                     config
-                        .canonical_reportability_partial_support_minimum_point_count)),
-            "tracker.canonical_reportability.partial_support_minimum_point_count");
-    config
-        .canonical_reportability_partial_support_minimum_observed_area_m2 =
+                        .canonical_reportability_motion_minimum_point_count)),
+        "tracker.canonical_reportability.motion.minimum_point_count");
+    config.canonical_reportability_motion_minimum_samples =
+        positive_size(
+            declare_parameter<std::int64_t>(
+            "tracker.canonical_reportability.motion.minimum_samples",
+                static_cast<std::int64_t>(
+                    config
+                        .canonical_reportability_motion_minimum_samples)),
+        "tracker.canonical_reportability.motion.minimum_samples");
+    config.canonical_reportability_motion_minimum_span_s =
         declare_parameter<double>(
-            "tracker.canonical_reportability.partial_support_minimum_observed_area_m2",
+            "tracker.canonical_reportability.motion.minimum_span_s",
+            config.canonical_reportability_motion_minimum_span_s);
+    config.canonical_reportability_motion_maximum_sample_gap_s =
+        declare_parameter<double>(
+            "tracker.canonical_reportability.motion.maximum_sample_gap_s",
+            config.canonical_reportability_motion_maximum_sample_gap_s);
+    config.canonical_reportability_motion_minimum_speed_mps =
+        declare_parameter<double>(
+            "tracker.canonical_reportability.motion.minimum_speed_mps",
+            config.canonical_reportability_motion_minimum_speed_mps);
+    config.canonical_reportability_motion_maximum_model_residual_m =
+        declare_parameter<double>(
+            "tracker.canonical_reportability.motion.maximum_model_residual_m",
+            config.canonical_reportability_motion_maximum_model_residual_m);
+    config
+        .canonical_reportability_motion_required_consecutive_fits = positive_size(
+        declare_parameter<std::int64_t>(
+            "tracker.canonical_reportability.motion.required_consecutive_fits",
+            static_cast<std::int64_t>(
+                config
+                    .canonical_reportability_motion_required_consecutive_fits)),
+        "tracker.canonical_reportability.motion.required_consecutive_fits");
+    config
+        .canonical_reportability_strong_geometry_required_hits = positive_size(
+        declare_parameter<std::int64_t>(
+            "tracker.canonical_reportability.strong_geometry.required_hits",
+            static_cast<std::int64_t>(
+                config.canonical_reportability_strong_geometry_required_hits)),
+        "tracker.canonical_reportability.strong_geometry.required_hits");
+    config
+        .canonical_reportability_strong_geometry_minimum_point_count = positive_size(
+        declare_parameter<std::int64_t>(
+            "tracker.canonical_reportability.strong_geometry.minimum_point_count",
+            static_cast<std::int64_t>(
+                config
+                    .canonical_reportability_strong_geometry_minimum_point_count)),
+        "tracker.canonical_reportability.strong_geometry.minimum_point_count");
+    config.canonical_reportability_strong_geometry_minimum_observed_area_m2 =
+        declare_parameter<double>(
+            "tracker.canonical_reportability.strong_geometry.minimum_observed_area_m2",
             config
-                .canonical_reportability_partial_support_minimum_observed_area_m2);
+                .canonical_reportability_strong_geometry_minimum_observed_area_m2);
+    config.canonical_reportability_strong_geometry_minimum_observed_span_m =
+        declare_parameter<double>(
+            "tracker.canonical_reportability.strong_geometry.minimum_observed_span_m",
+            config
+                .canonical_reportability_strong_geometry_minimum_observed_span_m);
+    config.canonical_conflict_suppression_enabled = declare_parameter<bool>(
+        "tracker.canonical_conflict_suppression.enabled",
+        config.canonical_conflict_suppression_enabled);
+    config.canonical_conflict_maximum_center_distance_m =
+        declare_parameter<double>(
+            "tracker.canonical_conflict_suppression.maximum_center_distance_m",
+            config.canonical_conflict_maximum_center_distance_m);
+    config.canonical_conflict_maximum_lateral_separation_m =
+        declare_parameter<double>(
+            "tracker.canonical_conflict_suppression.maximum_lateral_separation_m",
+            config.canonical_conflict_maximum_lateral_separation_m);
+    config.canonical_conflict_minimum_speed_mps =
+        declare_parameter<double>(
+            "tracker.canonical_conflict_suppression.minimum_speed_mps",
+            config.canonical_conflict_minimum_speed_mps);
+    config.canonical_conflict_maximum_speed_difference_mps =
+        declare_parameter<double>(
+            "tracker.canonical_conflict_suppression.maximum_speed_difference_mps",
+            config.canonical_conflict_maximum_speed_difference_mps);
+    config.canonical_conflict_maximum_course_difference_rad =
+        declare_parameter<double>(
+            "tracker.canonical_conflict_suppression.maximum_course_difference_rad",
+            config.canonical_conflict_maximum_course_difference_rad);
+    config.canonical_conflict_minimum_age_difference_iterations =
+        positive_size(
+            declare_parameter<std::int64_t>(
+                "tracker.canonical_conflict_suppression.minimum_age_difference_iterations",
+                static_cast<std::int64_t>(
+                    config
+                        .canonical_conflict_minimum_age_difference_iterations)),
+            "tracker.canonical_conflict_suppression.minimum_age_difference_iterations");
     config.initial_covariance_diagonal =
         parameter_array(*this, "tracker.initial_covariance_diagonal",
                         config.initial_covariance_diagonal);
@@ -764,9 +840,23 @@ private:
       RCLCPP_ERROR(get_logger(), "Stage C frame failed: %s", error.what());
     }
 
+    const auto reportable_internal_tracks = static_cast<std::size_t>(
+        std::count_if(all_tracks.begin(), all_tracks.end(),
+                      [](const CvtrTrackEstimate &track) {
+                        return track.lifecycle ==
+                                   TrackLifecycle::kConfirmed &&
+                               track.reportable;
+                      }));
+    const auto conflict_suppressed_tracks =
+        reportable_internal_tracks >= confirmed_tracks.size()
+            ? reportable_internal_tracks - confirmed_tracks.size()
+            : 0U;
+    counters_.canonical_conflict_suppressed_tracks +=
+        conflict_suppressed_tracks;
+
     const auto primary_index = select_primary(confirmed_tracks);
     publish_outputs(cloud.header, all_tracks, confirmed_tracks, primary_index);
-    const auto low_latency_tracks = select_low_latency_tracks(all_tracks);
+    const auto low_latency_tracks = select_low_latency_tracks(confirmed_tracks);
     publish_low_latency_outputs(cloud.header, low_latency_tracks);
     ++counters_.output_frames;
 
@@ -782,7 +872,7 @@ private:
     StableUiTargetSelection ui_selection;
     try {
       ui_selection = publish_ui_selected_outputs(
-          cloud, measurement_stamp_s, all_tracks);
+          cloud, measurement_stamp_s, confirmed_tracks);
       ui_selection_replacements_ += ui_selection.replacements;
     } catch (const std::exception &error) {
       ++ui_selection_errors_;
@@ -792,8 +882,9 @@ private:
     }
     publish_diagnostics(cloud.header, diagnostic_level, outcome, reset_reason,
                         measurement_stamp_s, measurement_timing, step_stats,
-                        confirmed_tracks.size(), low_latency_tracks.size(),
-                        primary_index, ui_selection, latency_ms);
+                        reportable_internal_tracks, confirmed_tracks.size(),
+                        low_latency_tracks.size(), primary_index, ui_selection,
+                        latency_ms);
   }
 
   void reset_epoch_dependent_state() {
@@ -1340,6 +1431,7 @@ private:
                            std::optional<double> measurement_stamp_s,
                            const MeasurementTimingFrameStats &measurement_timing,
                            const CvtrStepStats &step_stats,
+                           std::size_t reportable_internal_tracks,
                            std::size_t confirmed_output_tracks,
                            std::size_t low_latency_output_tracks,
                            std::optional<std::size_t> primary_index,
@@ -1448,9 +1540,18 @@ private:
     add_value(
         status, "confirmed_nonreportable_tracks",
         value_string(
-            step_stats.confirmed_tracks >= confirmed_output_tracks
-                ? step_stats.confirmed_tracks - confirmed_output_tracks
+            step_stats.confirmed_tracks >= reportable_internal_tracks
+                ? step_stats.confirmed_tracks - reportable_internal_tracks
                 : 0U));
+    add_value(
+        status, "canonical_conflict_suppressed_tracks_frame",
+        value_string(
+            reportable_internal_tracks >= confirmed_output_tracks
+                ? reportable_internal_tracks - confirmed_output_tracks
+                : 0U));
+    add_value(status, "canonical_conflict_suppressed_tracks_total",
+              value_string(
+                  counters_.canonical_conflict_suppressed_tracks));
     add_value(status, "low_latency_output_tracks",
               value_string(low_latency_output_tracks));
     add_value(status, "primary_available",
@@ -1503,37 +1604,124 @@ private:
         bool_string(
             tracker_->config().canonical_reportability_enabled));
     add_value(
-        status, "canonical_reportability_required_quality_hits",
+        status, "canonical_reportability_history_frames",
         value_string(
             tracker_->config()
-                .canonical_reportability_required_quality_hits));
+                .canonical_reportability_history_frames));
+    add_value(
+        status, "canonical_reportability_motion_minimum_point_count",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_motion_minimum_point_count));
+    add_value(
+        status, "canonical_reportability_motion_minimum_samples",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_motion_minimum_samples));
+    add_value(
+        status, "canonical_reportability_motion_minimum_span_s",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_motion_minimum_span_s));
+    add_value(
+        status, "canonical_reportability_motion_maximum_sample_gap_s",
+        value_string(tracker_->config()
+                         .canonical_reportability_motion_maximum_sample_gap_s));
+    add_value(
+        status, "canonical_reportability_motion_minimum_speed_mps",
+        value_string(tracker_->config()
+                         .canonical_reportability_motion_minimum_speed_mps));
+    add_value(
+        status, "canonical_reportability_motion_maximum_model_residual_m",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_motion_maximum_model_residual_m));
+    add_value(status, "canonical_reportability_motion_minimum_pair_dt_s",
+              value_string(tracker_->config().bootstrap_minimum_dt_s));
+    add_value(status, "canonical_reportability_motion_maximum_speed_mps",
+              value_string(tracker_->config().bootstrap_maximum_speed_mps));
+    add_value(status, "canonical_reportability_motion_physical_bounds_source",
+              "SHARED_EXPLICIT_BOOTSTRAP_CONFIG");
+    add_value(
+        status, "canonical_reportability_motion_required_consecutive_fits",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_motion_required_consecutive_fits));
+    add_value(status, "canonical_reportability_strong_geometry_required_hits",
+              value_string(
+                  tracker_->config()
+                      .canonical_reportability_strong_geometry_required_hits));
+    add_value(
+        status, "canonical_reportability_strong_geometry_minimum_point_count",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_strong_geometry_minimum_point_count));
     add_value(
         status,
-        "canonical_reportability_full_support_minimum_point_count",
+        "canonical_reportability_strong_geometry_minimum_observed_area_m2",
         value_string(
             tracker_->config()
-                .canonical_reportability_full_support_minimum_point_count));
+                .canonical_reportability_strong_geometry_minimum_observed_area_m2));
     add_value(
         status,
-        "canonical_reportability_partial_support_minimum_point_count",
+        "canonical_reportability_strong_geometry_minimum_observed_span_m",
         value_string(
             tracker_->config()
-                .canonical_reportability_partial_support_minimum_point_count));
-    add_value(
-        status,
-        "canonical_reportability_partial_support_minimum_observed_area_m2",
-        value_string(
-            tracker_->config()
-                .canonical_reportability_partial_support_minimum_observed_area_m2));
+                .canonical_reportability_strong_geometry_minimum_observed_span_m));
     add_value(status, "canonical_reportability_policy",
-              "PER_TRACK_PERMANENT_QUALITY_HIT_LATCH");
+              "ROLLING_MAP_MOTION_OR_STRONG_GEOMETRY_PERMANENT_LATCH");
     add_value(
-        status, "canonical_reportability_quality_hit",
-        canonical_reportability_quality_hit_contract(tracker_->config()));
+        status, "canonical_reportability_contract",
+        canonical_reportability_contract(tracker_->config()));
+    add_value(status, "canonical_reportability_motion_frame", "MAP");
+    add_value(status, "canonical_reportability_relative_speed_used", "false");
     add_value(status, "canonical_reportability_truth_assisted", "false");
     add_value(status, "canonical_reportability_track_count_limited", "false");
     add_value(status, "canonical_reportability_course_used", "false");
     add_value(status, "canonical_reportability_body_heading_used", "false");
+    add_value(status, "canonical_conflict_suppression_enabled",
+              bool_string(
+                  tracker_->config()
+                      .canonical_conflict_suppression_enabled));
+    add_value(status,
+              "canonical_conflict_maximum_center_distance_m",
+              value_string(
+                  tracker_->config()
+                      .canonical_conflict_maximum_center_distance_m));
+    add_value(status,
+              "canonical_conflict_maximum_lateral_separation_m",
+              value_string(
+                  tracker_->config()
+                      .canonical_conflict_maximum_lateral_separation_m));
+    add_value(status, "canonical_conflict_minimum_speed_mps",
+              value_string(
+                  tracker_->config().canonical_conflict_minimum_speed_mps));
+    add_value(status,
+              "canonical_conflict_maximum_speed_difference_mps",
+              value_string(
+                  tracker_->config()
+                      .canonical_conflict_maximum_speed_difference_mps));
+    add_value(status,
+              "canonical_conflict_maximum_course_difference_rad",
+              value_string(
+                  tracker_->config()
+                      .canonical_conflict_maximum_course_difference_rad));
+    add_value(
+        status,
+        "canonical_conflict_minimum_age_difference_iterations",
+        value_string(
+            tracker_->config()
+                .canonical_conflict_minimum_age_difference_iterations));
+    add_value(
+        status, "canonical_conflict_suppression_policy",
+        "MOTION_ALIGNED_PHYSICAL_OVERLAP_WITH_AGE_IMBALANCE_KEEP_STRONGER_EVIDENCE");
+    add_value(status, "canonical_conflict_suppression_course_used", "true");
+    add_value(status, "canonical_conflict_suppression_body_heading_used",
+              "false");
+    add_value(status, "canonical_conflict_suppression_track_count_limited",
+              "false");
+    add_value(status, "canonical_conflict_suppression_truth_assisted",
+              "false");
     add_value(status, "body_heading_measurement_used", "false");
     add_value(status, "cluster_label_used_as_track_id", "false");
     add_value(
@@ -1545,7 +1733,8 @@ private:
               "CONFIRMED_AND_REPORTABLE");
     add_value(status, "low_latency_ui_only", "true");
     add_value(status, "low_latency_truth_assisted", "false");
-    add_value(status, "low_latency_fresh", "associated-current-frame");
+    add_value(status, "low_latency_fresh",
+              "confirmed-reportable-associated-current-frame");
     add_value(status, "low_latency_tracks_topic", low_latency_tracks_topic_);
     add_value(status, "low_latency_markers_topic", low_latency_markers_topic_);
     add_value(status, "ui_selected_output_tracks",

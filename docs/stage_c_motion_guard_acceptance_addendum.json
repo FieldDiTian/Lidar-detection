@@ -1,0 +1,247 @@
+{
+  "schema_version": 1,
+  "report_kind": "stage_c_motion_guard_acceptance_addendum",
+  "stage": "C - Target Tracking",
+  "generated_on": "2026-07-30",
+  "status": "PASS",
+  "engineering_checkpoint_scope": "canonical map-motion or strong-geometry admission plus physical-conflict defense",
+  "engineering_checkpoint_passed": true,
+  "commit_allowed": true,
+  "blocking_failures": [],
+  "stage_b_overall_completed": false,
+  "section_v_verdict": "COMPARISON_SHORTFALL",
+  "section_v_reproduced": false,
+  "final_pipeline_acceptance_passed": false,
+  "frontend_accepted": false,
+  "scope": {
+    "pipeline": "online composed A -> B -> C",
+    "paper_dimensional_contract": {
+      "measurement": [
+        "map_x",
+        "map_y"
+      ],
+      "state": [
+        "x",
+        "y",
+        "v",
+        "course",
+        "yaw_rate"
+      ],
+      "planar_only": true
+    },
+    "online_ground_truth_used": false,
+    "online_transponder_used": false,
+    "canonical_target_count_cap_applied": false,
+    "front_rear_quota_applied": false,
+    "body_heading_used_as_course": false,
+    "cybertruck_ground_truth_available": false,
+    "unmatched_semantic_false_positive_rate_available": false,
+    "frontend_exercised": false,
+    "ui_selected_legacy_maximum_two_outside_scope": true
+  },
+  "runtime_binding": {
+    "target_tracking_config": {
+      "path": "config/laguna_target_tracking.yaml",
+      "hash_kind": "full-file SHA-256",
+      "sha256": "3d710eafc2eb1c437c28462f7e22c5584f20413a3bbd67bafb78190457fa99e4",
+      "size_bytes": 11437
+    },
+    "target_tracking_component": {
+      "plugin": "lidar_detection::TargetTrackingNode",
+      "hash_kind": "full-file SHA-256",
+      "sha256": "a8ca65281201722f3ad6d6a0b130635856e5648ac3ad0f5e0653a520d582df7c",
+      "size_bytes": 32204984
+    },
+    "algorithm_sources": {
+      "include/lidar_detection/cvtr_tracker.hpp": {
+        "sha256": "6eb9acf47a74cd0099ffdef3fb328ebc2b24807f46c5a2ff07ea5457b6b0db4f",
+        "size_bytes": 15247
+      },
+      "src/cvtr_tracker.cpp": {
+        "sha256": "4209afdba57e166ac2d76c82e9ab0977a2160a462421d10dc9c28be8ea53c559",
+        "size_bytes": 51370
+      },
+      "src/target_tracking_node.cpp": {
+        "sha256": "f8e8e482986fe466be30794f81800501d5968a77bde4da1feab0e74fbdb6b683",
+        "size_bytes": 90251
+      }
+    }
+  },
+  "algorithm_contract": {
+    "paper_mn_lifecycle_unchanged": true,
+    "paper_mahalanobis_gnn_unchanged": true,
+    "reportability_latched_until_paper_deletion": true,
+    "motion_admission": {
+      "coordinate_frame": "map",
+      "relative_speed_used": false,
+      "minimum_point_count": 3,
+      "minimum_samples": 8,
+      "minimum_span_s": 0.5,
+      "maximum_sample_gap_s": 0.2,
+      "minimum_speed_mps": 2.0,
+      "maximum_model_residual_m": 1.25,
+      "required_consecutive_fits": 2
+    },
+    "strong_geometry_admission": {
+      "rolling_history_frames": 12,
+      "required_hits": 8,
+      "minimum_point_count": 20,
+      "minimum_observed_area_m2": 1.5,
+      "minimum_observed_span_m": 2.0
+    },
+    "canonical_conflict_defense": {
+      "enabled": true,
+      "maximum_center_distance_m": 2.25,
+      "maximum_lateral_separation_m": 1.8,
+      "minimum_speed_mps": 2.0,
+      "maximum_speed_difference_mps": 3.0,
+      "maximum_course_difference_rad": 0.2617993877991494,
+      "minimum_age_difference_iterations": 5,
+      "internal_tracks_deleted": false,
+      "target_count_limited": false,
+      "truth_assisted": false,
+      "live_v4_triggered_track_frames": 0,
+      "evidence_limit": "synthetic state-machine defense plus live no-regression; the sealed Laguna windows contain no positive trigger"
+    }
+  },
+  "fresh_live_replay": {
+    "contract_profile": "motion-guard-raw5-v4",
+    "raw_bag": "/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
+    "decoded_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
+    "source_bags_replayed_simultaneously": true,
+    "generated_result_bag_used_as_runtime_input": false,
+    "layout": {
+      "windows": 5,
+      "frames_per_window": 120,
+      "frames": 600
+    },
+    "capture_report": {
+      "path": "stage_c_artifacts/stage_c_motion_guard_raw5_v4_capture.json",
+      "sha256": "99d6a1eea9bc63e6dcc205207b2f805fd645003f404b096b677528f80c8dc6d6",
+      "size_bytes": 11527,
+      "accepted": true
+    },
+    "result_manifest": {
+      "path": "stage_c_artifacts/stage_c_motion_guard_raw5_v4_manifest.json",
+      "sha256": "1432a7eb0b789267b6dcb0bd46ee79f0fee562491dcf2f3f0c8e53be89299f12",
+      "size_bytes": 7179,
+      "accepted": true
+    },
+    "stage_b_evaluation": {
+      "path": "stage_c_artifacts/stage_c_motion_guard_raw5_v4_stage_b_evaluation.json",
+      "sha256": "198afcb840bd65e352911cc0b1b9f5dff94f40cb8b83bf41ff190e4571adb3d5",
+      "size_bytes": 2434502,
+      "accepted": false,
+      "failures": [
+        "overall_recall"
+      ]
+    },
+    "stage_c_evaluation": {
+      "path": "stage_c_artifacts/stage_c_motion_guard_raw5_v4_stage_c_evaluation.json",
+      "sha256": "290a7e3987c894f285e4af44209631c594cb98ccf649123f64da91adb9e38759",
+      "size_bytes": 558642,
+      "accepted": true,
+      "failures": []
+    },
+    "scene_audit": {
+      "path": "stage_c_artifacts/stage_c_motion_guard_raw5_v4_stage_c_scene_audit.json",
+      "sha256": "3be3b8eb98ff0b45221641c546ce4021f4df02eac3f29e340aed481b34eaad14",
+      "size_bytes": 5501,
+      "audit_status": "COMPUTED"
+    },
+    "result_binding": {
+      "aggregate_sha256": "07a8bdc9c75fa40b6a65f0786d0da4fecb44fafd0071d47324e8499a4c3233c8",
+      "semantic_stamp_sha256": "3cf43757db50eb936edb2ada561465bcc539c535b96c39d09771aae273889101"
+    },
+    "required_pipeline_topics": 17,
+    "all_required_topics_600_of_600": true
+  },
+  "tracking_results": {
+    "scan_sets": {
+      "S_all": 600,
+      "S_ref": 588,
+      "S_meas": 389,
+      "S_track": 369,
+      "S_pair": 349,
+      "S_speed": 369
+    },
+    "id10_tracking_probability": 0.6275510204081632,
+    "near_abs_x_le_40_m": {
+      "matched": 154,
+      "resolved": 168,
+      "recall": 0.9166666666666666
+    },
+    "position_error_m": {
+      "median": 0.6060747328259518,
+      "p95": 1.6411383330470595
+    },
+    "absolute_speed_error_mps": {
+      "median": 0.3977197716071945,
+      "p95": 2.0444518644782215
+    },
+    "identity": {
+      "consecutive_id_switches": 0,
+      "fragmentations": 0
+    },
+    "latency_ms": {
+      "tracking_p95": 0.21283009999999997,
+      "tracking_maximum": 2.393813,
+      "pipeline_maximum": 68.01543600000001
+    }
+  },
+  "noise_and_scene_audit": {
+    "v1_short_duplicate_uid": "3:14",
+    "v1_short_duplicate_canonical_frames": 15,
+    "v4_short_duplicate_present": false,
+    "v4_canonical_track_instances": 655,
+    "v4_target_count_histogram": {
+      "0": 225,
+      "1": 95,
+      "2": 280
+    },
+    "v4_frames_over_capture_scene_prior": 0,
+    "v4_extra_id10_gate_hypotheses": 0,
+    "outside_id10_gate_instances": 274,
+    "outside_id10_terminology": "OPEN_WORLD_UNRESOLVED",
+    "semantic_false_positive_claimed": false
+  },
+  "continuous_replay": {
+    "capture_report": {
+      "path": "stage_c_artifacts/stage_c_motion_guard_continuous60_v4_capture.json",
+      "sha256": "4b6b82a8aa021f7e5857e9b9ac28c8c77ae1a14d20774123a6dca2e5b082fcfa",
+      "size_bytes": 10554,
+      "accepted": true
+    },
+    "frames": 600,
+    "duration_s": 59.90000017,
+    "all_required_topics_600_of_600": true,
+    "non_positive_intervals": 0,
+    "intervals_outside_0p099_0p101": 0,
+    "interval_s": {
+      "minimum": 0.099997958,
+      "median": 0.099999998,
+      "p95": 0.10000039009999999,
+      "maximum": 0.100001198
+    },
+    "adapter_errors": 0,
+    "processing_errors": 0,
+    "backward_time_resets": 0,
+    "large_gap_resets": 0
+  },
+  "comparison_shortfalls": {
+    "stage_b_overall_recall": {
+      "value": 0.6615646258503401,
+      "threshold": 0.7,
+      "passed": false
+    },
+    "stage_c_tracking_probability_vs_stage_b_detection": {
+      "value": 0.6275510204081632,
+      "threshold": 0.6615646258503401,
+      "passed": false
+    },
+    "paper_section_v_mean_latency_comparison": {
+      "passed": false,
+      "engineering_gated": false
+    }
+  }
+}

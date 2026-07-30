@@ -694,6 +694,10 @@ if(BUILD_TESTING)
       test/test_stage_c_acceptance.py
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
+    ament_add_pytest_test(test_stage_c_motion_guard_acceptance
+      test/test_stage_c_motion_guard_acceptance.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
     ament_add_pytest_test(test_stage_c_tested_source
       test/test_stage_c_tested_source.py
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

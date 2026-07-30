@@ -60,15 +60,39 @@ TEST(CvtrTrackerTest, DefaultsMatchPaperTableAndConservativeLibraryGate) {
       config.association_covariance_log_determinant_weight, 1.0);
   EXPECT_DOUBLE_EQ(config.association_miss_cost_per_iteration, 0.05);
   EXPECT_FALSE(config.canonical_reportability_enabled);
-  EXPECT_EQ(config.canonical_reportability_required_quality_hits, 8U);
+  EXPECT_EQ(config.canonical_reportability_history_frames, 12U);
+  EXPECT_EQ(config.canonical_reportability_motion_minimum_point_count, 3U);
+  EXPECT_EQ(config.canonical_reportability_motion_minimum_samples, 8U);
+  EXPECT_DOUBLE_EQ(config.canonical_reportability_motion_minimum_span_s, 0.5);
+  EXPECT_DOUBLE_EQ(config.canonical_reportability_motion_maximum_sample_gap_s,
+                   0.2);
+  EXPECT_DOUBLE_EQ(config.canonical_reportability_motion_minimum_speed_mps,
+                   2.0);
+  EXPECT_DOUBLE_EQ(
+      config.canonical_reportability_motion_maximum_model_residual_m, 1.25);
+  EXPECT_EQ(config.canonical_reportability_motion_required_consecutive_fits,
+            2U);
+  EXPECT_EQ(config.canonical_reportability_strong_geometry_required_hits, 8U);
   EXPECT_EQ(
-      config.canonical_reportability_full_support_minimum_point_count, 30U);
-  EXPECT_EQ(
-      config.canonical_reportability_partial_support_minimum_point_count, 20U);
+      config.canonical_reportability_strong_geometry_minimum_point_count, 20U);
   EXPECT_DOUBLE_EQ(
       config
-          .canonical_reportability_partial_support_minimum_observed_area_m2,
-      1.0);
+          .canonical_reportability_strong_geometry_minimum_observed_area_m2,
+      1.5);
+  EXPECT_DOUBLE_EQ(
+      config.canonical_reportability_strong_geometry_minimum_observed_span_m,
+      2.0);
+  EXPECT_FALSE(config.canonical_conflict_suppression_enabled);
+  EXPECT_DOUBLE_EQ(config.canonical_conflict_maximum_center_distance_m, 2.25);
+  EXPECT_DOUBLE_EQ(
+      config.canonical_conflict_maximum_lateral_separation_m, 1.8);
+  EXPECT_DOUBLE_EQ(config.canonical_conflict_minimum_speed_mps, 2.0);
+  EXPECT_DOUBLE_EQ(config.canonical_conflict_maximum_speed_difference_mps,
+                   3.0);
+  EXPECT_DOUBLE_EQ(config.canonical_conflict_maximum_course_difference_rad,
+                   0.2617993877991494);
+  EXPECT_EQ(
+      config.canonical_conflict_minimum_age_difference_iterations, 5U);
   EXPECT_EQ(config.bootstrap_minimum_samples, 5U);
   EXPECT_EQ(config.bootstrap_maximum_samples, 64U);
   EXPECT_DOUBLE_EQ(config.bootstrap_minimum_span_s, 0.30);
@@ -137,14 +161,47 @@ TEST(CvtrTrackerTest, RejectsInvalidConfigurationAndMeasurements) {
   config.bootstrap_maximum_speed_mps = 0.0;
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
-  config.canonical_reportability_required_quality_hits = 0U;
+  config.canonical_reportability_history_frames = 0U;
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
-  config.canonical_reportability_partial_support_minimum_point_count = 31U;
+  config.canonical_reportability_motion_minimum_samples = 13U;
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
   config = CvtrTrackerConfig{};
   config
-      .canonical_reportability_partial_support_minimum_observed_area_m2 = 0.0;
+      .canonical_reportability_motion_maximum_sample_gap_s = 0.6;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_reportability_motion_minimum_speed_mps = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_reportability_motion_maximum_model_residual_m = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_reportability_strong_geometry_required_hits = 13U;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_reportability_strong_geometry_minimum_observed_area_m2 = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_reportability_strong_geometry_minimum_observed_span_m = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_conflict_maximum_center_distance_m = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_conflict_maximum_lateral_separation_m = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_conflict_minimum_speed_mps = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_conflict_maximum_speed_difference_mps = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_conflict_maximum_course_difference_rad = 0.0;
+  EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
+  config = CvtrTrackerConfig{};
+  config.canonical_conflict_minimum_age_difference_iterations = 0U;
   EXPECT_THROW((void)CvtrTracker{config}, std::invalid_argument);
 
   CvtrTracker tracker;
@@ -1132,89 +1189,332 @@ TEST(CvtrTrackerTest,
 }
 
 TEST(CvtrTrackerTest,
-     CanonicalReportabilityUsesExactQualityFormulaAndPermanentLatch) {
+     CanonicalReportabilityRejectsDenseStationarySmallGeometry) {
   auto config = CvtrTrackerConfig{};
   config.canonical_reportability_enabled = true;
-  config.mahalanobis_gate_squared = 100.0;
   CvtrTracker tracker(config);
 
-  const std::array<CvtrMeasurement, 10U> samples{{
-      measurement(0.0, 0.0, 0, 30U, 0.0, 0.0, 0.0),
-      measurement(0.1, 0.0, 0, 20U, 0.0, 2.0, 0.5),
-      measurement(0.2, 0.0, 0, 29U, 0.0, 1.0, 0.99),
-      measurement(0.3, 0.0, 0, 19U, 0.0, 100.0, 100.0),
-      measurement(0.4, 0.0, 0, 30U, 0.0, 0.0, 0.0),
-      measurement(0.5, 0.0, 0, 20U, 0.0, 1.0, 1.0),
-      measurement(0.6, 0.0, 0, 30U, 0.0, 0.0, 0.0),
-      measurement(0.7, 0.0, 0, 20U, 0.0, 2.0, 0.5),
-      measurement(0.8, 0.0, 0, 30U, 0.0, 0.0, 0.0),
-      measurement(0.9, 0.0, 0, 20U, 0.0, 1.0, 1.0),
-  }};
-  const std::array<std::size_t, 10U> expected_quality_hits{
-      1U, 2U, 2U, 2U, 3U, 4U, 5U, 6U, 7U, 8U};
+  for (std::size_t frame = 0U; frame < 60U; ++frame) {
+    const double jitter = (frame % 2U == 0U) ? 0.01 : -0.01;
+    tracker.step(
+        0.1 * static_cast<double>(frame),
+        {measurement(10.0 + jitter, -3.0 - jitter, 0, 60U, 0.0,
+                     1.0, 1.0)});
+  }
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_EQ(internal[0].lifecycle, TrackLifecycle::kConfirmed);
+  EXPECT_FALSE(internal[0].reportable);
+  EXPECT_EQ(internal[0].reportability_quality_hits, 0U);
+  EXPECT_EQ(internal[0].reportability_motion_consecutive_fits, 0U);
+  EXPECT_TRUE(tracker.estimates(true).empty());
+}
 
-  for (std::size_t index = 0U; index < samples.size(); ++index) {
-    const auto stats =
-        tracker.step(0.1 * static_cast<double>(index), {samples[index]});
-    const auto internal = tracker.estimates(false);
-    ASSERT_EQ(internal.size(), 1U);
-    EXPECT_EQ(internal[0].reportability_quality_hits,
-              expected_quality_hits[index]);
-    EXPECT_EQ(internal[0].reportable, index + 1U == samples.size());
-    if (stats.confirmed_tracks == 1U && index + 1U < samples.size()) {
-      EXPECT_TRUE(tracker.estimates(true).empty());
-      EXPECT_TRUE(
-          tracker.predicted_estimates(0.1 * static_cast<double>(index), true)
-              .empty());
-    }
+TEST(CvtrTrackerTest, CanonicalReportabilityAdmitsSparseConsistentMapMotion) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  CvtrTracker tracker(config);
+
+  for (std::size_t frame = 0U; frame < 9U; ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    tracker.step(stamp,
+                 {measurement(12.0 * stamp, 4.0, 0,
+                              static_cast<std::uint32_t>(3U + frame % 6U), 0.0,
+                              0.2, 0.1)});
   }
 
-  ASSERT_EQ(tracker.estimates(true).size(), 1U);
-  ASSERT_EQ(tracker.predicted_estimates(1.0, true).size(), 1U);
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_EQ(internal[0].lifecycle, TrackLifecycle::kConfirmed);
+  EXPECT_TRUE(internal[0].reportable);
+  EXPECT_EQ(internal[0].reportability_quality_hits, 0U);
+  EXPECT_EQ(internal[0].reportability_motion_consecutive_fits,
+            config.canonical_reportability_motion_required_consecutive_fits);
+  EXPECT_NEAR(internal[0].reportability_motion_speed_mps, 12.0, 1.0e-10);
 
-  // Reportability is a permanent per-track latch. Low-quality associations
-  // and misses do not revoke it or alter the paper M/N bookkeeping.
-  tracker.step(1.0, {measurement(1.0, 0.0, 0, 1U)});
-  tracker.step(1.1, {});
-  const auto latched = tracker.estimates(false);
-  ASSERT_EQ(latched.size(), 1U);
-  EXPECT_TRUE(latched[0].reportable);
-  EXPECT_EQ(latched[0].reportability_quality_hits, 8U);
+  ASSERT_EQ(tracker.estimates(true).size(), 1U);
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalReportabilityRequiresCurrentFrameMotionSupportForEachFit) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  config.canonical_reportability_motion_minimum_samples = 6U;
+  CvtrTracker tracker(config);
+
+  for (std::size_t frame = 0U; frame < 6U; ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    tracker.step(
+        stamp, {measurement(12.0 * stamp, 4.0, 0, 3U, 0.0, 0.2, 0.1)});
+  }
+  auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_FALSE(internal[0].reportable);
+  EXPECT_EQ(internal[0].reportability_motion_consecutive_fits, 1U);
+
+  tracker.step(0.6, {measurement(7.2, 4.0, 0, 2U, 0.0, 0.2, 0.1)});
+  internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_FALSE(internal[0].reportable);
+  EXPECT_EQ(internal[0].reportability_motion_consecutive_fits, 0U);
+
+  tracker.step(0.7, {measurement(8.4, 4.0, 0, 3U, 0.0, 0.2, 0.1)});
+  internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_FALSE(internal[0].reportable);
+  EXPECT_EQ(internal[0].reportability_motion_consecutive_fits, 1U);
+
+  tracker.step(0.8, {measurement(9.6, 4.0, 0, 3U, 0.0, 0.2, 0.1)});
+  EXPECT_EQ(tracker.estimates(true).size(), 1U);
+}
+
+TEST(CvtrTrackerTest, CanonicalReportabilityAdmitsStoppedVehicleScaleGeometry) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  CvtrTracker tracker(config);
+
+  for (std::size_t frame = 0U; frame < 8U; ++frame) {
+    tracker.step(0.1 * static_cast<double>(frame),
+                 {measurement(6.0, -2.0, 0, 20U, 0.0, 2.0, 0.8)});
+  }
+
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_EQ(internal[0].lifecycle, TrackLifecycle::kConfirmed);
+  EXPECT_TRUE(internal[0].reportable);
+  EXPECT_EQ(internal[0].reportability_quality_hits, 8U);
+  EXPECT_EQ(internal[0].reportability_motion_consecutive_fits, 0U);
   EXPECT_EQ(tracker.estimates(true).size(), 1U);
 }
 
 TEST(CvtrTrackerTest,
-     CanonicalReportabilityHasNoTrackCountLimitForFourQualityTargets) {
+     CanonicalReportabilityUsesRollingGeometryWindowNotLifetimeHits) {
   auto config = CvtrTrackerConfig{};
   config.canonical_reportability_enabled = true;
+  CvtrTracker tracker(config);
+
+  for (std::size_t frame = 0U; frame < 60U; ++frame) {
+    const bool strong = frame % 2U == 0U;
+    tracker.step(0.1 * static_cast<double>(frame),
+                 {measurement(8.0, 1.0, 0, 20U, 0.0, strong ? 2.0 : 0.3,
+                              strong ? 0.8 : 0.2)});
+  }
+
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_FALSE(internal[0].reportable);
+  EXPECT_LE(internal[0].reportability_quality_hits, 6U);
+  EXPECT_TRUE(tracker.estimates(true).empty());
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalReportabilityRejectsFastInconsistentPositionHops) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  config.mahalanobis_gate_squared = 1000.0;
+  CvtrTracker tracker(config);
+  const std::array<double, 12U> offsets{0.0,  2.0, -2.0, 2.5, -2.5, 2.0,
+                                        -2.0, 2.5, -2.5, 2.0, -2.0, 0.0};
+
+  for (std::size_t frame = 0U; frame < offsets.size(); ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    tracker.step(stamp, {measurement(10.0 * stamp, offsets[frame], 0, 3U, 0.0,
+                                     0.2, 0.1)});
+  }
+
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_FALSE(internal[0].reportable);
+  EXPECT_EQ(internal[0].reportability_motion_consecutive_fits, 0U);
+  EXPECT_TRUE(tracker.estimates(true).empty());
+}
+
+TEST(CvtrTrackerTest, CanonicalReportabilityLatchSurvivesTargetSlowingToZero) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  CvtrTracker tracker(config);
+
+  double position = 0.0;
+  for (std::size_t frame = 0U; frame < 9U; ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    position = 4.0 * stamp;
+    tracker.step(stamp, {measurement(position, 0.0, 0, 3U, 0.0, 0.2, 0.1)});
+  }
+  ASSERT_EQ(tracker.estimates(true).size(), 1U);
+
+  for (std::size_t frame = 9U; frame < 20U; ++frame) {
+    tracker.step(0.1 * static_cast<double>(frame),
+                 {measurement(position, 0.0, 0, 3U, 0.0, 0.2, 0.1)});
+    ASSERT_EQ(tracker.estimates(true).size(), 1U);
+  }
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_TRUE(internal[0].reportable);
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalReportabilityLatchSurvivesMissesThenResetsOnRebirth) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  CvtrTracker tracker(config);
+
+  for (std::size_t frame = 0U; frame < 8U; ++frame) {
+    tracker.step(0.1 * static_cast<double>(frame),
+                 {measurement(6.0, -2.0, 0, 20U, 0.0, 2.0, 0.8)});
+  }
+  auto canonical = tracker.estimates(true);
+  ASSERT_EQ(canonical.size(), 1U);
+  EXPECT_EQ(canonical[0].id, 1U);
+
+  for (std::size_t miss = 0U; miss < 15U; ++miss) {
+    tracker.step(0.8 + 0.1 * static_cast<double>(miss), {});
+    canonical = tracker.estimates(true);
+    ASSERT_EQ(canonical.size(), 1U);
+    EXPECT_EQ(canonical[0].id, 1U);
+  }
+
+  const auto deletion = tracker.step(2.3, {});
+  ASSERT_EQ(deletion.deleted_track_ids.size(), 1U);
+  EXPECT_EQ(deletion.deleted_track_ids[0], 1U);
+  EXPECT_TRUE(tracker.estimates(true).empty());
+
+  const auto rebirth = tracker.step(
+      2.4, {measurement(6.0, -2.0, 0, 20U, 0.0, 2.0, 0.8)});
+  ASSERT_EQ(rebirth.created_track_ids.size(), 1U);
+  EXPECT_EQ(rebirth.created_track_ids[0], 2U);
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 1U);
+  EXPECT_FALSE(internal[0].reportable);
+  EXPECT_TRUE(tracker.estimates(true).empty());
+}
+
+TEST(CvtrTrackerTest, CanonicalReportabilityKeepsParallelSameSpeedTargets) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  config.canonical_conflict_suppression_enabled = true;
+  CvtrTracker tracker(config);
+
+  for (std::size_t frame = 0U; frame < 9U; ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    tracker.step(stamp,
+                 {
+                     measurement(12.0 * stamp, 0.0, 0, 3U, 0.0, 0.2, 0.1),
+                     measurement(12.0 * stamp, 2.2, 1, 3U, 0.0, 0.2, 0.1),
+                 });
+  }
+
+  const auto canonical = tracker.estimates(true);
+  ASSERT_EQ(canonical.size(), 2U);
+  EXPECT_LT(std::abs(canonical[0].y - canonical[1].y), 3.0);
+  EXPECT_GT(std::abs(canonical[0].y - canonical[1].y), 1.5);
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalConflictSuppressesOldCoastWhenNearbyRebirthIsAdmitted) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  config.canonical_conflict_suppression_enabled = true;
+  config.mahalanobis_gate_squared = 0.05;
+  CvtrTracker tracker(config);
+
+  for (std::size_t frame = 0U; frame < 8U; ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    tracker.step(stamp,
+                 {measurement(4.0 * stamp, 0.0, 0, 20U, 0.0, 2.0,
+                              0.8)});
+  }
+  ASSERT_EQ(tracker.estimates(true).size(), 1U);
+
+  for (std::size_t frame = 8U; frame < 16U; ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    tracker.step(stamp,
+                 {measurement(4.0 * stamp + 2.2, 0.0, 1, 20U, 0.0,
+                              2.0, 0.8)});
+  }
+
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 2U);
+  EXPECT_TRUE(internal[0].reportable);
+  EXPECT_TRUE(internal[1].reportable);
+  EXPECT_GT(internal[0].age_iterations, internal[1].age_iterations);
+  EXPECT_FALSE(internal[0].associated_this_iteration);
+  EXPECT_TRUE(internal[1].associated_this_iteration);
+
+  const auto canonical = tracker.estimates(true);
+  ASSERT_EQ(canonical.size(), 1U);
+  EXPECT_EQ(canonical[0].id, internal[1].id);
+  EXPECT_EQ(tracker.predicted_estimates(1.5, true).size(), 1U);
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalConflictKeepsLaterParallelTargetOutsidePhysicalWidth) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  config.canonical_conflict_suppression_enabled = true;
+  config.mahalanobis_gate_squared = 0.05;
+  CvtrTracker tracker(config);
+
+  for (std::size_t frame = 0U; frame < 8U; ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    tracker.step(stamp,
+                 {measurement(4.0 * stamp, 0.0, 0, 20U, 0.0, 2.0,
+                              0.8)});
+  }
+  for (std::size_t frame = 8U; frame < 16U; ++frame) {
+    const double stamp = 0.1 * static_cast<double>(frame);
+    tracker.step(
+        stamp,
+        {
+            measurement(4.0 * stamp, 0.0, 0, 20U, 0.0, 2.0, 0.8),
+            measurement(4.0 * stamp, 2.2, 1, 20U, 0.0, 2.0, 0.8),
+        });
+  }
+
+  const auto internal = tracker.estimates(false);
+  ASSERT_EQ(internal.size(), 2U);
+  EXPECT_GE(
+      std::max(internal[0].age_iterations, internal[1].age_iterations) -
+          std::min(internal[0].age_iterations, internal[1].age_iterations),
+      config.canonical_conflict_minimum_age_difference_iterations);
+  const auto canonical = tracker.estimates(true);
+  ASSERT_EQ(canonical.size(), 2U);
+  EXPECT_NEAR(std::abs(canonical[0].y - canonical[1].y), 2.2, 1.0e-6);
+}
+
+TEST(CvtrTrackerTest,
+     CanonicalReportabilityHasNoTrackCountLimitForTwentyMovingTargets) {
+  auto config = CvtrTrackerConfig{};
+  config.canonical_reportability_enabled = true;
+  config.canonical_conflict_suppression_enabled = true;
   config.mahalanobis_gate_squared = 100.0;
   CvtrTracker tracker(config);
 
   CvtrStepStats final_stats;
-  for (std::size_t frame = 0U; frame < 8U; ++frame) {
+  for (std::size_t frame = 0U; frame < 9U; ++frame) {
     std::vector<CvtrMeasurement> measurements;
-    measurements.reserve(4U);
-    for (std::size_t target = 0U; target < 4U; ++target) {
+    measurements.reserve(20U);
+    for (std::size_t target = 0U; target < 20U; ++target) {
       measurements.push_back(measurement(
           20.0 * static_cast<double>(target) +
               0.5 * static_cast<double>(frame),
           5.0 * static_cast<double>(target),
-          static_cast<std::int32_t>(target), 30U));
+          static_cast<std::int32_t>(target),
+          3U, 0.0, 0.2, 0.1));
     }
     final_stats =
         tracker.step(0.1 * static_cast<double>(frame), measurements);
   }
 
-  EXPECT_EQ(final_stats.confirmed_tracks, 4U);
+  EXPECT_EQ(final_stats.confirmed_tracks, 20U);
   const auto internal = tracker.estimates(false);
   const auto canonical = tracker.estimates(true);
   const auto prediction = tracker.predicted_estimates(0.8, true);
-  ASSERT_EQ(internal.size(), 4U);
-  ASSERT_EQ(canonical.size(), 4U);
-  ASSERT_EQ(prediction.size(), 4U);
+  ASSERT_EQ(internal.size(), 20U);
+  ASSERT_EQ(canonical.size(), 20U);
+  ASSERT_EQ(prediction.size(), 20U);
   for (const auto &track : internal) {
     EXPECT_TRUE(track.reportable);
-    EXPECT_EQ(track.reportability_quality_hits, 8U);
+    EXPECT_EQ(track.reportability_quality_hits, 0U);
   }
 }
 

@@ -182,13 +182,19 @@ def test_safe_sealed_stage_b_contract_is_formal_and_exact() -> None:
 
 def test_profiles_explicitly_bind_their_temporal_wire() -> None:
     assert STAGE_B_CONTRACT_PROFILES
-    assert STAGE_B_CONTRACT_PROFILES[
-        "online-scan-end5-v1"
-    ].temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+    scan_end_profiles = {
+        "online-scan-end5-v1",
+        "motion-guard-raw5-v4",
+    }
+    assert {
+        name
+        for name, profile in STAGE_B_CONTRACT_PROFILES.items()
+        if profile.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+    } == scan_end_profiles
     assert {
         profile.temporal_contract
         for name, profile in STAGE_B_CONTRACT_PROFILES.items()
-        if name != "online-scan-end5-v1"
+        if name not in scan_end_profiles
     } == {LEGACY_TEMPORAL_CONTRACT}
 
 

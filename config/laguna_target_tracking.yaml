@@ -58,19 +58,46 @@ laguna_target_tracking:
       confirmation_hits: 6
       elimination_hits: 5
 
-      # Laguna-only canonical-output quality latch. This does not change the
+      # Laguna-only canonical-output admission latch. This does not change the
       # paper M/N lifecycle, association, EKF update, or track deletion.
-      # all_tracks and internal confirmed-track diagnostics retain every
-      # internal track; only canonical confirmed/prediction publication waits
-      # for eight truth-free Stage B support hits. Once reached, reportability
-      # remains latched for that track lifetime. The policy has no vehicle
-      # count cap and consumes neither CVTR course nor Stage B body heading.
+      # all_tracks retains every internal track. Canonical publication waits
+      # for either consistent map-frame motion or repeated vehicle-scale
+      # geometry. The geometry path preserves stopped/slow obstacle recall;
+      # the motion path preserves sparse moving-vehicle recall. Once admitted,
+      # a track remains admitted for its lifetime. Motion pair spacing and the
+      # physical maximum speed reuse bootstrap_minimum_dt_s and
+      # bootstrap_maximum_speed_mps below. This policy has no vehicle count cap
+      # and consumes neither ego-relative speed, CVTR course, Stage B body
+      # heading, transponder identity, nor ground truth.
       canonical_reportability:
         enabled: true
-        required_quality_hits: 8
-        full_support_minimum_point_count: 30
-        partial_support_minimum_point_count: 20
-        partial_support_minimum_observed_area_m2: 1.0
+        history_frames: 12
+        motion:
+          minimum_point_count: 3
+          minimum_samples: 8
+          minimum_span_s: 0.5
+          maximum_sample_gap_s: 0.2
+          minimum_speed_mps: 2.0
+          maximum_model_residual_m: 1.25
+          required_consecutive_fits: 2
+        strong_geometry:
+          required_hits: 8
+          minimum_point_count: 20
+          minimum_observed_area_m2: 1.5
+          minimum_observed_span_m: 2.0
+
+      # Canonical-output-only conflict resolution for an old coasting track
+      # and a later rebirth of the same physical return. Internal tracks and
+      # the all_tracks debug topic remain untouched. There is no target-count
+      # cap: co-born nearby tracks and all spatially distinct tracks remain.
+      canonical_conflict_suppression:
+        enabled: true
+        maximum_center_distance_m: 2.25
+        maximum_lateral_separation_m: 1.8
+        minimum_speed_mps: 2.0
+        maximum_speed_difference_mps: 3.0
+        maximum_course_difference_rad: 0.2617993877991494
+        minimum_age_difference_iterations: 5
 
       # The paper omits initialization covariance and birth kinematics. These
       # are disclosed, truth-independent project choices. Speed/course use a
@@ -177,9 +204,9 @@ laguna_target_tracking:
       markers_topic: /lidar_detection/tracked_vehicle_markers
 
       # Foxglove-only low-latency view. It is published on every Stage B frame
-      # from tracks associated in that same frame, including tentative tracks
-      # from their first hit. It never consumes transponder/reference truth and
-      # never changes canonical confirmed/all outputs or the M/N lifecycle.
+      # from canonical confirmed/reportable tracks associated in that same
+      # frame. It never consumes transponder/reference truth and never changes
+      # canonical confirmed/all outputs or the M/N lifecycle.
       low_latency_tracks_topic: /lidar_detection/tracked_vehicles_low_latency
       low_latency_markers_topic: /lidar_detection/tracked_vehicle_low_latency_markers
 

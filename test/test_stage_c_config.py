@@ -62,10 +62,33 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     }
     assert tracker["canonical_reportability"] == {
         "enabled": True,
-        "required_quality_hits": 8,
-        "full_support_minimum_point_count": 30,
-        "partial_support_minimum_point_count": 20,
-        "partial_support_minimum_observed_area_m2": pytest.approx(1.0),
+        "history_frames": 12,
+        "motion": {
+            "minimum_point_count": 3,
+            "minimum_samples": 8,
+            "minimum_span_s": pytest.approx(0.5),
+            "maximum_sample_gap_s": pytest.approx(0.2),
+            "minimum_speed_mps": pytest.approx(2.0),
+            "maximum_model_residual_m": pytest.approx(1.25),
+            "required_consecutive_fits": 2,
+        },
+        "strong_geometry": {
+            "required_hits": 8,
+            "minimum_point_count": 20,
+            "minimum_observed_area_m2": pytest.approx(1.5),
+            "minimum_observed_span_m": pytest.approx(2.0),
+        },
+    }
+    assert tracker["canonical_conflict_suppression"] == {
+        "enabled": True,
+        "maximum_center_distance_m": pytest.approx(2.25),
+        "maximum_lateral_separation_m": pytest.approx(1.8),
+        "minimum_speed_mps": pytest.approx(2.0),
+        "maximum_speed_difference_mps": pytest.approx(3.0),
+        "maximum_course_difference_rad": pytest.approx(
+            0.2617993877991494
+        ),
+        "minimum_age_difference_iterations": 5,
     }
     assert tracker["bootstrap_minimum_samples"] == 5
     assert tracker["bootstrap_maximum_samples"] >= 5
@@ -88,18 +111,57 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
         "tracker.association_cost.covariance_log_determinant_weight",
         "tracker.association_cost.miss_cost_per_iteration",
         "tracker.canonical_reportability.enabled",
-        "tracker.canonical_reportability.required_quality_hits",
+        "tracker.canonical_reportability.history_frames",
+        "tracker.canonical_reportability.motion.minimum_point_count",
+        "tracker.canonical_reportability.motion.minimum_samples",
+        "tracker.canonical_reportability.motion.minimum_span_s",
+        "tracker.canonical_reportability.motion.maximum_sample_gap_s",
+        "tracker.canonical_reportability.motion.minimum_speed_mps",
         (
-            "tracker.canonical_reportability."
-            "full_support_minimum_point_count"
+            "tracker.canonical_reportability.motion."
+            "maximum_model_residual_m"
         ),
         (
-            "tracker.canonical_reportability."
-            "partial_support_minimum_point_count"
+            "tracker.canonical_reportability.motion."
+            "required_consecutive_fits"
         ),
         (
-            "tracker.canonical_reportability."
-            "partial_support_minimum_observed_area_m2"
+            "tracker.canonical_reportability.strong_geometry."
+            "required_hits"
+        ),
+        (
+            "tracker.canonical_reportability.strong_geometry."
+            "minimum_point_count"
+        ),
+        (
+            "tracker.canonical_reportability.strong_geometry."
+            "minimum_observed_area_m2"
+        ),
+        (
+            "tracker.canonical_reportability.strong_geometry."
+            "minimum_observed_span_m"
+        ),
+        "tracker.canonical_conflict_suppression.enabled",
+        (
+            "tracker.canonical_conflict_suppression."
+            "maximum_center_distance_m"
+        ),
+        (
+            "tracker.canonical_conflict_suppression."
+            "maximum_lateral_separation_m"
+        ),
+        "tracker.canonical_conflict_suppression.minimum_speed_mps",
+        (
+            "tracker.canonical_conflict_suppression."
+            "maximum_speed_difference_mps"
+        ),
+        (
+            "tracker.canonical_conflict_suppression."
+            "maximum_course_difference_rad"
+        ),
+        (
+            "tracker.canonical_conflict_suppression."
+            "minimum_age_difference_iterations"
         ),
         "tracker.bootstrap_maximum_model_residual_m",
     }.issubset(declared)
@@ -127,12 +189,41 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
         in node_source
     )
     assert (
-        "canonical_reportability_quality_hit_contract(tracker_->config())"
+        "canonical_reportability_contract(tracker_->config())"
         in node_source
     )
     assert (
-        "POINTS_GE_30_OR_POINTS_GE_20_AND_OBSERVED_AREA_GE_1M2"
+        "MAP_MOTION_SPEED_GE_2"
         not in node_source
+    )
+    assert '"canonical_reportability_motion_frame", "MAP"' in node_source
+    assert (
+        '"canonical_reportability_relative_speed_used", "false"'
+        in node_source
+    )
+    assert (
+        '"canonical_reportability_motion_minimum_pair_dt_s"' in node_source
+    )
+    assert (
+        '"canonical_reportability_motion_maximum_speed_mps"' in node_source
+    )
+    assert '"SHARED_EXPLICIT_BOOTSTRAP_CONFIG"' in node_source
+    assert (
+        '"canonical_conflict_suppression_track_count_limited",'
+        in node_source
+    )
+    assert (
+        '"canonical_conflict_suppression_truth_assisted",' in node_source
+    )
+    assert (
+        '"MOTION_ALIGNED_PHYSICAL_OVERLAP_WITH_AGE_IMBALANCE_KEEP_STRONGER_EVIDENCE"'
+        in node_source
+    )
+    assert '"canonical_conflict_suppression_course_used", "true"' in (
+        node_source
+    )
+    assert (
+        '"canonical_conflict_suppression_body_heading_used",' in node_source
     )
 
 
@@ -250,12 +341,12 @@ def test_canonical_and_debug_output_topics_have_separate_contracts(
     )
     assert '"canonical_output_lifecycle",' in node_source
     assert '"CONFIRMED_AND_REPORTABLE"' in node_source
-    assert "select_low_latency_tracks(all_tracks)" in node_source
+    assert "select_low_latency_tracks(confirmed_tracks)" in node_source
     assert "track.associated_this_iteration" in node_source
     assert '"low_latency_ui_only", "true"' in node_source
     assert '"low_latency_truth_assisted", "false"' in node_source
     assert (
-        '"low_latency_fresh", "associated-current-frame"' in node_source
+        '"confirmed-reportable-associated-current-frame"' in node_source
     )
     assert parameters["selection"]["primary_mode"] == "disabled"
     assert '"primary_truth_assisted", "false"' in node_source

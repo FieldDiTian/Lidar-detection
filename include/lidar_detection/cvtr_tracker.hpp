@@ -83,26 +83,49 @@ struct CvtrTrackerConfig {
   std::size_t elimination_hits{5U};
 
   // Optional project extension for canonical publication only. Internal
-  // association, EKF, M/N confirmation, and deletion remain unchanged.
-  // A measurement contributes one quality hit when
+  // association, EKF, paper M/N confirmation, and deletion remain unchanged.
+  // A confirmed track becomes reportable through either:
   //
-  //   point_count >= full_support_minimum_point_count
-  //   OR
-  //   (point_count >= partial_support_minimum_point_count
-  //    AND observed_length_m * observed_width_m
-  //        >= partial_support_minimum_observed_area_m2).
+  //  * a robust, contiguous constant-velocity fit to recent map-frame x/y
+  //    measurements; or
+  //  * repeated vehicle-scale observed geometry in the same rolling frame
+  //    window, which preserves stopped/slow obstacle recall.
   //
-  // Once a track accumulates required_quality_hits it is permanently
-  // reportable for the remainder of that track's lifetime. There is no track
-  // count cap and no body-heading, course, class, or truth input.
+  // The motion path deliberately uses map-frame absolute motion, not
+  // ego-relative speed. Pair spacing and the physical maximum speed reuse the
+  // explicitly configured bootstrap_minimum_dt_s and
+  // bootstrap_maximum_speed_mps bounds. Once either path succeeds,
+  // reportability remains latched for the track lifetime. There is no
+  // track-count cap and no body-heading, course, class, transponder, or truth
+  // input.
   bool canonical_reportability_enabled{false};
-  std::size_t canonical_reportability_required_quality_hits{8U};
-  std::size_t
-      canonical_reportability_full_support_minimum_point_count{30U};
-  std::size_t
-      canonical_reportability_partial_support_minimum_point_count{20U};
-  double
-      canonical_reportability_partial_support_minimum_observed_area_m2{1.0};
+  std::size_t canonical_reportability_history_frames{12U};
+  std::size_t canonical_reportability_motion_minimum_point_count{3U};
+  std::size_t canonical_reportability_motion_minimum_samples{8U};
+  double canonical_reportability_motion_minimum_span_s{0.5};
+  double canonical_reportability_motion_maximum_sample_gap_s{0.2};
+  double canonical_reportability_motion_minimum_speed_mps{2.0};
+  double canonical_reportability_motion_maximum_model_residual_m{1.25};
+  std::size_t canonical_reportability_motion_required_consecutive_fits{2U};
+  std::size_t canonical_reportability_strong_geometry_required_hits{8U};
+  std::size_t canonical_reportability_strong_geometry_minimum_point_count{20U};
+  double canonical_reportability_strong_geometry_minimum_observed_area_m2{1.5};
+  double canonical_reportability_strong_geometry_minimum_observed_span_m{2.0};
+
+  // Canonical-output-only physical conflict suppression. It never deletes an
+  // internal track or limits the number of spatially distinct tracks. Two
+  // confirmed/reportable tracks conflict only when their centers and speeds
+  // are nearly identical and their ages differ enough to identify an old
+  // coasting hypothesis plus a later rebirth. Co-born nearby tracks are
+  // deliberately retained.
+  bool canonical_conflict_suppression_enabled{false};
+  double canonical_conflict_maximum_center_distance_m{2.25};
+  double canonical_conflict_maximum_lateral_separation_m{1.8};
+  double canonical_conflict_minimum_speed_mps{2.0};
+  double canonical_conflict_maximum_speed_difference_mps{3.0};
+  double canonical_conflict_maximum_course_difference_rad{
+      0.2617993877991494};
+  std::size_t canonical_conflict_minimum_age_difference_iterations{5U};
 
   // The paper does not publish its initialization covariance. These values
   // are therefore explicit Laguna project parameters, not paper constants.
@@ -156,7 +179,12 @@ struct CvtrTrackEstimate {
   bool associated_this_iteration{false};
   std::int32_t source_index{-1};
   double innovation_squared{0.0};
+  // Number of strong-geometry hits remaining in the rolling reportability
+  // frame window. Retained under the historical field name for debug-wire
+  // compatibility; it is no longer a lifetime accumulator.
   std::size_t reportability_quality_hits{0U};
+  std::size_t reportability_motion_consecutive_fits{0U};
+  double reportability_motion_speed_mps{0.0};
   bool reportable{true};
 };
 
@@ -247,6 +275,15 @@ class CvtrTracker {
       double y{0.0};
     };
 
+    struct ReportabilityObservation {
+      std::int64_t stamp_ns{0};
+      double x{0.0};
+      double y{0.0};
+      bool associated{false};
+      bool motion_support{false};
+      bool strong_geometry_support{false};
+    };
+
     std::uint32_t id{0U};
     TrackLifecycle lifecycle{TrackLifecycle::kTentative};
     std::int64_t stamp_ns{0};
@@ -261,7 +298,10 @@ class CvtrTracker {
     bool associated_this_iteration{false};
     std::int32_t source_index{-1};
     double innovation_squared{0.0};
+    std::deque<ReportabilityObservation> reportability_history;
     std::size_t reportability_quality_hits{0U};
+    std::size_t reportability_motion_consecutive_fits{0U};
+    double reportability_motion_speed_mps{0.0};
     bool reportable{true};
   };
 
@@ -282,9 +322,11 @@ class CvtrTracker {
   [[nodiscard]] double measurement_update_noise_scale(
       const CvtrMeasurement &measurement) const;
   [[nodiscard]] bool
-  is_reportability_quality_hit(const CvtrMeasurement &measurement) const;
-  void update_reportability(Track &track,
-                            const CvtrMeasurement &measurement) const;
+  is_strong_geometry_support(const CvtrMeasurement &measurement) const;
+  [[nodiscard]] std::optional<double>
+  reportability_motion_fit_speed(const Track &track) const;
+  void update_reportability(Track &track, std::int64_t observation_stamp_ns,
+                            const CvtrMeasurement *measurement) const;
   void update_track(Track &track, const CvtrMeasurement &measurement,
                     double innovation_squared) const;
   bool try_initialize_kinematics(Track &track) const;
@@ -293,6 +335,9 @@ class CvtrTracker {
   Track make_track(std::int64_t stamp_ns,
                    const CvtrMeasurement &measurement);
   CvtrTrackEstimate make_estimate(const Track &track) const;
+  [[nodiscard]] std::vector<CvtrTrackEstimate>
+  suppress_canonical_conflicts(
+      std::vector<CvtrTrackEstimate> candidates) const;
 
   CvtrTrackerConfig config_;
   Covariance process_noise_{Covariance::Zero()};

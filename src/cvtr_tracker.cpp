@@ -162,22 +162,52 @@ void CvtrTracker::validate_config() const {
     throw std::invalid_argument(
         "elimination hits must be lower than confirmation hits");
   }
-  if (config_.canonical_reportability_required_quality_hits == 0U ||
+  if (config_.canonical_reportability_history_frames == 0U ||
       config_
-              .canonical_reportability_full_support_minimum_point_count ==
+              .canonical_reportability_motion_minimum_point_count ==
           0U ||
       config_
-              .canonical_reportability_partial_support_minimum_point_count ==
-          0U ||
+              .canonical_reportability_motion_minimum_samples < 5U ||
       config_
-              .canonical_reportability_partial_support_minimum_point_count >
+              .canonical_reportability_motion_minimum_samples >
           config_
-              .canonical_reportability_full_support_minimum_point_count ||
+              .canonical_reportability_history_frames ||
       !finite_positive(
           config_
-              .canonical_reportability_partial_support_minimum_observed_area_m2)) {
+              .canonical_reportability_motion_minimum_span_s) ||
+      !finite_positive(
+          config_.canonical_reportability_motion_maximum_sample_gap_s) ||
+      config_.canonical_reportability_motion_maximum_sample_gap_s >
+          config_.canonical_reportability_motion_minimum_span_s ||
+      !finite_positive(
+          config_.canonical_reportability_motion_minimum_speed_mps) ||
+      !finite_positive(
+          config_.canonical_reportability_motion_maximum_model_residual_m) ||
+      config_.canonical_reportability_motion_required_consecutive_fits == 0U ||
+      config_.canonical_reportability_strong_geometry_required_hits == 0U ||
+      config_.canonical_reportability_strong_geometry_required_hits >
+          config_.canonical_reportability_history_frames ||
+      config_.canonical_reportability_strong_geometry_minimum_point_count ==
+          0U ||
+      !finite_positive(
+          config_
+              .canonical_reportability_strong_geometry_minimum_observed_area_m2) ||
+      !finite_positive(
+          config_
+              .canonical_reportability_strong_geometry_minimum_observed_span_m) ||
+      !finite_positive(
+          config_.canonical_conflict_maximum_center_distance_m) ||
+      !finite_positive(
+          config_.canonical_conflict_maximum_lateral_separation_m) ||
+      !finite_positive(config_.canonical_conflict_minimum_speed_mps) ||
+      !finite_positive(
+          config_.canonical_conflict_maximum_speed_difference_mps) ||
+      !finite_positive(
+          config_.canonical_conflict_maximum_course_difference_rad) ||
+      config_.canonical_conflict_minimum_age_difference_iterations == 0U) {
     throw std::invalid_argument(
-        "canonical reportability thresholds must be positive and ordered");
+        "canonical reportability and physical-conflict thresholds must be "
+        "finite, positive, and ordered");
   }
   if (!std::isfinite(config_.initial_speed_mps) ||
       config_.initial_speed_mps < 0.0 ||
@@ -402,42 +432,166 @@ double CvtrTracker::measurement_update_noise_scale(
                     config_.point_count_maximum_noise_scale);
 }
 
-bool CvtrTracker::is_reportability_quality_hit(
+bool CvtrTracker::is_strong_geometry_support(
     const CvtrMeasurement &measurement) const {
-  if (static_cast<std::size_t>(measurement.point_count) >=
-      config_
-          .canonical_reportability_full_support_minimum_point_count) {
-    return true;
-  }
   if (static_cast<std::size_t>(measurement.point_count) <
       config_
-          .canonical_reportability_partial_support_minimum_point_count) {
+          .canonical_reportability_strong_geometry_minimum_point_count) {
     return false;
   }
   const double observed_area_m2 =
       measurement.observed_length_m * measurement.observed_width_m;
+  const double observed_span_m =
+      std::max(measurement.observed_length_m, measurement.observed_width_m);
   return std::isfinite(observed_area_m2) &&
          observed_area_m2 >=
          config_
-             .canonical_reportability_partial_support_minimum_observed_area_m2;
+             .canonical_reportability_strong_geometry_minimum_observed_area_m2 &&
+         observed_span_m >=
+             config_
+                 .canonical_reportability_strong_geometry_minimum_observed_span_m;
+}
+
+std::optional<double>
+CvtrTracker::reportability_motion_fit_speed(const Track &track) const {
+  std::vector<const Track::ReportabilityObservation *> samples;
+  samples.reserve(track.reportability_history.size());
+  for (const auto &observation : track.reportability_history) {
+    if (observation.associated && observation.motion_support) {
+      samples.push_back(&observation);
+    }
+  }
+  if (samples.size() < config_.canonical_reportability_motion_minimum_samples) {
+    return std::nullopt;
+  }
+
+  const double span_s = seconds_from_nanoseconds(
+      elapsed_nanoseconds(samples.front()->stamp_ns, samples.back()->stamp_ns,
+                          "canonical reportability motion span"));
+  if (span_s < config_.canonical_reportability_motion_minimum_span_s) {
+    return std::nullopt;
+  }
+  for (std::size_t index = 1U; index < samples.size(); ++index) {
+    const double gap_s = seconds_from_nanoseconds(elapsed_nanoseconds(
+        samples[index - 1U]->stamp_ns, samples[index]->stamp_ns,
+        "canonical reportability motion gap"));
+    if (gap_s > config_.canonical_reportability_motion_maximum_sample_gap_s) {
+      return std::nullopt;
+    }
+  }
+
+  std::vector<double> x_slopes;
+  std::vector<double> y_slopes;
+  const std::size_t pair_count = samples.size() * (samples.size() - 1U) / 2U;
+  x_slopes.reserve(pair_count);
+  y_slopes.reserve(pair_count);
+  for (std::size_t first = 0U; first < samples.size(); ++first) {
+    for (std::size_t second = first + 1U; second < samples.size(); ++second) {
+      const double dt_s = seconds_from_nanoseconds(elapsed_nanoseconds(
+          samples[first]->stamp_ns, samples[second]->stamp_ns,
+          "canonical reportability motion pair"));
+      if (dt_s < config_.bootstrap_minimum_dt_s) {
+        continue;
+      }
+      x_slopes.push_back((samples[second]->x - samples[first]->x) / dt_s);
+      y_slopes.push_back((samples[second]->y - samples[first]->y) / dt_s);
+    }
+  }
+  if (x_slopes.empty()) {
+    return std::nullopt;
+  }
+
+  const double velocity_x = median(std::move(x_slopes));
+  const double velocity_y = median(std::move(y_slopes));
+  const auto reference_stamp_ns = samples.back()->stamp_ns;
+  std::vector<double> x_intercepts;
+  std::vector<double> y_intercepts;
+  x_intercepts.reserve(samples.size());
+  y_intercepts.reserve(samples.size());
+  for (const auto *sample : samples) {
+    const double relative_time_s = -seconds_from_nanoseconds(
+        elapsed_nanoseconds(sample->stamp_ns, reference_stamp_ns,
+                            "canonical reportability motion reference"));
+    x_intercepts.push_back(sample->x - velocity_x * relative_time_s);
+    y_intercepts.push_back(sample->y - velocity_y * relative_time_s);
+  }
+  const double reference_x = median(std::move(x_intercepts));
+  const double reference_y = median(std::move(y_intercepts));
+  for (const auto *sample : samples) {
+    const double relative_time_s = -seconds_from_nanoseconds(
+        elapsed_nanoseconds(sample->stamp_ns, reference_stamp_ns,
+                            "canonical reportability motion residual"));
+    const double residual_x =
+        sample->x - (reference_x + velocity_x * relative_time_s);
+    const double residual_y =
+        sample->y - (reference_y + velocity_y * relative_time_s);
+    if (std::hypot(residual_x, residual_y) >
+        config_.canonical_reportability_motion_maximum_model_residual_m) {
+      return std::nullopt;
+    }
+  }
+
+  const double speed_mps = std::hypot(velocity_x, velocity_y);
+  if (!std::isfinite(speed_mps) ||
+      speed_mps < config_.canonical_reportability_motion_minimum_speed_mps ||
+      speed_mps > config_.bootstrap_maximum_speed_mps) {
+    return std::nullopt;
+  }
+  return speed_mps;
 }
 
 void CvtrTracker::update_reportability(
-    Track &track, const CvtrMeasurement &measurement) const {
+    Track &track, std::int64_t observation_stamp_ns,
+    const CvtrMeasurement *measurement) const {
   if (!config_.canonical_reportability_enabled) {
     track.reportable = true;
     return;
   }
-  if (track.reportable ||
-      !is_reportability_quality_hit(measurement)) {
+
+  Track::ReportabilityObservation observation;
+  observation.stamp_ns = observation_stamp_ns;
+  if (measurement != nullptr) {
+    observation.x = measurement->x;
+    observation.y = measurement->y;
+    observation.associated = true;
+    observation.motion_support =
+        static_cast<std::size_t>(measurement->point_count) >=
+        config_.canonical_reportability_motion_minimum_point_count;
+    observation.strong_geometry_support =
+        is_strong_geometry_support(*measurement);
+  }
+  track.reportability_history.push_back(observation);
+  while (track.reportability_history.size() >
+         config_.canonical_reportability_history_frames) {
+    track.reportability_history.pop_front();
+  }
+  track.reportability_quality_hits = static_cast<std::size_t>(std::count_if(
+      track.reportability_history.begin(), track.reportability_history.end(),
+      [](const Track::ReportabilityObservation &item) {
+        return item.strong_geometry_support;
+      }));
+
+  if (measurement == nullptr || !observation.motion_support) {
+    track.reportability_motion_consecutive_fits = 0U;
+    track.reportability_motion_speed_mps = 0.0;
     return;
   }
-  if (track.reportability_quality_hits <
-      config_.canonical_reportability_required_quality_hits) {
-    ++track.reportability_quality_hits;
+
+  const auto motion_speed = reportability_motion_fit_speed(track);
+  if (motion_speed.has_value()) {
+    track.reportability_motion_speed_mps = *motion_speed;
+    if (track.reportability_motion_consecutive_fits <
+        config_.canonical_reportability_motion_required_consecutive_fits) {
+      ++track.reportability_motion_consecutive_fits;
+    }
+  } else {
+    track.reportability_motion_consecutive_fits = 0U;
+    track.reportability_motion_speed_mps = 0.0;
   }
   if (track.reportability_quality_hits >=
-      config_.canonical_reportability_required_quality_hits) {
+      config_.canonical_reportability_strong_geometry_required_hits ||
+      track.reportability_motion_consecutive_fits >=
+          config_.canonical_reportability_motion_required_consecutive_fits) {
     track.reportable = true;
   }
 }
@@ -685,7 +839,7 @@ CvtrTracker::Track CvtrTracker::make_track(
   track.associated_this_iteration = true;
   track.source_index = measurement.source_index;
   track.reportable = !config_.canonical_reportability_enabled;
-  update_reportability(track, measurement);
+  update_reportability(track, stamp_ns, &measurement);
   symmetrize_and_validate(track);
   return track;
 }
@@ -929,12 +1083,14 @@ CvtrStepStats CvtrTracker::step_nanoseconds(
       predict_track(track, measurement_stamps[measurement_index]);
       update_track(track, measurements[measurement_index],
                    innovations[track_index][measurement_index]);
-      update_reportability(track, measurements[measurement_index]);
+      update_reportability(track, measurement_stamps[measurement_index],
+                           &measurements[measurement_index]);
       predict_track(track, stamp_ns);
       ++track.total_hits;
       track.consecutive_misses = 0U;
     } else {
       predict_track(track, stamp_ns);
+      update_reportability(track, stamp_ns, nullptr);
       ++track.consecutive_misses;
     }
     ++track.age_iterations;
@@ -1033,8 +1189,99 @@ CvtrTrackEstimate CvtrTracker::make_estimate(const Track &track) const {
   estimate.innovation_squared = track.innovation_squared;
   estimate.reportability_quality_hits =
       track.reportability_quality_hits;
+  estimate.reportability_motion_consecutive_fits =
+      track.reportability_motion_consecutive_fits;
+  estimate.reportability_motion_speed_mps =
+      track.reportability_motion_speed_mps;
   estimate.reportable = track.reportable;
   return estimate;
+}
+
+std::vector<CvtrTrackEstimate> CvtrTracker::suppress_canonical_conflicts(
+    std::vector<CvtrTrackEstimate> candidates) const {
+  if (!config_.canonical_conflict_suppression_enabled ||
+      candidates.size() < 2U) {
+    return candidates;
+  }
+
+  const auto preferred = [](const CvtrTrackEstimate &first,
+                            const CvtrTrackEstimate &second) {
+    if (first.associated_this_iteration !=
+        second.associated_this_iteration) {
+      return first.associated_this_iteration;
+    }
+    if (first.consecutive_misses != second.consecutive_misses) {
+      return first.consecutive_misses < second.consecutive_misses;
+    }
+    if (first.total_hits != second.total_hits) {
+      return first.total_hits > second.total_hits;
+    }
+    if (first.age_iterations != second.age_iterations) {
+      return first.age_iterations > second.age_iterations;
+    }
+    return first.id < second.id;
+  };
+  std::stable_sort(candidates.begin(), candidates.end(), preferred);
+
+  const auto conflicts = [this](const CvtrTrackEstimate &first,
+                                const CvtrTrackEstimate &second) {
+    const auto older_age =
+        std::max(first.age_iterations, second.age_iterations);
+    const auto younger_age =
+        std::min(first.age_iterations, second.age_iterations);
+    if (older_age - younger_age <
+        config_.canonical_conflict_minimum_age_difference_iterations) {
+      return false;
+    }
+    if (std::min(first.speed_mps, second.speed_mps) <
+        config_.canonical_conflict_minimum_speed_mps) {
+      return false;
+    }
+    if (std::abs(first.speed_mps - second.speed_mps) >
+        config_.canonical_conflict_maximum_speed_difference_mps) {
+      return false;
+    }
+    const double course_difference =
+        std::abs(std::remainder(first.course_rad - second.course_rad,
+                                2.0 * kPi));
+    if (course_difference >
+        config_.canonical_conflict_maximum_course_difference_rad) {
+      return false;
+    }
+    const double delta_x = first.x - second.x;
+    const double delta_y = first.y - second.y;
+    if (std::hypot(delta_x, delta_y) >
+        config_.canonical_conflict_maximum_center_distance_m) {
+      return false;
+    }
+    const double mean_course = std::atan2(
+        std::sin(first.course_rad) + std::sin(second.course_rad),
+        std::cos(first.course_rad) + std::cos(second.course_rad));
+    const double lateral_separation =
+        std::abs(-std::sin(mean_course) * delta_x +
+                 std::cos(mean_course) * delta_y);
+    return lateral_separation <=
+           config_.canonical_conflict_maximum_lateral_separation_m;
+  };
+
+  std::vector<CvtrTrackEstimate> retained;
+  retained.reserve(candidates.size());
+  for (const auto &candidate : candidates) {
+    const bool conflicts_with_retained =
+        std::any_of(retained.begin(), retained.end(),
+                    [&candidate, &conflicts](const auto &existing) {
+                      return conflicts(candidate, existing);
+                    });
+    if (!conflicts_with_retained) {
+      retained.push_back(candidate);
+    }
+  }
+  std::sort(retained.begin(), retained.end(),
+            [](const CvtrTrackEstimate &first,
+               const CvtrTrackEstimate &second) {
+              return first.id < second.id;
+            });
+  return retained;
 }
 
 std::vector<CvtrTrackEstimate> CvtrTracker::estimates(
@@ -1049,7 +1296,8 @@ std::vector<CvtrTrackEstimate> CvtrTracker::estimates(
     }
     output.push_back(make_estimate(track));
   }
-  return output;
+  return confirmed_only ? suppress_canonical_conflicts(std::move(output))
+                        : output;
 }
 
 std::vector<CvtrTrackEstimate> CvtrTracker::predicted_estimates(
@@ -1077,7 +1325,8 @@ CvtrTracker::predicted_estimates_nanoseconds(
     predict_track(predicted, stamp_ns);
     output.push_back(make_estimate(predicted));
   }
-  return output;
+  return confirmed_only ? suppress_canonical_conflicts(std::move(output))
+                        : output;
 }
 
 void CvtrTracker::reset() {
