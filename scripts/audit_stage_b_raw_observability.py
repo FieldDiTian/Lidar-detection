@@ -25,11 +25,12 @@ The decoded bag can be 85+ GiB.  Requested stamps are split into bounded
 windows and each window is reached with ``rosbag2_py.SequentialReader.seek``.
 Stamps may be supplied directly with repeated ``--stamp-ns`` arguments or
 streamed from a Stage B output bag's detection headers.  No PCAP decoding is
-implemented here.  With Stage A deskew enabled, an output header is the
-integer midpoint of the synchronized triplet's adapter-admitted point capture
-interval, not any decoded cloud header.  This audit reconstructs that exact
-causal contract from decoded per-point relative timestamps; it never estimates
-a lag from target truth.
+implemented here.  Laguna's current Stage A deskew contract stamps an output
+at the end of the synchronized triplet's physical emitted-ray capture interval,
+not at any decoded cloud header.  This audit reconstructs that exact contract
+from the timestamp bounds of all finite adapter-emitted rays; it never
+estimates a lag from target truth.  The former scan-midpoint and no-deskew
+front-header contracts remain available only as explicit comparison modes.
 """
 
 from __future__ import annotations
@@ -185,7 +186,7 @@ class DecodedCloudMessage:
 
 @dataclass(frozen=True)
 class StageACloudTiming:
-    """Capture-time bounds of points admitted by the Stage A input adapter."""
+    """Adapter point count and physical emitted-ray capture-time bounds."""
 
     header_stamp_ns: int
     accepted_points: int
@@ -382,23 +383,19 @@ def _stage_a_cloud_timing(
     cloud: Any,
     *,
     minimum_existence_probability_uint8: int,
-    maximum_relative_time_ns: int,
 ) -> StageACloudTiming:
     """Reconstruct the point-time bounds consumed by ``EgoMotionDeskewer``.
 
-    Stage A forms these bounds *after* the perception-ws input adapter.  The
-    mask below therefore mirrors its finite-value, positive-depth,
-    non-zero-XYZ and SDK-existence gates.  The decoded Laguna contract is
-    causal: the header is the first emitted point time and accepted relative
-    timestamps must lie in ``[0, maximum_relative_time_ns]``.
+    The perception-ws adapter defines the physical scan interval from every
+    finite emitted-ray timestamp before applying its geometry, depth and
+    SDK-existence gates.  ``accepted_points`` still mirrors those gates, but
+    the returned extrema deliberately do not depend on scene content.
     """
 
     if not 0 <= minimum_existence_probability_uint8 <= 255:
         raise ValueError(
             "minimum_existence_probability_uint8 must be in [0, 255]"
         )
-    if maximum_relative_time_ns <= 0:
-        raise ValueError("maximum_relative_time_ns must be positive")
     if bool(cloud.is_bigendian):
         raise RuntimeError(
             "perception-ws Luminar output must be little-endian"
@@ -456,8 +453,9 @@ def _stage_a_cloud_timing(
         ),
         count=count,
     )
-    accepted = np.ones(count, dtype=bool)
-    for name in float64_names + float32_names:
+    finite_emitted_ray_timestamp = np.isfinite(view["timestamp"])
+    accepted = finite_emitted_ray_timestamp.copy()
+    for name in float32_names:
         accepted &= np.isfinite(view[name])
     accepted &= view["depth"] > 0.0
     accepted &= ~(
@@ -471,30 +469,22 @@ def _stage_a_cloud_timing(
     )
     accepted_count = int(np.count_nonzero(accepted))
     header_stamp_ns = ros_stamp_ns(cloud.header.stamp)
-    if not accepted_count:
+    emitted_ray_count = int(np.count_nonzero(finite_emitted_ray_timestamp))
+    if not emitted_ray_count:
         return StageACloudTiming(
             header_stamp_ns=header_stamp_ns,
-            accepted_points=0,
+            accepted_points=accepted_count,
             minimum_capture_stamp_ns=None,
             maximum_capture_stamp_ns=None,
         )
 
-    relative_times = view["timestamp"][accepted]
+    relative_times = view["timestamp"][finite_emitted_ray_timestamp]
     minimum_relative_ns = _cpp_llround(
         float(np.min(relative_times)) * NS_PER_SECOND
     )
     maximum_relative_ns = _cpp_llround(
         float(np.max(relative_times)) * NS_PER_SECOND
     )
-    if minimum_relative_ns < 0:
-        raise RuntimeError(
-            "decoded accepted point precedes its scan-start header"
-        )
-    if maximum_relative_ns > maximum_relative_time_ns:
-        raise RuntimeError(
-            "decoded accepted point exceeds maximum causal relative time: "
-            f"{maximum_relative_ns} > {maximum_relative_time_ns} ns"
-        )
     return StageACloudTiming(
         header_stamp_ns=header_stamp_ns,
         accepted_points=accepted_count,
@@ -505,8 +495,17 @@ def _stage_a_cloud_timing(
 
 def stage_a_semantic_reference_stamp(
     timings: Sequence[StageACloudTiming],
+    *,
+    reference_mode: str = "scan_end",
+    maximum_capture_span_ns: int = 120_000_000,
 ) -> tuple[int, int, int]:
-    """Return Stage A's exact ``(reference, min_capture, max_capture)``."""
+    """Return ``(reference, min_capture, max_capture)`` for one Stage A set."""
+
+    allowed = {"scan_end", "deskew_midpoint"}
+    if reference_mode not in allowed:
+        raise ValueError(f"reference_mode must be one of {sorted(allowed)}")
+    if maximum_capture_span_ns <= 0:
+        raise ValueError("maximum_capture_span_ns must be positive")
 
     minimum_candidates = [
         timing.minimum_capture_stamp_ns
@@ -520,15 +519,25 @@ def stage_a_semantic_reference_stamp(
     ]
     if not minimum_candidates or not maximum_candidates:
         raise RuntimeError(
-            "synchronized Stage A set contains no adapter-accepted points"
+            "synchronized Stage A set contains no finite emitted-ray timestamp"
         )
     minimum_capture_stamp_ns = min(minimum_candidates)
     maximum_capture_stamp_ns = max(maximum_candidates)
     if maximum_capture_stamp_ns < minimum_capture_stamp_ns:
         raise RuntimeError("Stage A capture-time bounds are inverted")
-    reference_stamp_ns = minimum_capture_stamp_ns + (
-        maximum_capture_stamp_ns - minimum_capture_stamp_ns
-    ) // 2
+    capture_span_ns = maximum_capture_stamp_ns - minimum_capture_stamp_ns
+    if capture_span_ns > maximum_capture_span_ns:
+        raise RuntimeError(
+            "Stage A finite emitted-ray capture span exceeds the configured "
+            f"runtime bound: {capture_span_ns} > "
+            f"{maximum_capture_span_ns} ns"
+        )
+    if reference_mode == "scan_end":
+        reference_stamp_ns = maximum_capture_stamp_ns
+    else:
+        reference_stamp_ns = minimum_capture_stamp_ns + (
+            capture_span_ns
+        ) // 2
     return (
         reference_stamp_ns,
         minimum_capture_stamp_ns,
@@ -540,49 +549,36 @@ def match_stage_a_semantic_stamp(
     requested_stamps_ns: Sequence[int],
     *,
     front_header_stamp_ns: int,
-    deskew_reference_stamp_ns: int,
+    scan_end_reference_stamp_ns: int,
+    deskew_midpoint_reference_stamp_ns: int,
     maximum_delta_ns: int,
     stamp_mode: str,
 ) -> tuple[int, int, str] | None:
     """Match one triplet under an explicit Stage A publication contract.
 
-    ``deskew_midpoint`` is the current contract. ``front_header`` preserves
-    no-deskew artifacts. ``auto`` considers exactly those two source-defined
-    contracts and rejects a triplet if both could map to requested outputs;
-    it never fits or estimates an offset.
+    ``scan_end`` is Laguna's current contract. ``deskew_midpoint`` and
+    ``front_header`` preserve legacy comparison behavior. ``auto`` resolves
+    deterministically to the current ``scan_end`` contract; it never considers
+    legacy modes, fits an offset, or uses target truth.
     """
 
-    allowed = {"auto", "deskew_midpoint", "front_header"}
+    allowed = {"auto", "scan_end", "deskew_midpoint", "front_header"}
     if stamp_mode not in allowed:
         raise ValueError(f"stamp_mode must be one of {sorted(allowed)}")
     if maximum_delta_ns < 0:
         raise ValueError("maximum_delta_ns must be non-negative")
-    candidates = []
-    if stamp_mode in {"auto", "deskew_midpoint"}:
-        candidates.append(("deskew_midpoint", deskew_reference_stamp_ns))
-    if stamp_mode in {"auto", "front_header"}:
-        candidates.append(("front_header", front_header_stamp_ns))
-
-    matches: list[tuple[int, int, str]] = []
-    seen_references: set[int] = set()
-    for mode, reference_stamp_ns in candidates:
-        if reference_stamp_ns in seen_references:
-            continue
-        seen_references.add(reference_stamp_ns)
-        requested = nearest_requested_stamp(
-            requested_stamps_ns, reference_stamp_ns, maximum_delta_ns
-        )
-        if requested is not None:
-            matches.append((requested, reference_stamp_ns, mode))
-    if len(matches) > 1:
-        raise RuntimeError(
-            "ambiguous Stage A stamp contract for one synchronized triplet: "
-            + ", ".join(
-                f"{mode}={reference} -> {requested}"
-                for requested, reference, mode in matches
-            )
-        )
-    return matches[0] if matches else None
+    selected_mode = "scan_end" if stamp_mode == "auto" else stamp_mode
+    reference_stamp_ns = {
+        "scan_end": scan_end_reference_stamp_ns,
+        "deskew_midpoint": deskew_midpoint_reference_stamp_ns,
+        "front_header": front_header_stamp_ns,
+    }[selected_mode]
+    requested = nearest_requested_stamp(
+        requested_stamps_ns, reference_stamp_ns, maximum_delta_ns
+    )
+    if requested is None:
+        return None
+    return requested, reference_stamp_ns, selected_mode
 
 
 def transform_sensor_xyz_to_base(
@@ -879,15 +875,16 @@ def read_decoded_observations(
     stage_a_sync_queue_size: int = 8,
     minimum_existence_probability_uint8: int = 128,
     maximum_relative_time_ns: int = 125_000_000,
-    stage_a_stamp_mode: str = "auto",
+    maximum_capture_span_ns: int = 120_000_000,
+    stage_a_stamp_mode: str = "scan_end",
 ) -> dict[int, dict[str, SensorRoiObservation]]:
     """Align raw clouds through Stage A's causal semantic-stamp contract.
 
     A deskewed Stage A/Stage B header is not a decoded cloud header.  It is the
-    integer midpoint of the earliest and latest adapter-admitted point capture
-    instants over one deterministically synchronized three-cloud set.  This
-    function reconstructs that reference from decoded fields and then applies
-    ``sync_tolerance_ns`` only to the reconstructed semantic reference.
+    latest finite emitted-ray capture instant over one deterministically
+    synchronized three-cloud set under Laguna's current ``scan_end`` contract.
+    This function reconstructs that reference from decoded fields and then
+    applies ``sync_tolerance_ns`` only to the selected semantic reference.
     """
 
     if sync_tolerance_ns < 0:
@@ -900,8 +897,11 @@ def read_decoded_observations(
         raise ValueError("stage_a_sync_queue_size must be positive")
     if maximum_relative_time_ns <= 0:
         raise ValueError("maximum_relative_time_ns must be positive")
+    if maximum_capture_span_ns <= 0:
+        raise ValueError("maximum_capture_span_ns must be positive")
     if stage_a_stamp_mode not in {
         "auto",
+        "scan_end",
         "deskew_midpoint",
         "front_header",
     }:
@@ -933,9 +933,8 @@ def read_decoded_observations(
 
     windows = group_stamp_windows(list(resolved), window_gap_ns)
     for window in windows:
-        # Laguna's decoded header is the scan-start time and all accepted point
-        # relative times are non-negative.  A bounded lookback therefore finds
-        # every cloud capable of producing the first requested semantic stamp.
+        # Bounded margins find every cloud capable of producing the requested
+        # semantic stamps, including supported small negative ray offsets.
         seek_start_ns = max(
             0,
             window[0]
@@ -945,6 +944,7 @@ def read_decoded_observations(
         )
         stop_ns = (
             window[-1]
+            + maximum_relative_time_ns
             + stage_a_header_sync_tolerance_ns
             + sync_tolerance_ns
         )
@@ -979,19 +979,34 @@ def read_decoded_observations(
                     minimum_existence_probability_uint8=(
                         minimum_existence_probability_uint8
                     ),
-                    maximum_relative_time_ns=maximum_relative_time_ns,
                 )
                 for message in synchronized
             ]
             (
-                scan_reference_stamp_ns,
+                scan_end_reference_stamp_ns,
                 minimum_capture_stamp_ns,
                 maximum_capture_stamp_ns,
-            ) = stage_a_semantic_reference_stamp(timings)
+            ) = stage_a_semantic_reference_stamp(
+                timings,
+                reference_mode="scan_end",
+                maximum_capture_span_ns=maximum_capture_span_ns,
+            )
+            (
+                deskew_midpoint_reference_stamp_ns,
+                _,
+                _,
+            ) = stage_a_semantic_reference_stamp(
+                timings,
+                reference_mode="deskew_midpoint",
+                maximum_capture_span_ns=maximum_capture_span_ns,
+            )
             alignment = match_stage_a_semantic_stamp(
                 window,
                 front_header_stamp_ns=synchronized[0].header_stamp_ns,
-                deskew_reference_stamp_ns=scan_reference_stamp_ns,
+                scan_end_reference_stamp_ns=scan_end_reference_stamp_ns,
+                deskew_midpoint_reference_stamp_ns=(
+                    deskew_midpoint_reference_stamp_ns
+                ),
                 maximum_delta_ns=sync_tolerance_ns,
                 stamp_mode=stage_a_stamp_mode,
             )
@@ -1200,7 +1215,8 @@ def build_report(
     stage_a_sync_queue_size: int = 8,
     minimum_existence_probability_uint8: int = 128,
     maximum_relative_time_ns: int = 125_000_000,
-    stage_a_stamp_mode: str = "auto",
+    maximum_capture_span_ns: int = 120_000_000,
+    stage_a_stamp_mode: str = "scan_end",
     target_id: int = 10,
     target_max_side_gap_s: float = 0.25,
     ego_max_side_gap_s: float = 0.020,
@@ -1289,7 +1305,7 @@ def build_report(
         )
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "audit": "Stage B raw three-LiDAR target observability",
         "accepted": None,
         "acceptance_gated": False,
@@ -1313,9 +1329,8 @@ def build_report(
                 ),
                 "S_decoded_complete": (
                     "S_ref with a front/left/right decoded triplet whose "
-                    "source-defined Stage A deskew-midpoint or legacy "
-                    "no-deskew front-header reference aligns to the requested "
-                    "semantic output stamp"
+                    "selected source-defined Stage A publication reference "
+                    "aligns to the requested semantic output stamp"
                 ),
                 "S_raw": (
                     "S_decoded_complete with at least the configured number "
@@ -1341,16 +1356,16 @@ def build_report(
             "window_gap_ns": window_gap_ns,
             "timestamp_alignment": {
                 "contract": (
-                    "Stage A first synchronizes decoded headers, filters "
-                    "points through the perception-ws adapter, computes each "
-                    "absolute capture time as header plus relative timestamp, "
-                    "and publishes the integer midpoint of the global "
-                    "minimum/maximum capture instants"
+                    "Stage A first synchronizes decoded headers, derives the "
+                    "physical capture interval from all finite adapter-emitted "
+                    "ray timestamps before scene-dependent point filtering, "
+                    "and publishes the global maximum capture instant under "
+                    "Laguna's current scan_end configuration"
                 ),
                 "causal_input_contract": (
-                    "decoded accepted point relative timestamps are "
-                    "non-negative and bounded; no fitted lag or target truth "
-                    "participates in cloud association"
+                    "finite emitted-ray timestamps define the capture interval "
+                    "and the global three-LiDAR span is bounded; no fitted lag "
+                    "or target truth participates in cloud association"
                 ),
                 "stage_a_header_sync_tolerance_ns": (
                     stage_a_header_sync_tolerance_ns
@@ -1359,12 +1374,22 @@ def build_report(
                 "minimum_existence_probability_uint8": (
                     minimum_existence_probability_uint8
                 ),
-                "maximum_relative_time_ns": maximum_relative_time_ns,
+                "audit_only_dataset_seek_relative_time_margin_ns": (
+                    maximum_relative_time_ns
+                ),
+                "reference_interval_source": (
+                    "ALL_FINITE_EMITTED_RAY_TIMESTAMPS_BEFORE_RETURN_FILTERING"
+                ),
+                "maximum_capture_span_ns": maximum_capture_span_ns,
                 "stage_a_stamp_mode": stage_a_stamp_mode,
                 "supported_publication_contracts": {
+                    "scan_end": (
+                        "current Laguna deskewed output uses the global "
+                        "finite emitted-ray maximum capture instant"
+                    ),
                     "deskew_midpoint": (
-                        "current deskewed output uses global accepted-point "
-                        "capture midpoint"
+                        "explicit legacy comparison using the global finite "
+                        "emitted-ray capture midpoint"
                     ),
                     "front_header": (
                         "legacy no-deskew output preserves synchronized front "
@@ -1468,8 +1493,8 @@ def parse_arguments() -> argparse.Namespace:
         type=int,
         default=128,
         help=(
-            "Stage A perception-ws adapter gate used when reconstructing "
-            "capture-time extrema"
+            "Stage A perception-ws adapter point gate; finite emitted-ray "
+            "capture-time extrema are independent of this threshold"
         ),
     )
     parser.add_argument(
@@ -1477,18 +1502,27 @@ def parse_arguments() -> argparse.Namespace:
         type=float,
         default=125.0,
         help=(
-            "fail-closed upper bound on causal decoded point relative times; "
-            "also bounds decoded-bag seek lookback"
+            "audit-only Laguna decoded-time seek margin; this is not a "
+            "Stage A runtime point gate"
+        ),
+    )
+    parser.add_argument(
+        "--stage-a-maximum-capture-span-ms",
+        type=float,
+        default=120.0,
+        help=(
+            "Stage A runtime bound on the global finite emitted-ray capture "
+            "span across the synchronized three-LiDAR set"
         ),
     )
     parser.add_argument(
         "--stage-a-stamp-mode",
-        choices=("auto", "deskew_midpoint", "front_header"),
-        default="auto",
+        choices=("auto", "scan_end", "deskew_midpoint", "front_header"),
+        default="scan_end",
         help=(
-            "Stage A output-header contract; auto considers only the current "
-            "deskew midpoint and legacy no-deskew front-header contracts and "
-            "fails on ambiguity"
+            "Stage A output-header contract; scan_end is current, auto "
+            "deterministically resolves to scan_end, and deskew_midpoint/"
+            "front_header are explicit legacy comparisons"
         ),
     )
     parser.add_argument(
@@ -1526,6 +1560,9 @@ def _validate_runtime_arguments(arguments: argparse.Namespace) -> None:
             arguments.stage_a_header_sync_tolerance_ms
         ),
         "maximum_relative_time_ms": arguments.maximum_relative_time_ms,
+        "stage_a_maximum_capture_span_ms": (
+            arguments.stage_a_maximum_capture_span_ms
+        ),
         "window_gap_s": arguments.window_gap_s,
         "target_max_side_gap_s": arguments.target_max_side_gap_s,
         "ego_max_side_gap_s": arguments.ego_max_side_gap_s,
@@ -1602,6 +1639,9 @@ def main() -> int:
         maximum_relative_time_ns = int(
             round(arguments.maximum_relative_time_ms * 1.0e6)
         )
+        maximum_capture_span_ns = int(
+            round(arguments.stage_a_maximum_capture_span_ms * 1.0e6)
+        )
         window_gap_ns = int(round(arguments.window_gap_s * NS_PER_SECOND))
         windows = group_stamp_windows(stamps, window_gap_ns)
         target_samples, ego_samples = read_truth_for_windows(
@@ -1632,6 +1672,7 @@ def main() -> int:
                 arguments.minimum_existence_probability_uint8
             ),
             maximum_relative_time_ns=maximum_relative_time_ns,
+            maximum_capture_span_ns=maximum_capture_span_ns,
             stage_a_stamp_mode=arguments.stage_a_stamp_mode,
         )
         report = build_report(
@@ -1651,6 +1692,7 @@ def main() -> int:
                 arguments.minimum_existence_probability_uint8
             ),
             maximum_relative_time_ns=maximum_relative_time_ns,
+            maximum_capture_span_ns=maximum_capture_span_ns,
             stage_a_stamp_mode=arguments.stage_a_stamp_mode,
             target_id=arguments.target_id,
             target_max_side_gap_s=arguments.target_max_side_gap_s,

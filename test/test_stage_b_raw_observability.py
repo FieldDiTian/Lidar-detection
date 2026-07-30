@@ -26,6 +26,7 @@ from audit_stage_b_raw_observability import (
     match_stage_a_semantic_stamp,
     nearest_requested_stamp,
     observe_sensor_points,
+    parse_arguments,
     stage_a_semantic_reference_stamp,
     target_roi_mask,
     transform_sensor_xyz_to_base,
@@ -162,76 +163,142 @@ def test_stage_a_header_synchronizer_matches_cpp_selection_and_reuses_nothing():
     ] == [("f0", "l0", "r0"), ("f1", "l1", "r1")]
 
 
-def test_stage_a_semantic_stamp_is_global_integer_capture_midpoint() -> None:
+def test_stage_a_semantic_stamp_distinguishes_scan_end_from_midpoint() -> None:
     timings = [
         StageACloudTiming(100, 2, 110, 210),
         StageACloudTiming(101, 2, 109, 209),
         StageACloudTiming(102, 2, 111, 214),
     ]
-    assert stage_a_semantic_reference_stamp(timings) == (161, 109, 214)
+    assert stage_a_semantic_reference_stamp(timings) == (214, 109, 214)
+    assert stage_a_semantic_reference_stamp(
+        timings, reference_mode="deskew_midpoint"
+    ) == (161, 109, 214)
 
 
-def test_stamp_contract_auto_supports_deskew_and_legacy_no_deskew() -> None:
-    assert match_stage_a_semantic_stamp(
-        [150],
-        front_header_stamp_ns=100,
-        deskew_reference_stamp_ns=150,
-        maximum_delta_ns=1,
-        stamp_mode="auto",
-    ) == (150, 150, "deskew_midpoint")
-    assert match_stage_a_semantic_stamp(
-        [100],
-        front_header_stamp_ns=100,
-        deskew_reference_stamp_ns=150,
-        maximum_delta_ns=1,
-        stamp_mode="auto",
-    ) == (100, 100, "front_header")
+def test_stage_a_semantic_stamp_enforces_runtime_capture_span_bound() -> None:
+    at_boundary = [StageACloudTiming(100, 1, 100, 220)]
+    assert stage_a_semantic_reference_stamp(
+        at_boundary, maximum_capture_span_ns=120
+    ) == (220, 100, 220)
 
-
-def test_stamp_contract_auto_fails_closed_if_two_outputs_are_plausible() -> None:
-    with pytest.raises(RuntimeError, match="ambiguous Stage A stamp contract"):
-        match_stage_a_semantic_stamp(
-            [100, 150],
-            front_header_stamp_ns=100,
-            deskew_reference_stamp_ns=150,
-            maximum_delta_ns=1,
-            stamp_mode="auto",
+    beyond_boundary = [StageACloudTiming(100, 1, 100, 221)]
+    with pytest.raises(RuntimeError, match="capture span exceeds"):
+        stage_a_semantic_reference_stamp(
+            beyond_boundary, maximum_capture_span_ns=120
         )
 
 
-def test_stage_a_timing_replays_adapter_gate_before_capture_extrema() -> None:
+def test_stamp_contract_auto_resolves_only_to_current_scan_end() -> None:
+    assert match_stage_a_semantic_stamp(
+        [100, 150, 214],
+        front_header_stamp_ns=100,
+        scan_end_reference_stamp_ns=214,
+        deskew_midpoint_reference_stamp_ns=150,
+        maximum_delta_ns=1,
+        stamp_mode="auto",
+    ) == (214, 214, "scan_end")
+    assert match_stage_a_semantic_stamp(
+        [100, 150],
+        front_header_stamp_ns=100,
+        scan_end_reference_stamp_ns=214,
+        deskew_midpoint_reference_stamp_ns=150,
+        maximum_delta_ns=1,
+        stamp_mode="auto",
+    ) is None
+
+
+@pytest.mark.parametrize(
+    ("stamp_mode", "expected"),
+    [
+        ("scan_end", (214, 214, "scan_end")),
+        ("deskew_midpoint", (150, 150, "deskew_midpoint")),
+        ("front_header", (100, 100, "front_header")),
+    ],
+)
+def test_explicit_stamp_contracts_remain_available_for_comparison(
+    stamp_mode: str,
+    expected: tuple[int, int, str],
+) -> None:
+    assert match_stage_a_semantic_stamp(
+        [100, 150, 214],
+        front_header_stamp_ns=100,
+        scan_end_reference_stamp_ns=214,
+        deskew_midpoint_reference_stamp_ns=150,
+        maximum_delta_ns=1,
+        stamp_mode=stamp_mode,
+    ) == expected
+
+
+def test_stage_a_timing_uses_all_finite_emitted_rays_for_capture_extrema() -> None:
     cloud = fake_perception_cloud(
         [
+            {"timestamp": -0.001, "x": math.nan},
             {"timestamp": 0.010},
             {"timestamp": 0.099},
             {
-                "timestamp": 0.120,
+                "timestamp": 0.119,
                 "existence_probability_percent": 127,
             },
-            {"timestamp": 0.124, "depth": 0.0},
+            {"timestamp": 0.118, "depth": 0.0},
+            {"timestamp": math.nan},
         ]
     )
     timing = _stage_a_cloud_timing(
         cloud,
         minimum_existence_probability_uint8=128,
-        maximum_relative_time_ns=125_000_000,
     )
     assert timing.accepted_points == 2
+    assert timing.minimum_capture_stamp_ns == 999_000_000
+    assert timing.maximum_capture_stamp_ns == 1_119_000_000
+
+
+def test_stage_a_timing_keeps_bounds_when_no_return_is_adapter_accepted() -> None:
+    cloud = fake_perception_cloud(
+        [
+            {"timestamp": 0.010, "depth": 0.0},
+            {
+                "timestamp": 0.099,
+                "existence_probability_percent": 0,
+            },
+            {"timestamp": math.nan},
+        ]
+    )
+    timing = _stage_a_cloud_timing(
+        cloud,
+        minimum_existence_probability_uint8=128,
+    )
+    assert timing.accepted_points == 0
     assert timing.minimum_capture_stamp_ns == 1_010_000_000
     assert timing.maximum_capture_stamp_ns == 1_099_000_000
+    assert stage_a_semantic_reference_stamp([timing]) == (
+        1_099_000_000,
+        1_010_000_000,
+        1_099_000_000,
+    )
 
 
-@pytest.mark.parametrize("relative_time_s", [-0.001, 0.126])
-def test_stage_a_timing_fails_closed_outside_causal_lag_bound(
-    relative_time_s: float,
+def test_cli_defaults_to_scan_end_and_accepts_comparison_modes(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cloud = fake_perception_cloud([{"timestamp": relative_time_s}])
-    with pytest.raises(RuntimeError):
-        _stage_a_cloud_timing(
-            cloud,
-            minimum_existence_probability_uint8=128,
-            maximum_relative_time_ns=125_000_000,
+    base_arguments = [
+        "audit_stage_b_raw_observability.py",
+        "decoded",
+        "raw",
+        "--result-manifest",
+        "manifest.json",
+        "--stamp-ns",
+        "1",
+    ]
+    monkeypatch.setattr(sys, "argv", base_arguments)
+    defaults = parse_arguments()
+    assert defaults.stage_a_stamp_mode == "scan_end"
+    assert defaults.stage_a_maximum_capture_span_ms == 120.0
+
+    for mode in ("auto", "scan_end", "deskew_midpoint", "front_header"):
+        monkeypatch.setattr(
+            sys, "argv", [*base_arguments, "--stage-a-stamp-mode", mode]
         )
+        assert parse_arguments().stage_a_stamp_mode == mode
 
 
 def test_race_common_extrinsic_and_rotated_target_roi_are_3d() -> None:
