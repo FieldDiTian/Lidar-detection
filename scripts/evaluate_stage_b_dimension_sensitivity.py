@@ -864,7 +864,7 @@ def analyze_variant(
             ),
             "definition": (
                 "published extreme XY MBR span <= L, or extreme span <= "
-                "1.10*L and MBR-aligned 2%-98% longest planar span <= L; "
+                "1.12*L and MBR-aligned 2%-98% longest planar span <= L; "
                 "evaluated on the frozen nominally associated cohort"
             ),
         },
@@ -953,7 +953,7 @@ def analyze_samples(
             "size_gate": (
                 "disclosed planar interpretation: XY minimum-bounding-"
                 "rectangle longest dimension <= L, with the production "
-                "1.10*L hard cap and MBR-aligned 2%-98% robust span for "
+                "1.12*L hard cap and MBR-aligned 2%-98% robust span for "
                 "sparse outliers; Section III-B does not explicitly resolve "
                 "XY versus XYZ"
             ),

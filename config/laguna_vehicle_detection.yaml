@@ -68,11 +68,15 @@ laguna_vehicle_detection:
 
       # Laguna side-LiDAR returns sometimes merge a few wall/outlier points
       # into an otherwise valid car cluster. Preserve the paper's longest-size
-      # rejection as a 1.10*L hard cap, while requiring both MBR-aligned
-      # 2%-98% planar spans to remain within nominal L.
+      # rejection as a tightly bounded 1.12*L hard cap, while requiring the
+      # MBR-aligned 2%-98% longest planar span to remain within nominal L.
+      # The 1.12 value was selected offline: it admits one 287-point target
+      # cluster whose raw span exceeds 1.10*L by 6.4 cm, while a three-window
+      # 360-frame replay added no other candidate. A 1.50 ablation admitted
+      # three additional unresolved candidates and was rejected.
       robust_size_gate_enabled: true
       robust_size_trim_fraction: 0.02
-      robust_size_hard_cap_scale: 1.10
+      robust_size_hard_cap_scale: 1.12
 
       # base_link is at the rear axle while the ego odometry pose is at cg.
       ego_rear_to_cg_x_m: 1.248

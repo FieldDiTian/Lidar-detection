@@ -115,8 +115,33 @@ def test_hard_center_is_recomputed_from_cluster_and_selected_yaw() -> None:
 def test_robust_size_gate_keeps_nominal_and_bounded_trimmed_span() -> None:
     assert robust_size_gate_accepts(4.8, 4.7)
     assert robust_size_gate_accepts(5.2, 4.8)
-    assert not robust_size_gate_accepts(5.4, 4.8)
+    assert not robust_size_gate_accepts(5.5, 4.8)
     assert not robust_size_gate_accepts(5.2, 4.9)
+
+
+def test_robust_size_gate_recovers_only_the_bounded_laguna_outlier() -> None:
+    nominal_length_m = 4.8666334
+    target_raw_span_m = 5.417693000619263
+    target_trimmed_span_m = 3.7186989079912465
+
+    assert not robust_size_gate_accepts(
+        target_raw_span_m,
+        target_trimmed_span_m,
+        nominal_length_m=nominal_length_m,
+        hard_cap_scale=1.10,
+    )
+    assert robust_size_gate_accepts(
+        target_raw_span_m,
+        target_trimmed_span_m,
+        nominal_length_m=nominal_length_m,
+        hard_cap_scale=1.12,
+    )
+    assert not robust_size_gate_accepts(
+        6.928168301453731,
+        3.6082154439441965,
+        nominal_length_m=nominal_length_m,
+        hard_cap_scale=1.12,
+    )
 
 
 def test_huber_irls_recovers_line_despite_large_outlier() -> None:

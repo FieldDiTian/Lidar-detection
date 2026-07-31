@@ -299,7 +299,7 @@ def test_default_frozen_bias_matches_stage_b_runtime_config() -> None:
     assert estimator["offline_reference_bias_correction_enabled"] is True
     assert estimator["robust_size_gate_enabled"] is True
     assert estimator["robust_size_trim_fraction"] == 0.02
-    assert estimator["robust_size_hard_cap_scale"] == 1.10
+    assert estimator["robust_size_hard_cap_scale"] == 1.12
     assert model.minimum_range_m == estimator["center_bias_min_range_m"]
     assert model.maximum_range_m == estimator["center_bias_max_range_m"]
     assert model.radial.intercept == estimator["radial_bias_intercept_m"]

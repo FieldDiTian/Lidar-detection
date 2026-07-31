@@ -113,7 +113,7 @@ def test_vehicle_pose_estimator_is_planar(parameters, node_source):
     assert estimator["fixed_rectangle_inlier_margin_m"] == pytest.approx(0.0)
     assert estimator["robust_size_gate_enabled"] is True
     assert estimator["robust_size_trim_fraction"] == pytest.approx(0.02)
-    assert estimator["robust_size_hard_cap_scale"] == pytest.approx(1.10)
+    assert estimator["robust_size_hard_cap_scale"] == pytest.approx(1.12)
     assert "minimum_cluster_points" not in estimator
 
     # Observed Z span may remain a diagnostic, but it must never be a

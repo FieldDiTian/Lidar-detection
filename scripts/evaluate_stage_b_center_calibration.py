@@ -9,7 +9,7 @@ The paper-aligned detector keeps its hard Algorithm-5 corner, REF/VAR decision,
 and fixed W/L footprint.  Its Laguna production order is:
 
 1. Apply the online robust-size gate (2%-98% planar span within L and an
-   untrimmed 1.10*L hard cap) before pose estimation.
+   untrimmed 1.12*L hard cap) before pose estimation.
 2. Apply deterministic oriented-IoU NMS to the hard pose.
 3. Compute a parameter-free soft center from the two L2 boundary norms on each
    selected-heading axis.
@@ -41,7 +41,7 @@ import numpy as np
 DEFAULT_LENGTH_M = 4.8666334
 DEFAULT_WIDTH_M = 2.0241857
 DEFAULT_ROBUST_SIZE_TRIM_FRACTION = 0.02
-DEFAULT_ROBUST_SIZE_HARD_CAP_SCALE = 1.10
+DEFAULT_ROBUST_SIZE_HARD_CAP_SCALE = 1.12
 DEFAULT_NMS_IOU = 0.10
 DEFAULT_WINDOW_GAP_NS = 500_000_000
 DEFAULT_ASSOCIATION_GATE_M = 5.0
