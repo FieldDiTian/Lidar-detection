@@ -185,6 +185,7 @@ def test_profiles_explicitly_bind_their_temporal_wire() -> None:
     scan_end_profiles = {
         "online-scan-end5-v1",
         "motion-guard-raw5-v4",
+        "motion-guard-cap112-raw5-v1",
     }
     assert {
         name

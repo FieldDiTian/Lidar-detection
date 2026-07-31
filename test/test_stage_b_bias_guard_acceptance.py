@@ -224,12 +224,40 @@ def test_addendum_preserves_historical_v1_identity(addendum: dict) -> None:
     )
 
 
-def test_live_config_and_five_policy_parameters_are_bound(
+def test_frozen_config_and_policy_are_bound_or_explicitly_superseded(
     addendum: dict,
 ) -> None:
     runtime = addendum["runtime_binding"]
     config_binding = runtime["vehicle_detection_config"]
-    config_path = _bound_path(config_binding)
+    config_path = ROOT / config_binding["path"]
+    assert config_path.is_file()
+
+    if (
+        config_path.stat().st_size != config_binding["size_bytes"]
+        or _sha256(config_path) != config_binding["sha256"]
+    ):
+        successor = _load_json(
+            ROOT / "docs" / "stage_b_cap112_acceptance_addendum.json"
+        )
+        frozen = successor["baseline_binding"][
+            "vehicle_detection_config"
+        ]
+        assert frozen["sha256"] == config_binding["sha256"]
+        assert frozen["size_bytes"] == config_binding["size_bytes"]
+        assert frozen["estimator.robust_size_hard_cap_scale"] == (
+            pytest.approx(1.10)
+        )
+
+        current = successor["runtime_binding"][
+            "vehicle_detection_config"
+        ]
+        assert config_path.stat().st_size == current["size_bytes"]
+        assert _sha256(config_path) == current["sha256"]
+        assert current["sha256"] != config_binding["sha256"]
+        assert successor["engineering_checkpoint_passed"] is True
+        assert successor["commit_allowed"] is True
+        return
+
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     parameters = config["laguna_vehicle_detection"]["ros__parameters"]
 

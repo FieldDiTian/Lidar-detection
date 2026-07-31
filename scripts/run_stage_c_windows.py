@@ -230,6 +230,38 @@ STAGE_B_CONTRACT_PROFILES = {
         s_ref_by_window=(120, 116, 118, 114, 120),
         s_meas_by_window=(120, 10, 30, 111, 118),
     ),
+    "motion-guard-cap112-raw5-v1": StageBContractProfile(
+        name="motion-guard-cap112-raw5-v1",
+        development_only=False,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        aggregate_sha256=(
+            "8e3b441cdd1d8d73c23d1d9b92adf69"
+            "136b343ff2d18a140479b218276a67782"
+        ),
+        semantic_stamp_sha256=(
+            "3cf43757db50eb936edb2ada561465bcc"
+            "539c535b96c39d09771aae273889101"
+        ),
+        bag_relative_path=(
+            Path("stage_c_artifacts") / "stage_c_cap112_raw5_v1"
+        ),
+        manifest_relative_path=Path(
+            "stage_c_artifacts/"
+            "stage_c_cap112_raw5_v1_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_c_artifacts/"
+            "stage_c_cap112_raw5_v1_stage_b_evaluation.json"
+        ),
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=588,
+        s_meas=390,
+        s_ref_by_window=(120, 116, 118, 114, 120),
+        s_meas_by_window=(120, 10, 30, 112, 118),
+    ),
     "development-formal8-v2": StageBContractProfile(
         name="development-formal8-v2",
         development_only=True,

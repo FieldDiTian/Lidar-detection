@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "report_kind": "stage_b_cap112_acceptance_addendum",
+  "date": "2026-07-30",
+  "stage": "B - Vehicle Detection and Pose Estimation",
+  "status": "PASS",
+  "engineering_verdict": "PASS",
+  "engineering_checkpoint_scope": "bounded robust-size hard-cap change from 1.10L to 1.12L",
+  "engineering_checkpoint_passed": true,
+  "engineering_accepted": true,
+  "commit_allowed": true,
+  "blocking_failures": [],
+  "stage_b_overall_completed": false,
+  "section_v_verdict": "COMPARISON_SHORTFALL",
+  "section_v_reproduced": false,
+  "comparison_shortfalls": [
+    "overall_recall",
+    "tracking_probability"
+  ],
+  "online_safety_contract": {
+    "ground_truth_usage": "OFFLINE_EVALUATION_ONLY",
+    "ground_truth_enters_online_algorithm": false,
+    "online_target_count_cap_applied": false,
+    "cybertruck_ground_truth_available": false,
+    "outside_id10_outputs_are_semantic_false_positives": false
+  },
+  "runtime_binding": {
+    "vehicle_detection_config": {
+      "path": "config/laguna_vehicle_detection.yaml",
+      "hash_kind": "full-file SHA-256",
+      "sha256": "f37ead5b681fabcbfe131965618d829fe4b97736dd151f970ab1a64b53956f0d",
+      "size_bytes": 7319
+    },
+    "policy_parameters": {
+      "estimator.robust_size_gate_enabled": true,
+      "estimator.robust_size_trim_fraction": 0.02,
+      "estimator.robust_size_hard_cap_scale": 1.12
+    },
+    "algorithm_source_changed": false,
+    "configuration_only_change": true
+  },
+  "five_window_replay": {
+    "inputs": {
+      "information_mcap": "/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
+      "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
+      "map": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd"
+    },
+    "layout": {
+      "windows": 5,
+      "frames_per_window": 120,
+      "frames": 600
+    },
+    "capture_report": {
+      "path": "stage_c_artifacts/stage_c_cap112_raw5_v1_capture.json",
+      "sha256": "02a2fe23a6344fd5af53b205642275f04ea6f8358a1c3426574a13d2d349b4f2",
+      "size_bytes": 11471,
+      "accepted": true
+    },
+    "result_manifest": {
+      "path": "stage_c_artifacts/stage_c_cap112_raw5_v1_manifest.json",
+      "sha256": "203b9da6b5efe959266e5ae0a363222ceaea651766aed50cf360823e8fe1df13",
+      "size_bytes": 7167,
+      "accepted": true
+    },
+    "stage_b_evaluation": {
+      "path": "stage_c_artifacts/stage_c_cap112_raw5_v1_stage_b_evaluation.json",
+      "sha256": "65518ca9a92ae235a909fa347fd999e77285a5651c5bdd8bd4f9cf939f4d31a4",
+      "size_bytes": 2436626,
+      "accepted": false,
+      "comparison_failure": "overall_recall"
+    },
+    "stage_c_evaluation": {
+      "path": "stage_c_artifacts/stage_c_cap112_raw5_v1_stage_c_evaluation.json",
+      "sha256": "c1821e3bd781eaa3b07492c0667ef7b95b75ad3e27d767f5ae7eabb02d882aad",
+      "size_bytes": 558585,
+      "accepted": true
+    },
+    "stage_c_scene_audit": {
+      "path": "stage_c_artifacts/stage_c_cap112_raw5_v1_stage_c_scene_audit.json",
+      "sha256": "326c77d2ba3d54b2d85b195068dbf762da844f11852809a928d5f22da16f2d9b",
+      "size_bytes": 5489
+    },
+    "result_binding": {
+      "aggregate_sha256": "8e3b441cdd1d8d73c23d1d9b92adf69136b343ff2d18a140479b218276a67782",
+      "semantic_stamp_sha256": "3cf43757db50eb936edb2ada561465bcc539c535b96c39d09771aae273889101",
+      "contract_profile": "motion-guard-cap112-raw5-v1",
+      "temporal_contract": "scan-end-offset-v1"
+    }
+  },
+  "baseline_binding": {
+    "contract_profile": "motion-guard-raw5-v4",
+    "vehicle_detection_config": {
+      "git_commit": "5be024f",
+      "sha256": "6921ba65ca6c7beacc2faa3f54d3340d53e9593938ec9f8b4c6a933e59e1bc2e",
+      "size_bytes": 7002,
+      "estimator.robust_size_hard_cap_scale": 1.1
+    },
+    "stage_b_evaluation": {
+      "path": "stage_c_artifacts/stage_c_motion_guard_raw5_v4_stage_b_evaluation.json",
+      "sha256": "198afcb840bd65e352911cc0b1b9f5dff94f40cb8b83bf41ff190e4571adb3d5",
+      "size_bytes": 2434502
+    },
+    "stage_c_evaluation": {
+      "path": "stage_c_artifacts/stage_c_motion_guard_raw5_v4_stage_c_evaluation.json",
+      "sha256": "290a7e3987c894f285e4af44209631c594cb98ccf649123f64da91adb9e38759",
+      "size_bytes": 558642
+    }
+  },
+  "stage_b_result": {
+    "S_ref": 588,
+    "S_meas": 390,
+    "overall_recall": 0.6632653061224489,
+    "near_abs_x_le_40_m": {
+      "eligible": 168,
+      "matched": 165,
+      "recall": 0.9821428571428571
+    },
+    "position_error_m": {
+      "median": 0.8679347390341616,
+      "p95": 1.7739901531022195
+    },
+    "directed_yaw_error_deg": {
+      "median": 1.22930248942962,
+      "p95": 8.158780342275783,
+      "flips": 0
+    },
+    "latency_ms": {
+      "p95": 9.28985655,
+      "maximum": 11.59617
+    },
+    "id10_excluded_candidate_proxy_detections": 731,
+    "fragmentation_proxy_count": 13
+  },
+  "bounded_delta_vs_motion_guard_raw5_v4": {
+    "changed_frame_count": 1,
+    "recovered_stamp_ns": 1785084702800947714,
+    "recovered_position_error_m": 0.347760232773057,
+    "associated_frames": {
+      "before": 389,
+      "after": 390
+    },
+    "near_matched_frames": {
+      "before": 164,
+      "after": 165
+    },
+    "total_detections": {
+      "before": 1151,
+      "after": 1152
+    },
+    "id10_excluded_candidate_proxy_detections": {
+      "before": 731,
+      "after": 731
+    },
+    "fragmentation_proxy_count": {
+      "before": 13,
+      "after": 13
+    },
+    "three_window_360_frame_ablation_other_candidate_delta": 0,
+    "rejected_1_50L_ablation_unresolved_candidate_delta": 3
+  },
+  "stage_c_result": {
+    "accepted": true,
+    "S_pair": 350,
+    "S_track": 369,
+    "S_speed": 369,
+    "position_error_m": {
+      "median": 0.6002039777019758,
+      "p95": 1.6410687729029974
+    },
+    "absolute_speed_error_mps": {
+      "median": 0.3920407991179964,
+      "p95": 2.0444518644782215
+    },
+    "consecutive_id_switches": 0,
+    "fragmentations": 0,
+    "tracking_gaps_recovered_same_id": 5,
+    "tracking_latency_ms": {
+      "p95": 0.21043845,
+      "maximum": 1.492474
+    },
+    "pipeline_latency_ms": {
+      "p95": 37.5956571,
+      "maximum": 45.631583
+    }
+  },
+  "scene_audit": {
+    "canonical_target_count_histogram": {
+      "0": 225,
+      "1": 95,
+      "2": 280
+    },
+    "maximum_targets_in_this_capture": 2,
+    "maximum_is_an_online_cap": false,
+    "frames_over_scene_prior": 0,
+    "outside_id10_gate_instances": 274,
+    "outside_id10_terminology": "OPEN_WORLD_UNRESOLVED"
+  },
+  "raw_observability_limit": {
+    "S_ref": 588,
+    "matched_before_change": 389,
+    "raw_narrow_roi_observable": 398,
+    "matched_without_narrow_roi_return": 5,
+    "perfect_observable_union_ceiling": {
+      "matched": 403,
+      "recall": 0.685374149659864
+    },
+    "interpretation": "the project 0.70 overall S_ref threshold is physically unreachable in this capture from per-frame LiDAR detections alone",
+    "relative_speed_filter_limit": "relative motion can reject clutter but cannot create measurements where the decoded LiDAR has no target return"
+  },
+  "recorder_free_live_replay": {
+    "window": "526:60",
+    "result_bag_created": false,
+    "expected_semantic_frames": 600,
+    "observed_topics": 10,
+    "all_topic_counts": 600,
+    "all_diagnostic_max_levels": 0,
+    "semantic_interval_ms": {
+      "samples": 599,
+      "median": 99.999998,
+      "p95": 100.000388,
+      "maximum": 100.001198,
+      "nonpositive": 0,
+      "gaps_gt_150ms": 0
+    },
+    "maximum_wall_arrival_gap_ms_across_topics": 141.847827,
+    "wall_arrival_gaps_gt_150ms_across_topics": 0,
+    "canonical_target_count_histogram": {
+      "0": 116,
+      "1": 71,
+      "2": 413
+    },
+    "latency_ms": {
+      "stage_a": {
+        "median": 20.5677995,
+        "p95": 25.65417,
+        "maximum": 29.547937
+      },
+      "stage_b": {
+        "median": 6.7937525,
+        "p95": 8.738419,
+        "maximum": 10.72667
+      },
+      "stage_c": {
+        "median": 0.0990135,
+        "p95": 0.139854,
+        "maximum": 0.3563
+      }
+    }
+  }
+}
