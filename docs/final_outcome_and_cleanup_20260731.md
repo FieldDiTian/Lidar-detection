@@ -146,7 +146,13 @@ Desktop 会话。
 ```bash
 cd /home/roar/Documents/Lidar-detection
 source /opt/ros/jazzy/setup.bash
-colcon build --symlink-install --packages-select lidar_detection
+source /home/roar/Documents/perception-ws/install/setup.bash
+source /home/roar/Documents/race_common/install/setup.bash
+colcon build \
+  --symlink-install \
+  --packages-select lidar_detection \
+  --cmake-args \
+  -DPERCEPTION_WS_ROOT=/home/roar/Documents/perception-ws
 source install/setup.bash
 python3 -m pytest -q
 ```

@@ -67,7 +67,7 @@ stage gates.
 
 The final 2026-07-31 backend results, phased commit record, known limits, and
 workspace cleanup manifest are in the
-[final project outcome](docs/final_project_outcome_20260731.md).
+[final project outcome](docs/final_outcome_and_cleanup_20260731.md).
 
 Current status: **Stages A, B, and C and the real Foxglove replay panel have
 passed their separate engineering checkpoints.** Stage A's accepted corrective
