@@ -65,6 +65,10 @@ See [the methodology alignment](docs/methodology_alignment.md) for the frozen
 paper interpretation, measured Laguna input contract, known evidence gaps, and
 stage gates.
 
+The final 2026-07-31 backend results, phased commit record, known limits, and
+workspace cleanup manifest are in the
+[final project outcome](docs/final_project_outcome_20260731.md).
+
 Current status: **Stages A, B, and C and the real Foxglove replay panel have
 passed their separate engineering checkpoints.** Stage A's accepted corrective
 sequence ends at `f564c58`; Stage B's accepted optimized checkpoint is
