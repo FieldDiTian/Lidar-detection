@@ -33,13 +33,25 @@ The authoritative dataset root is:
 /media/roar/data1/rosbags/Laguna
 ```
 
-The authoritative Stage A three-LiDAR input is:
+The original accepted Stage A three-LiDAR input is:
 
 ```text
 /media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded
 ```
 
-That bag is already decoded by the sibling checkout:
+The independent Jul26 chasing run_2 cross-run input is:
+
+```text
+/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded
+```
+
+Its information MCAP is
+`/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap`.
+The decoder configs, input audit, run_4 data-unavailable finding, and offline
+front/rear correspondence result are recorded in the
+[Jul26 run_2 data contract](docs/jul26_run2_data_contract.md).
+
+Both PointCloud2 bags were decoded by the sibling checkout:
 
 ```text
 /home/roar/Documents/perception-ws
@@ -142,7 +154,7 @@ export PERCEPTION_WS_ROOT=/home/roar/Documents/perception-ws
 export RACE_COMMON_ROOT=/home/roar/Documents/race_common
 export LAGUNA_ROOT=/media/roar/data1/rosbags/Laguna
 export DECODED_LIDAR_BAG="${LAGUNA_ROOT}/prep_bag/ls_jul_26_3lidar_decoded"
-export RAW_VEHICLE_BAG="${LAGUNA_ROOT}/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap"
+export RAW_VEHICLE_BAG="${LAGUNA_ROOT}/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap"
 export STAGE_A_PERF_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_perf_final"
 export STAGE_A_QUALITY_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_multiwindow_final"
 export STAGE_A_ZERO_REFERENCE_BAG="${LIDAR_DETECTION_ROOT}/stage_a_artifacts/stage_a_ground_pair_zero_reference"

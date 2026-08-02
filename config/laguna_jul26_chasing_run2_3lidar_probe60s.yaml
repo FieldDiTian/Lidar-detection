@@ -1,0 +1,30 @@
+# Laguna Seca jul_26(chasing) run_2: bounded three-LiDAR decoder probe.
+#
+# This config is consumed by perception-ws/src/pcap/build/decode_pcap.  The
+# literal PCAP filename contains strftime tokens and must not be expanded.
+output:
+  dir: /media/roar/data1/rosbags/Laguna/prep_bag
+  bag_name: ls_jul_26_chasing_run_2_3lidar_probe60s
+  compression: zstd_fast
+  parallel: true
+
+enable_pcap: true
+enable_can: false
+
+input_bag:
+  path: ""
+  include_topics_file: ""
+  exclude_topics: []
+
+sensor_groups:
+  - type: luminar_iris
+    pcap: /media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/lidar_bridge_%Y%m%d_%H%M%S.pcap
+    max_decode_seconds: 60
+    lines_per_frame: 64
+    rays_per_line: 1100
+    return_filter: STRONGEST
+    drop_empty_rays: false
+    sensors:
+      - {ip: "10.42.37.20", sensor_id: 20, topic: /luminar_front/points, frame_id: luminar_front}
+      - {ip: "10.42.37.21", sensor_id: 21, topic: /luminar_right/points, frame_id: luminar_right}
+      - {ip: "10.42.37.22", sensor_id: 22, topic: /luminar_left/points, frame_id: luminar_left}

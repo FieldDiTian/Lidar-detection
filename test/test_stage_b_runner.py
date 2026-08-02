@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -11,13 +12,14 @@ sys.path.insert(0, str(ROOT))
 
 import scripts.run_stage_b_windows as runner
 from scripts.run_stage_b_windows import (
-    DECODED_START_NS,
+    BagSummary,
+    BagTopicSummary,
     OUTPUT_TOPICS,
-    RAW_START_NS,
     RAW_TOPICS,
     REVIEW_RAW_TOPICS,
     STAGE_C_OUTPUT_TOPICS,
     Window,
+    _build_replay_plan,
     _capture_report,
     _confirm_decoded_player_resumed,
     _decoded_endpoints_ready,
@@ -35,6 +37,58 @@ from scripts.run_stage_b_windows import (
     main,
     parse_window,
 )
+
+
+RUN1_RAW_START_NS = 1_785_083_352_701_183_774
+RUN1_RAW_DURATION_NS = 1_663_152_001_242
+RUN1_DECODED_START_NS = 1_785_083_375_421_596_000
+RUN1_DECODED_DURATION_NS = 1_647_280_357_143
+
+
+def _input_summary(
+    uri: str,
+    start_ns: int,
+    duration_ns: int,
+    *,
+    decoded_count: int | None = None,
+) -> BagSummary:
+    if decoded_count is None:
+        topics = {
+            topic: BagTopicSummary(message_type, 100, "cdr")
+            for topic, message_type in runner.RAW_TOPIC_TYPES.items()
+        }
+    else:
+        topics = {
+            topic: BagTopicSummary(
+                runner.POINTCLOUD2_TYPE, decoded_count, "cdr"
+            )
+            for topic in runner.DECODED_TOPICS
+        }
+    return BagSummary(
+        uri=uri,
+        storage_identifier="mcap",
+        start_ns=start_ns,
+        duration_ns=duration_ns,
+        message_count=sum(topic.message_count for topic in topics.values()),
+        topics=topics,
+    )
+
+
+def _run1_plan(*windows: Window) -> runner.ReplayPlan:
+    return _build_replay_plan(
+        _input_summary(
+            "/bags/run_1/raw.mcap",
+            RUN1_RAW_START_NS,
+            RUN1_RAW_DURATION_NS,
+        ),
+        _input_summary(
+            "/bags/run_1/decoded",
+            RUN1_DECODED_START_NS,
+            RUN1_DECODED_DURATION_NS,
+            decoded_count=16_474,
+        ),
+        windows,
+    )
 
 
 def _runtime_package_fixture(
@@ -111,27 +165,137 @@ def test_stage_c_runtime_provenance_adds_exact_tracker_binary(
     assert _runtime_package_provenance("stage-c") == expected
 
 
-def test_ready160_time_contract() -> None:
-    window = parse_window("1261.08:16.0")
+def test_run1_metadata_preserves_ready160_time_contract() -> None:
+    plan = _run1_plan(parse_window("1261.08:16.0"))
+    window = plan.windows[0]
     assert window.raw_offset_s == pytest.approx(1271.0)
     assert window.decoded_nominal_start_ns == 1_785_084_636_501_596_000
     assert window.pause_clock_ns == 1_785_084_636_626_596_000
     assert window.raw_duration_s == pytest.approx(31.0, abs=1.0e-6)
-    raw_start = RAW_START_NS / 1.0e9 + window.raw_offset_s
-    decoded_start = DECODED_START_NS / 1.0e9 + window.decoded_offset_s
+    assert window.expected_frames == 160
+    raw_start = RUN1_RAW_START_NS / 1.0e9 + window.raw_offset_s
+    decoded_start = (
+        RUN1_DECODED_START_NS / 1.0e9 + window.decoded_offset_s
+    )
     assert decoded_start - raw_start == pytest.approx(12.800412, abs=1.0e-6)
-    assert parse_window("1261.98:12.0").raw_duration_s == pytest.approx(
+    ready120 = _run1_plan(parse_window("1261.98:12.0")).windows[0]
+    assert ready120.raw_duration_s == pytest.approx(
         27.0, abs=1.0e-6
     )
+    assert ready120.expected_frames == 120
+
+
+def test_run2_epoch_is_resolved_even_when_decoded_starts_before_raw() -> None:
+    raw = _input_summary(
+        "/bags/run_2/raw.mcap",
+        1_785_088_977_420_039_891,
+        1_550_039_076_930,
+    )
+    decoded = _input_summary(
+        "/bags/run_2/decoded",
+        1_785_088_901_505_710_000,
+        1_600_000_000_000,
+        decoded_count=16_001,
+    )
+    plan = _build_replay_plan(raw, decoded, [parse_window("100:12")])
+    window = plan.windows[0]
+
+    assert decoded.start_ns < raw.start_ns
+    assert plan.overlap_fraction > 0.98
+    assert window.raw_offset_s == pytest.approx(11.285258109)
+    assert window.decoded_nominal_start_ns == 1_785_089_001_505_710_000
+    assert window.raw_duration_s == pytest.approx(27.0)
+    assert window.expected_frames == 120
+
+
+def test_window_requires_raw_prefill_and_postroll_coverage() -> None:
+    raw = _input_summary(
+        "/bags/run_2/raw.mcap",
+        1_785_088_977_420_039_891,
+        1_550_039_076_930,
+    )
+    decoded = _input_summary(
+        "/bags/run_2/decoded",
+        1_785_088_901_505_710_000,
+        1_600_000_000_000,
+        decoded_count=16_001,
+    )
+    with pytest.raises(RuntimeError, match="lacks raw prefill/postroll"):
+        _build_replay_plan(raw, decoded, [parse_window("80:12")])
 
 
 @pytest.mark.parametrize(
     "value",
-    ["bad", "-1:2", "1:0", "2000:1"],
+    ["bad", "-1:2", "1:0", "nan:1", "1:nan"],
 )
 def test_invalid_windows_fail_closed(value: str) -> None:
     with pytest.raises(Exception):
         parse_window(value)
+
+
+def test_window_range_is_checked_against_supplied_decoded_metadata() -> None:
+    with pytest.raises(RuntimeError, match="extends beyond decoded bag"):
+        _run1_plan(parse_window("2000:1"))
+
+
+def test_replay_plan_rejects_nonoverlapping_or_obviously_mismatched_bags() -> None:
+    raw = _input_summary("/bags/raw", 1_000_000_000_000, 1_000_000_000_000)
+    no_overlap = _input_summary(
+        "/bags/decoded-future",
+        3_000_000_000_000,
+        1_000_000_000_000,
+        decoded_count=10_001,
+    )
+    with pytest.raises(RuntimeError, match="no timestamp overlap"):
+        _build_replay_plan(raw, no_overlap, [parse_window("20:12")])
+
+    ten_percent_overlap = _input_summary(
+        "/bags/decoded-wrong-run",
+        1_900_000_000_000,
+        1_000_000_000_000,
+        decoded_count=10_001,
+    )
+    with pytest.raises(RuntimeError, match="obviously mismatched"):
+        _build_replay_plan(raw, ten_percent_overlap, [parse_window("20:12")])
+
+
+def test_replay_plan_rejects_three_lidar_type_and_count_drift() -> None:
+    raw = _input_summary("/bags/raw", 1_000_000_000_000, 1_000_000_000_000)
+    decoded = _input_summary(
+        "/bags/decoded",
+        1_010_000_000_000,
+        980_000_000_000,
+        decoded_count=9_801,
+    )
+    wrong_type_topics = dict(decoded.topics)
+    wrong_type_topics[runner.DECODED_TOPICS[0]] = BagTopicSummary(
+        "sensor_msgs/msg/LaserScan", 9_801, "cdr"
+    )
+    wrong_type = replace(decoded, topics=wrong_type_topics)
+    with pytest.raises(RuntimeError, match="wrong_types"):
+        _build_replay_plan(raw, wrong_type, [parse_window("20:12")])
+
+    unequal_topics = dict(decoded.topics)
+    unequal_topics[runner.DECODED_TOPICS[-1]] = BagTopicSummary(
+        runner.POINTCLOUD2_TYPE, 9_800, "cdr"
+    )
+    unequal = replace(decoded, topics=unequal_topics)
+    with pytest.raises(RuntimeError, match="message counts differ"):
+        _build_replay_plan(raw, unequal, [parse_window("20:12")])
+
+    missing_topics = dict(decoded.topics)
+    missing_topics.pop(runner.DECODED_TOPICS[1])
+    missing = replace(decoded, topics=missing_topics)
+    with pytest.raises(RuntimeError, match="missing"):
+        _build_replay_plan(raw, missing, [parse_window("20:12")])
+
+    extra_topics = dict(decoded.topics)
+    extra_topics["/clock"] = BagTopicSummary(
+        "rosgraph_msgs/msg/Clock", 9_801, "cdr"
+    )
+    extra = replace(decoded, topics=extra_topics)
+    with pytest.raises(RuntimeError, match="unexpected"):
+        _build_replay_plan(raw, extra, [parse_window("20:12")])
 
 
 def _metadata(count: int) -> dict:
@@ -362,8 +526,9 @@ def test_review_raw_player_uses_existing_transient_local_qos(
 
     monkeypatch.setattr(runner, "ManagedProcess", FakeManagedProcess)
     qos_path = tmp_path / "replay_qos.yaml"
+    window = _run1_plan(parse_window("526:60")).windows[0]
     runner._start_raw_player(
-        Window(526.0, 60.0),
+        window,
         tmp_path / "raw.mcap",
         tmp_path / "raw.log",
         {"ROS_DOMAIN_ID": "181"},
@@ -859,6 +1024,12 @@ def test_main_atomically_writes_success_report_with_config_provenance(
     output_report = tmp_path / "reports" / "capture.json"
     counts = {topic: 120 for topic in OUTPUT_TOPICS}
     monkeypatch.setattr(runner, "run", lambda *args, **kwargs: counts)
+    replay_plan = _run1_plan(parse_window("214:12"))
+    monkeypatch.setattr(
+        runner,
+        "_prepare_replay_plan",
+        lambda raw, decoded, windows: replay_plan,
+    )
     runtime_package = _runtime_package_fixture(tmp_path)
     monkeypatch.setattr(
         runner,
@@ -901,6 +1072,10 @@ def test_main_atomically_writes_success_report_with_config_provenance(
         f"stage_b_params_file:={stage_b_config.resolve()}"
     )
     assert report["runtime_binding"]["runtime_package"] == runtime_package
+    timing = report["inputs"]["timing_contract"]
+    assert timing["source"] == "rosbag2 MCAP metadata"
+    assert timing["expected_frames"] == 120
+    assert timing["raw_prefill_s"] == pytest.approx(runner.RAW_PREFILL_S)
     assert report["topic_counts"] == counts
     assert not list(output_report.parent.glob(".*.tmp"))
 

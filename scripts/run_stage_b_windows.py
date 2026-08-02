@@ -42,9 +42,12 @@ from rosbag2_interfaces.srv import IsPaused, Pause, Resume
 from rosgraph_msgs.msg import Clock
 
 
-RAW_START_NS = 1_785_083_352_701_183_774
-DECODED_START_NS = 1_785_083_375_421_596_000
-RAW_OFFSET_DELTA_S = 9.92
+# The online nodes need one complete boundary update and an odometry history
+# before the first decoded scan is released.  This is a relative replay
+# adapter duration, not a dataset epoch or a raw/decoded bag offset.  The old
+# Run-1-only implementation encoded the same lead indirectly as
+# ``decoded_offset + 9.92`` against two absolute start-time constants.
+RAW_PREFILL_S = 12.800412
 PREFILL_CLOCK_HEADROOM_S = 0.125
 # The decoded bag schedules each cloud at its scan-start stamp even though the
 # cloud contains about 99.2 ms of relative point time. Keep the raw clock only
@@ -68,6 +71,8 @@ DECODED_ENDPOINT_STABILITY_S = 2.5
 # capture in memory and flush only after SIGINT so arrival-time audits measure
 # the online publishers, not a mid-run recorder-cache rollover.
 RECORDER_CACHE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
+MIN_OBVIOUS_PAIR_OVERLAP_FRACTION = 0.90
+POINTCLOUD2_TYPE = "sensor_msgs/msg/PointCloud2"
 
 RAW_TOPICS = (
     "/localization/global/odom",
@@ -89,6 +94,12 @@ DECODED_TOPICS = (
     "/luminar_left/points",
     "/luminar_right/points",
 )
+RAW_TOPIC_TYPES = {
+    "/localization/global/odom": "nav_msgs/msg/Odometry",
+    "/bmp/actual_path": "nav_msgs/msg/Path",
+    "/bmp/left_boundary": "nav_msgs/msg/Path",
+    "/bmp/right_boundary": "nav_msgs/msg/Path",
+}
 OUTPUT_TOPICS = (
     "/lidar_detection/clustered_non_ground_points",
     "/lidar_detection/segmentation_diagnostics",
@@ -134,32 +145,64 @@ class Window:
     decoded_offset_s: float
     duration_s: float
 
-    @property
-    def raw_offset_s(self) -> float:
-        return self.decoded_offset_s + RAW_OFFSET_DELTA_S
+
+@dataclass(frozen=True)
+class BagTopicSummary:
+    """Stable topic fields read from rosbag2/MCAP metadata."""
+
+    message_type: str
+    message_count: int
+    serialization_format: str
+
+
+@dataclass(frozen=True)
+class BagSummary:
+    """The metadata needed to pair and schedule one input bag."""
+
+    uri: str
+    storage_identifier: str
+    start_ns: int
+    duration_ns: int
+    message_count: int
+    topics: Mapping[str, BagTopicSummary]
 
     @property
-    def decoded_nominal_start_ns(self) -> int:
-        return DECODED_START_NS + round(self.decoded_offset_s * 1.0e9)
+    def end_ns(self) -> int:
+        return self.start_ns + self.duration_ns
+
+
+@dataclass(frozen=True)
+class ResolvedWindow:
+    """One replay window resolved against a validated raw/decoded pair."""
+
+    decoded_offset_s: float
+    duration_s: float
+    raw_offset_s: float
+    decoded_nominal_start_ns: int
+    pause_clock_ns: int
+    raw_duration_s: float
+    expected_frames: int
+
+
+@dataclass(frozen=True)
+class ReplayPlan:
+    """Fail-closed, metadata-derived timing contract for one replay."""
+
+    raw: BagSummary
+    decoded: BagSummary
+    overlap_start_ns: int
+    overlap_end_ns: int
+    overlap_fraction: float
+    decoded_frame_period_ns: float
+    windows: tuple[ResolvedWindow, ...]
 
     @property
-    def pause_clock_ns(self) -> int:
-        return self.decoded_nominal_start_ns + round(
-            PREFILL_CLOCK_HEADROOM_S * 1.0e9
-        )
-
-    @property
-    def raw_duration_s(self) -> float:
-        raw_absolute_start_s = (
-            RAW_START_NS / 1.0e9 + self.raw_offset_s
-        )
-        decoded_absolute_start_s = self.decoded_nominal_start_ns / 1.0e9
-        raw_lead_s = decoded_absolute_start_s - raw_absolute_start_s
-        return raw_lead_s + self.duration_s + RAW_POSTROLL_S
+    def expected_frames(self) -> int:
+        return sum(window.expected_frames for window in self.windows)
 
 
 def parse_window(value: str) -> Window:
-    """Parse OFFSET:DURATION and reject unsafe/non-positive values."""
+    """Parse OFFSET:DURATION; bag-relative range checks happen in preflight."""
 
     try:
         offset_text, duration_text = value.split(":", maxsplit=1)
@@ -173,10 +216,221 @@ def parse_window(value: str) -> Window:
         raise argparse.ArgumentTypeError(
             "window offset must be non-negative and duration positive"
         )
-    decoded_end_ns = DECODED_START_NS + round((offset + duration) * 1.0e9)
-    if decoded_end_ns > 1_785_085_022_701_953_143:
-        raise argparse.ArgumentTypeError("window extends beyond decoded bag")
     return Window(offset, duration)
+
+
+def _bag_summary_from_metadata(uri: Path, metadata: object) -> BagSummary:
+    """Normalize rosbag2 metadata into a small deterministic value object."""
+
+    try:
+        topics: dict[str, BagTopicSummary] = {}
+        for item in getattr(metadata, "topics_with_message_count"):
+            topic_metadata = getattr(item, "topic_metadata")
+            name = str(getattr(topic_metadata, "name"))
+            if name in topics:
+                raise RuntimeError(f"duplicate topic metadata: {name}")
+            topics[name] = BagTopicSummary(
+                message_type=str(getattr(topic_metadata, "type")),
+                message_count=int(getattr(item, "message_count")),
+                serialization_format=str(
+                    getattr(topic_metadata, "serialization_format", "")
+                ),
+            )
+        summary = BagSummary(
+            uri=str(uri.resolve()),
+            storage_identifier=str(
+                getattr(metadata, "storage_identifier")
+            ),
+            start_ns=int(getattr(metadata, "starting_time").nanoseconds),
+            duration_ns=int(getattr(metadata, "duration").nanoseconds),
+            message_count=int(getattr(metadata, "message_count")),
+            topics=topics,
+        )
+    except (AttributeError, TypeError, ValueError) as error:
+        raise RuntimeError(f"invalid rosbag metadata for {uri}: {error}") from error
+    if summary.storage_identifier != "mcap":
+        raise RuntimeError(
+            f"input bag must use MCAP storage: {summary.uri} has "
+            f"{summary.storage_identifier!r}"
+        )
+    if summary.duration_ns <= 0 or summary.message_count <= 0:
+        raise RuntimeError(
+            f"input bag metadata is empty or non-positive: {summary.uri}"
+        )
+    return summary
+
+
+def _read_bag_summary(uri: Path) -> BagSummary:
+    """Read one file-or-directory MCAP summary without streaming payloads."""
+
+    resolved = uri.resolve()
+    if not resolved.exists():
+        raise FileNotFoundError(resolved)
+    try:
+        import rosbag2_py
+    except ImportError as error:
+        raise RuntimeError("rosbag2_py is required to inspect replay inputs") from error
+    try:
+        metadata = rosbag2_py.Info().read_metadata(str(resolved), "mcap")
+    except Exception as error:
+        raise RuntimeError(
+            f"failed to read finalized MCAP metadata from {resolved}: {error}"
+        ) from error
+    return _bag_summary_from_metadata(resolved, metadata)
+
+
+def _require_topic_contract(
+    summary: BagSummary,
+    expected_types: Mapping[str, str],
+    *,
+    label: str,
+) -> None:
+    """Fail closed on a missing, empty, or type-drifted input topic."""
+
+    missing = sorted(set(expected_types) - set(summary.topics))
+    empty = sorted(
+        topic
+        for topic in expected_types
+        if topic in summary.topics
+        and summary.topics[topic].message_count <= 0
+    )
+    wrong_types = {
+        topic: summary.topics[topic].message_type
+        for topic, expected_type in expected_types.items()
+        if topic in summary.topics
+        and summary.topics[topic].message_type != expected_type
+    }
+    if missing or empty or wrong_types:
+        raise RuntimeError(
+            f"{label} topic contract failed: missing={missing}, "
+            f"empty={empty}, wrong_types={wrong_types}"
+        )
+
+
+def _build_replay_plan(
+    raw: BagSummary,
+    decoded: BagSummary,
+    windows: Sequence[Window],
+) -> ReplayPlan:
+    """Purely validate and resolve replay timing from two bag summaries."""
+
+    _require_topic_contract(raw, RAW_TOPIC_TYPES, label="raw bag")
+    decoded_types = {topic: POINTCLOUD2_TYPE for topic in DECODED_TOPICS}
+    _require_topic_contract(decoded, decoded_types, label="decoded bag")
+    unexpected_decoded_topics = sorted(
+        set(decoded.topics) - set(DECODED_TOPICS)
+    )
+    if unexpected_decoded_topics:
+        raise RuntimeError(
+            "decoded bag must contain only the synchronized three-LiDAR "
+            f"topics; unexpected={unexpected_decoded_topics}"
+        )
+
+    decoded_counts = tuple(
+        decoded.topics[topic].message_count for topic in DECODED_TOPICS
+    )
+    if len(set(decoded_counts)) != 1:
+        raise RuntimeError(
+            "decoded three-LiDAR message counts differ: "
+            + ", ".join(
+                f"{topic}={count}"
+                for topic, count in zip(DECODED_TOPICS, decoded_counts)
+            )
+        )
+    decoded_count = decoded_counts[0]
+    if decoded_count < 2:
+        raise RuntimeError(
+            "decoded bag needs at least two synchronized frames per LiDAR"
+        )
+
+    overlap_start_ns = max(raw.start_ns, decoded.start_ns)
+    overlap_end_ns = min(raw.end_ns, decoded.end_ns)
+    overlap_duration_ns = overlap_end_ns - overlap_start_ns
+    if overlap_duration_ns <= 0:
+        raise RuntimeError(
+            "raw and decoded bags have no timestamp overlap: "
+            f"raw=[{raw.start_ns},{raw.end_ns}], "
+            f"decoded=[{decoded.start_ns},{decoded.end_ns}]"
+        )
+    shorter_duration_ns = min(raw.duration_ns, decoded.duration_ns)
+    overlap_fraction = overlap_duration_ns / shorter_duration_ns
+    if overlap_fraction < MIN_OBVIOUS_PAIR_OVERLAP_FRACTION:
+        raise RuntimeError(
+            "raw and decoded bags are obviously mismatched: "
+            f"overlap_fraction={overlap_fraction:.6f} < "
+            f"{MIN_OBVIOUS_PAIR_OVERLAP_FRACTION:.2f}"
+        )
+
+    decoded_frame_period_ns = decoded.duration_ns / (decoded_count - 1)
+    if not decoded_frame_period_ns > 0.0:
+        raise RuntimeError("decoded frame period is non-positive")
+    if not windows:
+        raise RuntimeError("at least one replay window is required")
+
+    prefill_ns = round(RAW_PREFILL_S * 1.0e9)
+    postroll_ns = round(RAW_POSTROLL_S * 1.0e9)
+    headroom_ns = round(PREFILL_CLOCK_HEADROOM_S * 1.0e9)
+    resolved_windows: list[ResolvedWindow] = []
+    for index, window in enumerate(windows):
+        decoded_offset_ns = round(window.decoded_offset_s * 1.0e9)
+        duration_ns = round(window.duration_s * 1.0e9)
+        decoded_start_ns = decoded.start_ns + decoded_offset_ns
+        decoded_end_ns = decoded_start_ns + duration_ns
+        if decoded_start_ns < decoded.start_ns or decoded_end_ns > decoded.end_ns:
+            raise RuntimeError(
+                f"window {index} extends beyond decoded bag: "
+                f"window=[{decoded_start_ns},{decoded_end_ns}], "
+                f"decoded=[{decoded.start_ns},{decoded.end_ns}]"
+            )
+
+        raw_start_ns = decoded_start_ns - prefill_ns
+        raw_end_ns = decoded_end_ns + postroll_ns
+        if raw_start_ns < raw.start_ns or raw_end_ns > raw.end_ns:
+            raise RuntimeError(
+                f"window {index} lacks raw prefill/postroll coverage: "
+                f"required=[{raw_start_ns},{raw_end_ns}], "
+                f"raw=[{raw.start_ns},{raw.end_ns}]"
+            )
+        expected_frames = round(duration_ns / decoded_frame_period_ns)
+        if expected_frames <= 0:
+            raise RuntimeError(
+                f"window {index} contains no metadata-derived LiDAR frames"
+            )
+        resolved_windows.append(
+            ResolvedWindow(
+                decoded_offset_s=window.decoded_offset_s,
+                duration_s=window.duration_s,
+                raw_offset_s=(raw_start_ns - raw.start_ns) / 1.0e9,
+                decoded_nominal_start_ns=decoded_start_ns,
+                pause_clock_ns=decoded_start_ns + headroom_ns,
+                raw_duration_s=(raw_end_ns - raw_start_ns) / 1.0e9,
+                expected_frames=expected_frames,
+            )
+        )
+
+    return ReplayPlan(
+        raw=raw,
+        decoded=decoded,
+        overlap_start_ns=overlap_start_ns,
+        overlap_end_ns=overlap_end_ns,
+        overlap_fraction=overlap_fraction,
+        decoded_frame_period_ns=decoded_frame_period_ns,
+        windows=tuple(resolved_windows),
+    )
+
+
+def _prepare_replay_plan(
+    raw_bag: Path,
+    decoded_bag: Path,
+    windows: Sequence[Window],
+) -> ReplayPlan:
+    """Inspect both MCAPs once, then apply the pure replay-plan checks."""
+
+    return _build_replay_plan(
+        _read_bag_summary(raw_bag),
+        _read_bag_summary(decoded_bag),
+        windows,
+    )
 
 
 def _wait_for_text(
@@ -392,7 +646,7 @@ def _wait_for_decoded_endpoints(
 
 
 def _start_raw_player(
-    window: Window,
+    window: ResolvedWindow,
     raw_bag: Path,
     log_path: Path,
     environment: dict[str, str],
@@ -438,7 +692,7 @@ def _start_raw_player(
 
 
 def _start_decoded_player(
-    window: Window,
+    window: ResolvedWindow,
     decoded_bag: Path,
     qos_path: Path,
     log_path: Path,
@@ -803,14 +1057,42 @@ def _pipeline_output_topics(pipeline: str) -> tuple[str, ...]:
     raise ValueError(f"unsupported pipeline: {pipeline}")
 
 
-def _window_provenance(window: Window) -> dict[str, Any]:
-    return {
+def _window_provenance(
+    window: Window | ResolvedWindow,
+) -> dict[str, Any]:
+    provenance = {
         "decoded_offset_s": window.decoded_offset_s,
         "duration_s": window.duration_s,
-        "raw_offset_s": window.raw_offset_s,
-        "decoded_nominal_start_ns": window.decoded_nominal_start_ns,
-        "pause_clock_ns": window.pause_clock_ns,
-        "raw_duration_s": window.raw_duration_s,
+    }
+    if isinstance(window, ResolvedWindow):
+        provenance.update(
+            {
+                "raw_offset_s": window.raw_offset_s,
+                "decoded_nominal_start_ns": window.decoded_nominal_start_ns,
+                "pause_clock_ns": window.pause_clock_ns,
+                "raw_duration_s": window.raw_duration_s,
+                "expected_frames": window.expected_frames,
+            }
+        )
+    return provenance
+
+
+def _bag_summary_provenance(summary: BagSummary) -> dict[str, Any]:
+    return {
+        "uri": summary.uri,
+        "storage_identifier": summary.storage_identifier,
+        "start_ns": summary.start_ns,
+        "duration_ns": summary.duration_ns,
+        "end_ns": summary.end_ns,
+        "message_count": summary.message_count,
+        "topics": {
+            topic: {
+                "message_type": entry.message_type,
+                "message_count": entry.message_count,
+                "serialization_format": entry.serialization_format,
+            }
+            for topic, entry in sorted(summary.topics.items())
+        },
     }
 
 
@@ -820,6 +1102,7 @@ def _capture_report(
     vehicle_detection_config: Mapping[str, Any] | None = None,
     target_tracking_config: Mapping[str, Any] | None = None,
     runtime_package: Mapping[str, Any] | None = None,
+    replay_plan: ReplayPlan | None = None,
 ) -> dict[str, Any]:
     pipeline = getattr(arguments, "pipeline", "stage-b")
     execution_mode = getattr(arguments, "execution_mode", "standalone")
@@ -842,7 +1125,7 @@ def _capture_report(
     raw_topics = list(RAW_TOPICS)
     if bool(getattr(arguments, "include_review_topics", False)):
         raw_topics.extend(REVIEW_RAW_TOPICS)
-    return {
+    report = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "artifact_kind": (
             REPORT_ARTIFACT_KIND
@@ -952,9 +1235,31 @@ def _capture_report(
             "recorded_visualization_topics": list(visualization_topics),
         },
         "windows": [
-            _window_provenance(window) for window in arguments.window
+            _window_provenance(window)
+            for window in (
+                replay_plan.windows
+                if replay_plan is not None
+                else arguments.window
+            )
         ],
     }
+    if replay_plan is not None:
+        report["inputs"]["timing_contract"] = {
+            "source": "rosbag2 MCAP metadata",
+            "raw": _bag_summary_provenance(replay_plan.raw),
+            "decoded": _bag_summary_provenance(replay_plan.decoded),
+            "overlap_start_ns": replay_plan.overlap_start_ns,
+            "overlap_end_ns": replay_plan.overlap_end_ns,
+            "overlap_fraction": replay_plan.overlap_fraction,
+            "minimum_pair_overlap_fraction": (
+                MIN_OBVIOUS_PAIR_OVERLAP_FRACTION
+            ),
+            "raw_prefill_s": RAW_PREFILL_S,
+            "raw_postroll_s": RAW_POSTROLL_S,
+            "decoded_frame_period_ns": replay_plan.decoded_frame_period_ns,
+            "expected_frames": replay_plan.expected_frames,
+        }
+    return report
 
 
 def _write_json_atomic(path: Path, document: Mapping[str, Any]) -> None:
@@ -1147,6 +1452,7 @@ def run(
     segmentation_config: Mapping[str, Any] | None = None,
     vehicle_detection_config: Mapping[str, Any] | None = None,
     target_tracking_config: Mapping[str, Any] | None = None,
+    replay_plan: ReplayPlan | None = None,
 ) -> dict[str, int]:
     pipeline = getattr(arguments, "pipeline", "stage-b")
     execution_mode = getattr(arguments, "execution_mode", "standalone")
@@ -1214,6 +1520,17 @@ def run(
             raise FileNotFoundError(source)
     if "ROS_DOMAIN_ID" not in os.environ:
         raise RuntimeError("set an isolated ROS_DOMAIN_ID explicitly")
+    if replay_plan is None:
+        replay_plan = _prepare_replay_plan(
+            raw_bag, decoded_bag, arguments.window
+        )
+    elif (
+        replay_plan.raw.uri != str(raw_bag)
+        or replay_plan.decoded.uri != str(decoded_bag)
+    ):
+        raise RuntimeError(
+            "replay plan input paths do not match --raw-bag/--decoded-bag"
+        )
 
     log_directory.parent.mkdir(parents=True, exist_ok=True)
     log_directory.mkdir(parents=False)
@@ -1270,7 +1587,7 @@ def run(
 
         recorder_log = log_directory / "record.log"
         expected_frames = 0
-        for index, window in enumerate(arguments.window):
+        for index, window in enumerate(replay_plan.windows):
             accepted_before = _text_count(
                 launch_log, "Accepted paired track model stamp"
             )
@@ -1366,7 +1683,7 @@ def run(
                 raise RuntimeError(
                     f"player failed: raw={raw_code}, decoded={decoded_code}"
                 )
-            expected_frames += round(window.duration_s * 10.0)
+            expected_frames += window.expected_frames
 
         if live_only:
             launch.interrupt()
@@ -1435,6 +1752,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         target_tracking_config = _target_tracking_config_provenance(
             arguments.stage_c_config
         )
+        replay_plan = _prepare_replay_plan(
+            arguments.raw_bag,
+            arguments.decoded_bag,
+            arguments.window,
+        )
         runtime_package = (
             _runtime_package_provenance()
             if (
@@ -1452,12 +1774,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 vehicle_detection_config,
                 target_tracking_config,
                 runtime_package,
+                replay_plan,
             )
         counts = run(
             arguments,
             segmentation_config=segmentation_config,
             vehicle_detection_config=vehicle_detection_config,
             target_tracking_config=target_tracking_config,
+            replay_plan=replay_plan,
         )
     except Exception as error:
         if arguments.output_report is not None:
