@@ -187,12 +187,17 @@ def test_laguna_range_image_and_paper_parameters(parameters):
     )
     assert segmentation["ngrir_window"] == 9
     assert segmentation["ngrir_max_range_difference_m"] == pytest.approx(5.0)
+    assert segmentation["ngrir_observed_recovery"] == {
+        "enabled": True,
+        "max_range_delta_m": pytest.approx(5.0),
+        "max_same_label_3d_distance_m": pytest.approx(1.0),
+    }
 
     merge = parameters["merge"]
     assert merge["maximum_point_distance_m"] == pytest.approx(1.8)
     assert merge["vertical_ground_cleanup"] == {
         "enabled": True,
-        "minimum_vertical_span_m": pytest.approx(0.05),
+        "minimum_vertical_span_m": pytest.approx(0.03),
     }
     assert merge["front_left"] == {
         "enabled": True,
@@ -344,3 +349,57 @@ def test_stage_a_audit_failure_still_fails_top_level_verdict():
         "perception_ws": ["decoder contract changed"]
     }
     assert result["stage_gates"]["stage_b_and_later"]["passed"] is True
+
+
+def test_assumption_audit_accepts_an_explicit_per_dataset_decode_config(
+    tmp_path, monkeypatch
+):
+    audit = _load_audit_module()
+    repository = tmp_path / "perception-ws"
+    decoder = (
+        repository
+        / "src/pcap/src/decoders/luminar_iris_decoder.cpp"
+    )
+    codec = (
+        repository
+        / "src/pcap/thirdparty/luminar_sdk/lib/"
+        "lum_drivers_lidar_iris_codecs/include/"
+        "lum_drivers_lidar_iris_codecs/combined_layer_codec.h"
+    )
+    decoder.parent.mkdir(parents=True)
+    codec.parent.mkdir(parents=True)
+    decoder.write_text(
+        "\n".join(
+            (
+                "field.datatype = sensor_msgs::msg::PointField::FLOAT64",
+                "const double rel_sec = 0.0;",
+                "UnstructuredCombinedLayer",
+            )
+        )
+    )
+    codec.write_text("// sdk codec\n")
+    dataset_config = tmp_path / "run2_decode.yaml"
+    dataset_config.write_text("sensor_groups: []\n")
+    monkeypatch.setattr(audit, "EXPECTED_DECODER_SHA256", audit._sha256(decoder))
+    monkeypatch.setattr(audit, "git_state", lambda _: {"head": "test"})
+
+    report = audit.audit_perception_ws(repository, dataset_config)
+
+    assert report["failures"] == []
+    assert report["decode_config_path"] == str(dataset_config.resolve())
+    assert report["decode_config_sha256"] == audit._sha256(dataset_config)
+
+
+def test_assumption_audit_cli_preserves_explicit_decode_config():
+    audit = _load_audit_module()
+    arguments = audit.parse_arguments(
+        [
+            "--bag",
+            "/tmp/decoded",
+            "--decode-config",
+            "/tmp/run2_decode.yaml",
+        ]
+    )
+
+    assert arguments.bag == Path("/tmp/decoded")
+    assert arguments.decode_config == Path("/tmp/run2_decode.yaml")

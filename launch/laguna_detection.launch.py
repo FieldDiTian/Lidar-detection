@@ -13,6 +13,9 @@ def generate_launch_description():
     stage_a_params_file = LaunchConfiguration("stage_a_params_file")
     stage_b_params_file = LaunchConfiguration("stage_b_params_file")
     use_sim_time = LaunchConfiguration("use_sim_time")
+    ground_pair_distance_override = LaunchConfiguration(
+        "minimum_ground_pair_distance_m_override"
+    )
 
     stage_a = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -27,6 +30,9 @@ def generate_launch_description():
         launch_arguments={
             "params_file": stage_a_params_file,
             "use_sim_time": use_sim_time,
+            "minimum_ground_pair_distance_m_override": (
+                ground_pair_distance_override
+            ),
         }.items(),
     )
 
@@ -69,6 +75,14 @@ def generate_launch_description():
                 "use_sim_time",
                 default_value="true",
                 description="Use /clock while replaying Laguna rosbags",
+            ),
+            DeclareLaunchArgument(
+                "minimum_ground_pair_distance_m_override",
+                default_value="",
+                description=(
+                    "Optional finite non-negative Stage-A ground-pair "
+                    "distance override; empty preserves stage_a_params_file"
+                ),
             ),
             stage_a,
             stage_b,

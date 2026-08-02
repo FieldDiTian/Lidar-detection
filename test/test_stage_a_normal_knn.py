@@ -314,6 +314,15 @@ def test_report_contains_sensor_range_strata_and_all_parameters() -> None:
     }
     assert report["aggregate"]["overall"]["f1"] == 1.0
     assert report["frames"][0]["stamp_ns"] == 123
+    assert set(report["frames"][0]["by_sensor"]) == {"0", "1"}
+    assert (
+        report["frames"][0]["by_sensor"]["0"]["eligible_points"]
+        == floor_points
+    )
+    assert (
+        report["frames"][0]["by_sensor"]["1"]["eligible_points"]
+        == xyz.shape[0] - floor_points
+    )
 
 
 def test_sparse_points_remain_unresolved_instead_of_becoming_fake_planes() -> None:

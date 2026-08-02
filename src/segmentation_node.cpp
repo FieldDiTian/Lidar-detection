@@ -421,6 +421,16 @@ private:
     segmentation_config.ngrir_max_range_difference_m =
         declare_parameter<double>("segmentation.ngrir_max_range_difference_m",
                                   5.0);
+    segmentation_config.ngrir_observed_recovery.enabled =
+        declare_parameter<bool>("segmentation.ngrir_observed_recovery.enabled",
+                                false);
+    segmentation_config.ngrir_observed_recovery.max_range_delta_m =
+        declare_parameter<double>(
+            "segmentation.ngrir_observed_recovery.max_range_delta_m", 2.0);
+    segmentation_config.ngrir_observed_recovery.max_same_label_3d_distance_m =
+        declare_parameter<double>("segmentation.ngrir_observed_recovery."
+                                  "max_same_label_3d_distance_m",
+                                  0.5);
     segmentation_config.wrap_azimuth =
         declare_parameter<bool>("segmentation.wrap_azimuth", false);
     segmentation_config.collect_debug_images =
@@ -1412,6 +1422,22 @@ private:
               "nearest_same_column_non_empty_arithmetic_mean");
     add_value(status, "ground_pair_observability_policy",
               "minimum_3d_connecting_vector_distance");
+    add_value(status, "ngrir_observed_recovery_policy",
+              segmenter_->config().ngrir_observed_recovery.enabled
+                  ? "original_observed_return_supported_by_original_non_ground_"
+                    "same_final_bfs_label"
+                  : "disabled");
+    add_value(status, "ngrir_observed_recovery_enabled",
+              segmenter_->config().ngrir_observed_recovery.enabled ? "true"
+                                                                   : "false");
+    add_value(
+        status, "ngrir_observed_recovery_max_range_delta_m",
+        number_string(
+            segmenter_->config().ngrir_observed_recovery.max_range_delta_m));
+    add_value(status, "ngrir_observed_recovery_max_same_label_3d_distance_m",
+              number_string(
+                  segmenter_->config()
+                      .ngrir_observed_recovery.max_same_label_3d_distance_m));
     add_value(status, "input_existence_probability_policy",
               "sdk_existence_probability_minimum_uint8");
     add_value(status, "merged_vertical_ground_cleanup_policy",
@@ -1504,6 +1530,40 @@ private:
                 count_string(
                     sensor_results[sensor]
                         .segmentation.stats.discarded_collision_input_points));
+      add_value(
+          status, prefix + "ngrir_repaired_observed_pixels",
+          count_string(sensor_results[sensor]
+                           .segmentation.stats.ngrir_repaired_observed_pixels));
+      add_value(
+          status, prefix + "ngrir_observed_recovery_range_rejected_pixels",
+          count_string(sensor_results[sensor]
+                           .segmentation.stats
+                           .ngrir_observed_recovery_range_rejected_pixels));
+      add_value(status,
+                prefix + "ngrir_observed_recovery_no_same_label_support_pixels",
+                count_string(
+                    sensor_results[sensor]
+                        .segmentation.stats
+                        .ngrir_observed_recovery_no_same_label_support_pixels));
+      add_value(
+          status, prefix + "ngrir_observed_recovery_distance_rejected_pixels",
+          count_string(sensor_results[sensor]
+                           .segmentation.stats
+                           .ngrir_observed_recovery_distance_rejected_pixels));
+      add_value(status, prefix + "ngrir_recovered_observed_pixels",
+                count_string(
+                    sensor_results[sensor]
+                        .segmentation.stats.ngrir_recovered_observed_pixels));
+      add_value(
+          status, prefix + "ngrir_observed_recovery_hash_voxels",
+          count_string(
+              sensor_results[sensor]
+                  .segmentation.stats.ngrir_observed_recovery_hash_voxels));
+      add_value(
+          status, prefix + "ngrir_observed_recovery_exact_distance_checks",
+          count_string(sensor_results[sensor]
+                           .segmentation.stats
+                           .ngrir_observed_recovery_exact_distance_checks));
     }
 
     add_value(status, "synchronized_sets",
@@ -1569,6 +1629,19 @@ private:
               count_string(merged.stats.valid_input_points));
     add_value(status, "merged_retained_points",
               count_string(merged.stats.retained_points));
+    add_value(status, "merged_ngrir_recovered_input_points",
+              count_string(merged.stats.recovered_input_points));
+    add_value(
+        status,
+        "merged_vertical_ground_cleanup_retained_ngrir_recovered_points",
+        count_string(
+            merged.stats.vertical_ground_cleanup_retained_recovered_points));
+    add_value(
+        status,
+        "merged_vertical_ground_cleanup_reclassified_ngrir_recovered_points",
+        count_string(
+            merged.stats
+                .vertical_ground_cleanup_reclassified_recovered_points));
     add_value(
         status, "merged_vertical_ground_cleanup_candidate_clusters",
         count_string(merged.stats.vertical_ground_cleanup_candidate_clusters));

@@ -39,7 +39,7 @@ The original accepted Stage A three-LiDAR input is:
 /media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded
 ```
 
-The independent Jul26 chasing run_2 cross-run input is:
+The new usable Jul26 chasing run_2 input is:
 
 ```text
 /media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded
@@ -50,6 +50,13 @@ Its information MCAP is
 The decoder configs, input audit, run_4 data-unavailable finding, and offline
 front/rear correspondence result are recorded in the
 [Jul26 run_2 data contract](docs/jul26_run2_data_contract.md).
+
+The current Stage A cohort is this new run_2 plus the existing run_1. The same
+final binary and parameters were selected and evaluated on both records, so
+this is cross-record consistency evidence, not a held-out generalization
+claim. run_4 is excluded as `DATA_UNAVAILABLE`: its MCAP is not readable as a
+finalized rosbag and its LiDAR PCAP is not finalized/does not contain a usable
+three-LiDAR data stream. It is not counted as an algorithm miss.
 
 Both PointCloud2 bags were decoded by the sibling checkout:
 
@@ -81,10 +88,12 @@ The final 2026-07-31 backend results, phased commit record, known limits, and
 workspace cleanup manifest are in the
 [final project outcome](docs/final_outcome_and_cleanup_20260731.md).
 
-Current status: **Stages A, B, and C and the real Foxglove replay panel have
-passed their separate engineering checkpoints.** Stage A's accepted corrective
-sequence ends at `f564c58`; Stage B's accepted optimized checkpoint is
-`bf61bd1`; Stage C's accepted accuracy/latency checkpoint is `b9694fc`.
+Current cross-dataset cycle status: **Stage A run_2 + run_1 validation has
+passed and awaits its required phase commit.** The machine record reports
+`accepted=true`, `821/821` hash-bound report consistency checks passed, and no
+failures. Existing Stage B checkpoint `bf61bd1` and Stage C checkpoint
+`b9694fc` remain historical results bound to the earlier Stage A; they do not
+substitute for rerunning B and C after the new Stage A commit.
 Stage C's planar CVTR EKF, Mahalanobis/Hungarian association, M/N lifecycle,
 sensor-time reset contract, point-count update uncertainty, and canonical
 map-frame outputs pass the sealed Laguna replay and tested-source gates. See the
@@ -99,10 +108,11 @@ bag, real bridge subscriptions, advancing ROS clock, exact bag-bound marker
 payloads, and Foxglove Desktop canvases were independently verified. See the
 [Foxglove acceptance record](docs/foxglove_acceptance.md).
 
-The final Section V comparison remains honestly `COMPARISON_SHORTFALL`.
-Position and speed gates pass, but raw confirmed tracking probability is
-`0.6446` versus Stage B's `0.6667`, and the measured A+B+C mean is
-`26.0874 ms` versus the paper's `26 ms`.
+The prior A+B+C Section V comparison remains recorded as the historical
+`COMPARISON_SHORTFALL`: raw confirmed tracking probability was `0.6446`
+versus Stage B's `0.6667`, and measured A+B+C mean was `26.0874 ms` versus the
+paper's approximately `26 ms`. It must be recomputed after the new Stage A
+commit and is not part of the current Stage A-only verdict.
 
 ## Foxglove A/B/C replay
 
@@ -143,6 +153,12 @@ The GUI proof used an isolated Foxglove profile and did not modify the user's
 existing layouts.
 
 ## Reproducible Stage A commands
+
+The manual single-run launch/record examples below remain useful diagnostics,
+but their historical 100/500-frame outputs are not the current acceptance
+cohort. The formal verdict uses the runner-captured run_2 + run_1 evidence
+bound by `docs/stage_a_acceptance_manifest.json`: five 12-second windows,
+`600` replay frames and `120` scored frames per dataset.
 
 All commands below consume the already-decoded MCAP. They never read raw LiDAR
 PCAP and never invoke or implement a decoder. Use these path definitions in
@@ -344,10 +360,15 @@ for the paper's `20 deg` ground threshold.
 Record the compact cluster cloud, diagnostics, and latency over the same
 four-second source window (`--start-offset 1268.8`) for:
 
-1. a frozen pre-change threshold-zero reference;
-2. the current code with
+1. a first final-binary threshold-zero repeatability capture;
+2. an independent second final-binary capture with
    `segmentation.minimum_ground_pair_distance_m:=0`;
-3. the current Laguna configuration (`0.005 m`).
+3. a final-binary guarded capture with the Laguna value (`0.005 m`).
+
+All three captures must use the same final segmentation binary, canonical
+config, decoded/raw inputs, source window, and timing contract. Each runner
+capture report records the exact override; only final-binary captures belong
+to the final verdict.
 
 Then run the fail-closed paired audit:
 
@@ -356,21 +377,31 @@ python3 scripts/audit_stage_a_ground_pair_guard.py \
   "${STAGE_A_ZERO_CURRENT_BAG}" \
   "${STAGE_A_GUARDED_BAG}" \
   --zero-threshold-reference "${STAGE_A_ZERO_REFERENCE_BAG}" \
+  --zero-threshold-reference-capture-report \
+    "${STAGE_A_ZERO_REFERENCE_BAG}_capture.json" \
+  --baseline-capture-report \
+    "${STAGE_A_ZERO_CURRENT_BAG}_capture.json" \
+  --guarded-capture-report \
+    "${STAGE_A_GUARDED_BAG}_capture.json" \
   --source-bag "${DECODED_LIDAR_BAG}" \
   --source-start-offset-s 1268.8 \
   --source-duration-s 4.0 \
   --qos-profile \
     "${LIDAR_DETECTION_ROOT}/config/laguna_replay_reliable_qos.yaml" \
+  --segmentation-executable \
+    "${LIDAR_DETECTION_ROOT}/build/lidar_detection/segmentation_node" \
+  --canonical-config \
+    "${LIDAR_DETECTION_ROOT}/config/laguna_segmentation.yaml" \
+  --temporal-contract scan-end-offset-v1 \
   --output stage_a_artifacts/stage_a_ground_pair_final_ab.json
 ```
 
 The report must show `40/40` identical semantic stamps, bit-for-bit identical
 threshold-zero PointCloud2 data, guarded-pair p95/maximum fractions no greater
 than `1%/2%`, changed-XYZ p95/maximum fractions no greater than `1%/2%`, and
-zero observed pixels without local SG support. The frozen threshold-zero
-reference is deliberately a pre-change artifact; when changing this algorithm
-again, capture that reference before editing rather than comparing two runs of
-the new implementation.
+zero observed pixels without local SG support. The accepted final-binary run
+measured guard p95/maximum `0.129585% / 0.256115%`, changed-XYZ p95/maximum
+`0.125340% / 0.225231%`, and zero unsupported observed pixels.
 
 ### Three quality evaluators
 
@@ -463,7 +494,8 @@ cannot satisfy the combined acceptance gate.
 
 ### Combined fail-closed Stage A gate
 
-Run this only after producing the final broad reports above:
+Run this only after the complete dual-dataset manifest and every referenced
+report/capture artifact have been produced:
 
 ```bash
 cd "${LIDAR_DETECTION_ROOT}"
@@ -472,34 +504,18 @@ source "${PERCEPTION_WS_ROOT}/install/setup.bash"
 source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
 
 python3 scripts/assess_stage_a_acceptance.py \
-  --assumptions stage_a_artifacts/assumption_audit.json \
-  --replay stage_a_artifacts/stage_a_perf_final_acceptance.json \
-  --broad-replay stage_a_artifacts/stage_a_broad_final_acceptance.json \
-  --ground-pair-audit stage_a_artifacts/stage_a_ground_pair_final_ab.json \
-  --normal-primary stage_a_artifacts/stage_a_final_normal_knn.json \
-  --normal-sensitivity \
-    stage_a_artifacts/stage_a_final_normal_sensitivity_default.json \
-  --normal-sensitivity \
-    stage_a_artifacts/stage_a_final_normal_sensitivity_looser.json \
-  --normal-sensitivity \
-    stage_a_artifacts/stage_a_final_normal_sensitivity_strict.json \
-  --normal-sensitivity \
-    stage_a_artifacts/stage_a_final_normal_sensitivity_n16_r2.json \
-  --normal-sensitivity \
-    stage_a_artifacts/stage_a_final_normal_sensitivity_n32_r3.json \
-  --opponent stage_a_artifacts/stage_a_final_opponent_proxy.json \
-  --output stage_a_artifacts/stage_a_final_verdict.json
+  --evidence-manifest docs/stage_a_acceptance_manifest.json \
+  --output /tmp/stage_a_acceptance_recheck.json
 ```
 
-This is the only machine-readable combined Stage A verdict. It fail-closes on
-the input contract; formal and 500-frame broad replay results; the paired
-threshold-zero/guarded audit; the `5 mm`, `1%/2%`, and zero-support
-observability contract; proxy provenance; normal+KNN coverage and non-ground
-metrics; all three sensor F1 values; all five sensitivities; sensitivity F1
-span; common broad-bag provenance; unique parameter sets; broad opponent
-frame/ROI requirements; and every opponent hard check. It still reports
-engineering acceptance against automated proxies, not accuracy against human
-ground truth.
+This is the machine-readable combined Stage A verdict. The schema-v3
+hash-bound report consistency gate covers both datasets' raw/decoded/output bag
+manifests, `600` replay frames and `120` scored frames per dataset, exact output
+stamp cohorts, capture reports, the final-binary ground-pair A/B, normal+KNN
+primary and five sensitivities, opponent proxy, and config/binary/tool hashes.
+The tracked result is `accepted=true`, `821/821` checks passed, with no
+failures. It remains engineering acceptance against automated proxies, not
+accuracy against human-labelled point ground truth.
 
 ### Exit codes and interpretation
 

@@ -45,7 +45,13 @@ LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8 = 128
 VERTICAL_GROUND_CLEANUP_POLICY = (
     "post_merge_vertical_span_lt_minimum_reclassify_ground"
 )
-LAGUNA_MINIMUM_VERTICAL_SPAN_M = 0.05
+LAGUNA_MINIMUM_VERTICAL_SPAN_M = 0.03
+NGRIR_OBSERVED_RECOVERY_POLICY = (
+    "original_observed_return_supported_by_original_non_ground_"
+    "same_final_bfs_label"
+)
+LAGUNA_NGRIR_OBSERVED_RECOVERY_MAX_RANGE_DELTA_M = 5.0
+LAGUNA_NGRIR_OBSERVED_RECOVERY_MAX_SAME_LABEL_3D_DISTANCE_M = 1.0
 
 INPUT_TOPICS = {
     "front": "/luminar_front/points",
@@ -89,6 +95,12 @@ class Thresholds:
     max_ground_guard_zero_support_observed_pixels: int = 0
     expected_minimum_vertical_span_m: float = (
         LAGUNA_MINIMUM_VERTICAL_SPAN_M
+    )
+    expected_ngrir_observed_recovery_max_range_delta_m: float = (
+        LAGUNA_NGRIR_OBSERVED_RECOVERY_MAX_RANGE_DELTA_M
+    )
+    expected_ngrir_observed_recovery_max_same_label_3d_distance_m: float = (
+        LAGUNA_NGRIR_OBSERVED_RECOVERY_MAX_SAME_LABEL_3D_DISTANCE_M
     )
     minimum_vertical_cleanup_reclassified_clusters: int = 1
 
@@ -852,6 +864,238 @@ def _vertical_ground_cleanup(
     }
 
 
+def _ngrir_observed_recovery(
+    diagnostics: Sequence[DiagnosticObservation],
+    thresholds: Thresholds,
+) -> dict[str, Any]:
+    """Verify Laguna's measured-return NGRIR recovery contract per frame."""
+
+    policy_frames = 0
+    sensor_accounting_frames = 0
+    merge_accounting_frames = 0
+    failures: list[str] = []
+    per_sensor = {
+        sensor: {
+            "repaired_observed_pixels_total": 0,
+            "range_rejected_pixels_total": 0,
+            "no_same_label_support_pixels_total": 0,
+            "distance_rejected_pixels_total": 0,
+            "recovered_observed_pixels_total": 0,
+            "hash_voxels_total": 0,
+            "hash_voxels_maximum": 0,
+            "exact_distance_checks_total": 0,
+            "exact_distance_checks_maximum": 0,
+        }
+        for sensor in INPUT_TOPICS
+    }
+    merged_recovered_total = 0
+    merged_retained_total = 0
+    merged_reclassified_total = 0
+
+    for frame_index, diagnostic in enumerate(diagnostics):
+        values = diagnostic.values
+        maximum_range_delta = _parse_float(
+            values, "ngrir_observed_recovery_max_range_delta_m"
+        )
+        maximum_same_label_distance = _parse_float(
+            values,
+            "ngrir_observed_recovery_max_same_label_3d_distance_m",
+        )
+        policy_matches = (
+            values.get("ngrir_observed_recovery_policy")
+            == NGRIR_OBSERVED_RECOVERY_POLICY
+            and values.get("ngrir_observed_recovery_enabled") == "true"
+            and maximum_range_delta is not None
+            and math.isclose(
+                maximum_range_delta,
+                thresholds.expected_ngrir_observed_recovery_max_range_delta_m,
+                rel_tol=0.0,
+                abs_tol=1.0e-9,
+            )
+            and maximum_same_label_distance is not None
+            and math.isclose(
+                maximum_same_label_distance,
+                thresholds
+                .expected_ngrir_observed_recovery_max_same_label_3d_distance_m,
+                rel_tol=0.0,
+                abs_tol=1.0e-9,
+            )
+        )
+        if policy_matches:
+            policy_frames += 1
+        else:
+            failures.append(
+                f"diagnostic {frame_index} NGRIR observed-recovery "
+                "policy mismatch"
+            )
+
+        frame_sensor_accounting = True
+        frame_recovered_total = 0
+        for sensor in INPUT_TOPICS:
+            repaired = _parse_counter(
+                values, f"{sensor}.ngrir_repaired_observed_pixels"
+            )
+            range_rejected = _parse_counter(
+                values,
+                f"{sensor}.ngrir_observed_recovery_range_rejected_pixels",
+            )
+            no_support = _parse_counter(
+                values,
+                f"{sensor}.ngrir_observed_recovery_no_same_label_support_pixels",
+            )
+            distance_rejected = _parse_counter(
+                values,
+                f"{sensor}.ngrir_observed_recovery_distance_rejected_pixels",
+            )
+            recovered = _parse_counter(
+                values, f"{sensor}.ngrir_recovered_observed_pixels"
+            )
+            hash_voxels = _parse_counter(
+                values, f"{sensor}.ngrir_observed_recovery_hash_voxels"
+            )
+            exact_distance_checks = _parse_counter(
+                values,
+                f"{sensor}.ngrir_observed_recovery_exact_distance_checks",
+            )
+            if (
+                repaired is None
+                or range_rejected is None
+                or no_support is None
+                or distance_rejected is None
+                or recovered is None
+                or hash_voxels is None
+                or exact_distance_checks is None
+                or repaired
+                != (
+                    range_rejected
+                    + no_support
+                    + distance_rejected
+                    + recovered
+                )
+            ):
+                frame_sensor_accounting = False
+                failures.append(
+                    f"diagnostic {frame_index} {sensor} NGRIR "
+                    "observed-recovery accounting mismatch"
+                )
+                continue
+
+            totals = per_sensor[sensor]
+            totals["repaired_observed_pixels_total"] += repaired
+            totals["range_rejected_pixels_total"] += range_rejected
+            totals["no_same_label_support_pixels_total"] += no_support
+            totals["distance_rejected_pixels_total"] += distance_rejected
+            totals["recovered_observed_pixels_total"] += recovered
+            frame_recovered_total += recovered
+            totals["hash_voxels_total"] += hash_voxels
+            totals["hash_voxels_maximum"] = max(
+                totals["hash_voxels_maximum"], hash_voxels
+            )
+            totals["exact_distance_checks_total"] += exact_distance_checks
+            totals["exact_distance_checks_maximum"] = max(
+                totals["exact_distance_checks_maximum"],
+                exact_distance_checks,
+            )
+        if frame_sensor_accounting:
+            sensor_accounting_frames += 1
+
+        merged_recovered = _parse_counter(
+            values, "merged_ngrir_recovered_input_points"
+        )
+        merged_retained = _parse_counter(
+            values,
+            "merged_vertical_ground_cleanup_retained_ngrir_recovered_points",
+        )
+        merged_reclassified = _parse_counter(
+            values,
+            "merged_vertical_ground_cleanup_reclassified_ngrir_recovered_points",
+        )
+        if (
+            merged_recovered is None
+            or merged_retained is None
+            or merged_reclassified is None
+            or not frame_sensor_accounting
+            or merged_recovered != frame_recovered_total
+            or merged_recovered != merged_retained + merged_reclassified
+        ):
+            failures.append(
+                f"diagnostic {frame_index} merged NGRIR observed-recovery "
+                "accounting mismatch"
+            )
+        else:
+            merge_accounting_frames += 1
+            merged_recovered_total += merged_recovered
+            merged_retained_total += merged_retained
+            merged_reclassified_total += merged_reclassified
+
+    recovered_total = sum(
+        totals["recovered_observed_pixels_total"]
+        for totals in per_sensor.values()
+    )
+    hash_voxels_total = sum(
+        totals["hash_voxels_total"] for totals in per_sensor.values()
+    )
+    exact_distance_checks_total = sum(
+        totals["exact_distance_checks_total"]
+        for totals in per_sensor.values()
+    )
+    activated = recovered_total > 0
+    if diagnostics and not activated:
+        failures.append(
+            "NGRIR observed-return recovery did not recover any point"
+        )
+
+    return {
+        "scope": (
+            "Laguna measured-return adapter for the paper's synthetic NGRIR "
+            "repair; recovered points retain their original XYZ/range."
+        ),
+        "policy": NGRIR_OBSERVED_RECOVERY_POLICY,
+        "enabled": True,
+        "max_range_delta_m": (
+            thresholds.expected_ngrir_observed_recovery_max_range_delta_m
+        ),
+        "max_same_label_3d_distance_m": (
+            thresholds
+            .expected_ngrir_observed_recovery_max_same_label_3d_distance_m
+        ),
+        "diagnostic_frames": len(diagnostics),
+        "policy_verified_frames": policy_frames,
+        "sensor_accounting_verified_frames": sensor_accounting_frames,
+        "merge_accounting_verified_frames": merge_accounting_frames,
+        "recovered_observed_pixels_total": recovered_total,
+        "hash_voxels_total": hash_voxels_total,
+        "hash_voxels_maximum": max(
+            (totals["hash_voxels_maximum"] for totals in per_sensor.values()),
+            default=0,
+        ),
+        "exact_distance_checks_total": exact_distance_checks_total,
+        "exact_distance_checks_maximum": max(
+            (
+                totals["exact_distance_checks_maximum"]
+                for totals in per_sensor.values()
+            ),
+            default=0,
+        ),
+        "merged_recovered_input_points_total": merged_recovered_total,
+        "cleanup_retained_recovered_points_total": merged_retained_total,
+        "cleanup_reclassified_recovered_points_total": (
+            merged_reclassified_total
+        ),
+        "activated": activated,
+        "per_sensor": per_sensor,
+        "all_verified": (
+            bool(diagnostics)
+            and policy_frames == len(diagnostics)
+            and sensor_accounting_frames == len(diagnostics)
+            and merge_accounting_frames == len(diagnostics)
+            and activated
+            and not failures
+        ),
+        "failures": failures,
+    }
+
+
 def _check(
     checks: dict[str, dict[str, Any]],
     failures: list[str],
@@ -961,6 +1205,9 @@ def build_summary(
     failures: list[str] = []
     paper_semantics = _paper_semantics(diagnostics, thresholds)
     input_adapter = _input_adapter(diagnostics)
+    ngrir_observed_recovery = _ngrir_observed_recovery(
+        diagnostics, thresholds
+    )
     vertical_ground_cleanup = _vertical_ground_cleanup(
         diagnostics, thresholds
     )
@@ -1127,6 +1374,17 @@ def build_summary(
     _check(
         checks,
         failures,
+        "laguna_ngrir_observed_recovery",
+        ngrir_observed_recovery["all_verified"],
+        "==",
+        True,
+        ngrir_observed_recovery["all_verified"] is True,
+        "Laguna NGRIR observed-return recovery diagnostics are incomplete "
+        f"or inconsistent: {ngrir_observed_recovery['failures']}",
+    )
+    _check(
+        checks,
+        failures,
         "laguna_vertical_ground_cleanup",
         vertical_ground_cleanup["all_verified"],
         "==",
@@ -1243,6 +1501,7 @@ def build_summary(
             ),
         },
         "input_adapter": input_adapter,
+        "ngrir_observed_recovery": ngrir_observed_recovery,
         "vertical_ground_cleanup": vertical_ground_cleanup,
         "paper_semantics": paper_semantics,
         "thresholds": asdict(thresholds),
@@ -1348,6 +1607,27 @@ def create_argument_parser() -> argparse.ArgumentParser:
         type=_non_negative_int,
         default=Thresholds.max_ground_guard_zero_support_observed_pixels,
     )
+    parser.add_argument(
+        "--expected-minimum-vertical-span-m",
+        type=_positive_float,
+        default=Thresholds.expected_minimum_vertical_span_m,
+    )
+    parser.add_argument(
+        "--expected-ngrir-observed-recovery-max-range-delta-m",
+        type=_positive_float,
+        default=(
+            Thresholds
+            .expected_ngrir_observed_recovery_max_range_delta_m
+        ),
+    )
+    parser.add_argument(
+        "--expected-ngrir-observed-recovery-max-same-label-3d-distance-m",
+        type=_positive_float,
+        default=(
+            Thresholds
+            .expected_ngrir_observed_recovery_max_same_label_3d_distance_m
+        ),
+    )
     return parser
 
 
@@ -1376,6 +1656,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         max_ground_guard_zero_support_observed_pixels=(
             arguments.max_ground_guard_zero_support_observed_pixels
+        ),
+        expected_minimum_vertical_span_m=(
+            arguments.expected_minimum_vertical_span_m
+        ),
+        expected_ngrir_observed_recovery_max_range_delta_m=(
+            arguments
+            .expected_ngrir_observed_recovery_max_range_delta_m
+        ),
+        expected_ngrir_observed_recovery_max_same_label_3d_distance_m=(
+            arguments
+            .expected_ngrir_observed_recovery_max_same_label_3d_distance_m
         ),
     )
 

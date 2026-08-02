@@ -18,15 +18,23 @@ only as an advisory diagnostic and is never an acceptance gate.  Frames with
 fewer than 100 ROI points by default are evidence-insufficient and are not
 judged for probable cluster mixing.
 
-The Stage A output cloud is aligned to ``base_link``.  The raw bag's
+The Stage A output cloud is deskewed to ``base_link`` at its scan-end header
+stamp, while its FLOAT64 ``timestamp`` field preserves every point's capture
+time relative to that header.  The opponent pose is therefore interpolated at
+each point capture time and expressed in the common scan-end ego frame.  A
+point whose timestamp is invalid, unbracketed, or covered only by an excessive
+reference bracket is excluded from all ROI and cluster evidence rather than
+falling back to the scan-end opponent pose.
+
+The raw bag's
 ``/localization/global/odom`` reports ``map -> cg`` while AV24 has
 ``base_link -> cg = [1.248, 0, 0.077]`` and ``base_link`` coincident with the
 rear axle.  ``race_common``'s ``cast_transponder_interface`` likewise creates
 the transponder position directly from the opponent
 ``VehicleKinematicState.pose``.  This script therefore shifts both vehicles'
-CG poses rearward by the planar 1.248 m offset, interpolates both pose streams
-by their semantic header stamps, and rejects interpolation brackets wider than
-0.25 s by default.
+CG poses rearward by the planar 1.248 m offset, interpolates ego at the scan-end
+header and the target at each point's semantic capture stamp, and rejects
+interpolation brackets wider than 0.25 s by default.
 
 Exit codes:
 
@@ -54,6 +62,10 @@ SEGMENTED_TOPIC = "/lidar_detection/segmented_points"
 TARGET_TOPIC = "/perception/tracked_objects"
 EGO_ODOM_TOPIC = "/localization/global/odom"
 SOURCE_TRANSPONDER = 1
+REPORT_SCHEMA_VERSION = 2
+MAP_FRAME_ID = "map"
+EGO_CHILD_FRAME_ID = "cg"
+QUATERNION_NORM_TOLERANCE = 1.0e-3
 
 
 @dataclass(frozen=True)
@@ -99,11 +111,46 @@ class CloudPoints:
     y: np.ndarray
     z: np.ndarray
     label: np.ndarray
+    relative_time_s: np.ndarray
 
     def __post_init__(self) -> None:
-        lengths = {len(self.x), len(self.y), len(self.z), len(self.label)}
+        lengths = {
+            len(self.x),
+            len(self.y),
+            len(self.z),
+            len(self.label),
+            len(self.relative_time_s),
+        }
         if len(lengths) != 1:
-            raise ValueError("x/y/z/label arrays must have equal lengths")
+            raise ValueError(
+                "x/y/z/label/relative_time_s arrays must have equal lengths"
+            )
+
+
+@dataclass(frozen=True)
+class PointwiseTargetInBase:
+    """Per-point opponent poses in the common scan-end ego frame."""
+
+    x: np.ndarray
+    y: np.ndarray
+    yaw: np.ndarray
+    valid: np.ndarray
+
+    def __post_init__(self) -> None:
+        lengths = {len(self.x), len(self.y), len(self.yaw), len(self.valid)}
+        if len(lengths) != 1:
+            raise ValueError(
+                "pointwise target x/y/yaw/valid arrays must have equal lengths"
+            )
+
+
+@dataclass(frozen=True)
+class CaptureStamps:
+    """Validated point capture stamps reconstructed from a scan-end header."""
+
+    stamp_ns: np.ndarray
+    valid: np.ndarray
+    counts: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -159,6 +206,7 @@ class EvaluationConfig:
 
     target_id: int = 10
     cg_offset_x_m: float = 1.248
+    maximum_capture_span_s: float = 0.120
     prism: VehiclePrism = field(default_factory=VehiclePrism)
     thresholds: ProxyThresholds = field(default_factory=ProxyThresholds)
 
@@ -170,19 +218,38 @@ def wrap_angle(angle: float) -> float:
 
 
 def quaternion_yaw(quaternion: Any) -> float:
-    """Extract planar yaw from a ROS-compatible quaternion object."""
+    """Extract yaw from a finite, nonzero, near-unit ROS quaternion."""
 
+    x = float(quaternion.x)
+    y = float(quaternion.y)
+    z = float(quaternion.z)
+    w = float(quaternion.w)
+    components = (x, y, z, w)
+    if not all(math.isfinite(component) for component in components):
+        raise ValueError("quaternion components must be finite")
+    norm = math.sqrt(sum(component * component for component in components))
+    if norm <= 0.0:
+        raise ValueError("quaternion norm must be nonzero")
+    if abs(norm - 1.0) > QUATERNION_NORM_TOLERANCE:
+        raise ValueError(
+            "quaternion must be near unit norm: "
+            f"observed {norm:.17g}"
+        )
+    x /= norm
+    y /= norm
+    z /= norm
+    w /= norm
     return math.atan2(
         2.0
         * (
-            float(quaternion.w) * float(quaternion.z)
-            + float(quaternion.x) * float(quaternion.y)
+            w * z
+            + x * y
         ),
         1.0
         - 2.0
         * (
-            float(quaternion.y) * float(quaternion.y)
-            + float(quaternion.z) * float(quaternion.z)
+            y * y
+            + z * z
         ),
     )
 
@@ -191,6 +258,22 @@ def ros_stamp_ns(stamp: Any) -> int:
     """Convert a ROS ``builtin_interfaces/Time``-compatible object."""
 
     return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+
+
+def _require_frame_id(value: Any, expected: str, context: str) -> None:
+    actual = str(value)
+    if actual != expected:
+        raise RuntimeError(
+            f"{context} must use frame_id={expected}, got {actual!r}"
+        )
+
+
+def _pose_is_finite(pose: Pose2) -> bool:
+    return (
+        math.isfinite(pose.x)
+        and math.isfinite(pose.y)
+        and math.isfinite(pose.yaw)
+    )
 
 
 def _deduplicate_samples(samples: Sequence[PoseSample]) -> list[PoseSample]:
@@ -221,6 +304,8 @@ def interpolate_pose(
     stamps = [sample.stamp_ns for sample in ordered]
     index = bisect.bisect_left(stamps, int(stamp_ns))
     if index < len(ordered) and ordered[index].stamp_ns == stamp_ns:
+        if not _pose_is_finite(ordered[index].pose):
+            return InterpolationResult(None, 0.0, "invalid_pose")
         return InterpolationResult(ordered[index].pose, 0.0, None)
     if index == 0 or index == len(ordered):
         return InterpolationResult(None, None, "unbracketed")
@@ -233,6 +318,8 @@ def interpolate_pose(
     gap_s = gap_ns / 1.0e9
     if gap_s > maximum_bracket_gap_s:
         return InterpolationResult(None, gap_s, "bracket_gap")
+    if not _pose_is_finite(before.pose) or not _pose_is_finite(after.pose):
+        return InterpolationResult(None, gap_s, "invalid_pose")
 
     fraction = (stamp_ns - before.stamp_ns) / gap_ns
     yaw_delta = wrap_angle(after.pose.yaw - before.pose.yaw)
@@ -279,6 +366,323 @@ def target_pose_in_base(
     )
 
 
+def reconstruct_capture_stamps(
+    frame_stamp_ns: int,
+    relative_time_s: np.ndarray,
+    maximum_capture_span_s: float = 0.120,
+) -> CaptureStamps:
+    """Reconstruct capture stamps without accepting future/overflow times.
+
+    Stage A's scan-end contract requires every relative point time to be
+    finite and non-positive.  Invalid values are represented by a false mask;
+    their placeholder stamp is never consumed by reference interpolation.
+    """
+
+    if not 0 <= int(frame_stamp_ns) <= np.iinfo(np.int64).max:
+        raise ValueError("frame_stamp_ns must fit non-negative int64")
+    if (
+        not math.isfinite(maximum_capture_span_s)
+        or maximum_capture_span_s <= 0.0
+    ):
+        raise ValueError("maximum_capture_span_s must be finite and positive")
+    relative = np.asarray(relative_time_s, dtype=np.float64)
+    stamps = np.zeros(len(relative), dtype=np.int64)
+    finite = np.isfinite(relative)
+    future = finite & (relative > 0.0)
+    too_old = finite & (relative < -maximum_capture_span_s)
+
+    maximum_seconds = np.iinfo(np.int64).max / 1.0e9
+    convertible = (
+        finite
+        & ~future
+        & ~too_old
+        & (np.abs(relative) <= maximum_seconds)
+    )
+    offsets = np.zeros(len(relative), dtype=np.int64)
+    if np.any(convertible):
+        scaled = (
+            relative[convertible].astype(np.longdouble)
+            * np.longdouble(1.0e9)
+        )
+        # Match the C++ deskewer's std::round (half away from zero), not
+        # numpy.rint's ties-to-even rule.
+        rounded = np.copysign(np.floor(np.abs(scaled) + 0.5), scaled)
+        offsets[convertible] = rounded.astype(np.int64)
+
+    arithmetic_valid = convertible & (
+        offsets >= -int(frame_stamp_ns)
+    )
+    stamps[arithmetic_valid] = (
+        np.int64(frame_stamp_ns) + offsets[arithmetic_valid]
+    )
+    overflow = finite & ~future & ~too_old & ~arithmetic_valid
+    invalid = ~arithmetic_valid
+    return CaptureStamps(
+        stamp_ns=stamps,
+        valid=arithmetic_valid,
+        counts={
+            "total_points": int(len(relative)),
+            "valid_relative_time_points": int(
+                np.count_nonzero(arithmetic_valid)
+            ),
+            "invalid_relative_time_points": int(np.count_nonzero(invalid)),
+            "non_finite_relative_time_points": int(
+                np.count_nonzero(~finite)
+            ),
+            "future_relative_time_points": int(np.count_nonzero(future)),
+            "too_old_relative_time_points": int(
+                np.count_nonzero(too_old)
+            ),
+            "timestamp_overflow_points": int(np.count_nonzero(overflow)),
+            "minimum_relative_time_s": (
+                float(np.min(relative[finite])) if np.any(finite) else None
+            ),
+            "maximum_relative_time_s": (
+                float(np.max(relative[finite])) if np.any(finite) else None
+            ),
+        },
+    )
+
+
+def align_target_to_capture_times(
+    captures: CaptureStamps,
+    target_samples: Sequence[PoseSample],
+    ego_at_scan_end: Pose2,
+    maximum_bracket_gap_s: float,
+    cg_offset_x_m: float,
+) -> tuple[PointwiseTargetInBase, dict[str, Any]]:
+    """Interpolate target pose at each valid point capture stamp.
+
+    The target poses are expressed in one common ego ``base_link`` frame: the
+    ego pose is fixed at the Stage A scan-end header stamp because Stage A has
+    already deskewed every point to that frame.  Target extrapolation is never
+    allowed. Alignment marks only affected points invalid; the report builder
+    then rejects any incomplete frame before proxy scoring.
+    """
+
+    if maximum_bracket_gap_s <= 0.0:
+        raise ValueError("maximum_bracket_gap_s must be positive")
+    if not _pose_is_finite(ego_at_scan_end):
+        raise ValueError("ego_at_scan_end must be finite")
+    if not math.isfinite(cg_offset_x_m):
+        raise ValueError("cg_offset_x_m must be finite")
+    point_count = len(captures.stamp_ns)
+    output_x = np.full(point_count, np.nan, dtype=np.float64)
+    output_y = np.full(point_count, np.nan, dtype=np.float64)
+    output_yaw = np.full(point_count, np.nan, dtype=np.float64)
+    aligned = np.zeros(point_count, dtype=bool)
+    counts: Counter[str] = Counter()
+    maximum_accepted_gap_s: float | None = None
+    maximum_bracket_gap_ns = int(
+        math.floor(maximum_bracket_gap_s * 1.0e9 + 0.5)
+    )
+
+    candidate_indices = np.flatnonzero(captures.valid)
+    ordered = _deduplicate_samples(target_samples)
+    if not ordered:
+        counts["target_no_samples_points"] = len(candidate_indices)
+    elif len(candidate_indices) > 0:
+        sample_stamps = np.asarray(
+            [sample.stamp_ns for sample in ordered], dtype=np.int64
+        )
+        sample_x = np.asarray(
+            [sample.pose.x for sample in ordered], dtype=np.float64
+        )
+        sample_y = np.asarray(
+            [sample.pose.y for sample in ordered], dtype=np.float64
+        )
+        sample_yaw = np.asarray(
+            [sample.pose.yaw for sample in ordered], dtype=np.float64
+        )
+        query = captures.stamp_ns[candidate_indices]
+        insertion = np.searchsorted(sample_stamps, query, side="left")
+
+        target_x = np.full(len(query), np.nan, dtype=np.float64)
+        target_y = np.full(len(query), np.nan, dtype=np.float64)
+        target_yaw = np.full(len(query), np.nan, dtype=np.float64)
+        query_aligned = np.zeros(len(query), dtype=bool)
+
+        within_samples = insertion < len(sample_stamps)
+        exact = np.zeros(len(query), dtype=bool)
+        exact[within_samples] = (
+            sample_stamps[insertion[within_samples]]
+            == query[within_samples]
+        )
+        if np.any(exact):
+            exact_sample_indices = insertion[exact]
+            exact_finite = (
+                np.isfinite(sample_x[exact_sample_indices])
+                & np.isfinite(sample_y[exact_sample_indices])
+                & np.isfinite(sample_yaw[exact_sample_indices])
+            )
+            exact_query_indices = np.flatnonzero(exact)
+            accepted_exact = exact_query_indices[exact_finite]
+            rejected_exact = exact_query_indices[~exact_finite]
+            target_x[accepted_exact] = sample_x[
+                insertion[accepted_exact]
+            ]
+            target_y[accepted_exact] = sample_y[
+                insertion[accepted_exact]
+            ]
+            target_yaw[accepted_exact] = sample_yaw[
+                insertion[accepted_exact]
+            ]
+            query_aligned[accepted_exact] = True
+            if len(accepted_exact) > 0:
+                maximum_accepted_gap_s = 0.0
+            counts["target_invalid_pose_points"] += len(rejected_exact)
+
+        bracketed = (
+            ~exact
+            & (insertion > 0)
+            & (insertion < len(sample_stamps))
+        )
+        bracket_query_indices = np.flatnonzero(bracketed)
+        if len(bracket_query_indices) > 0:
+            before_indices = insertion[bracket_query_indices] - 1
+            after_indices = insertion[bracket_query_indices]
+            gaps_ns = (
+                sample_stamps[after_indices]
+                - sample_stamps[before_indices]
+            )
+            positive_gap = gaps_ns > 0
+            within_gap = positive_gap & (
+                gaps_ns <= maximum_bracket_gap_ns
+            )
+            finite_endpoints = (
+                np.isfinite(sample_x[before_indices])
+                & np.isfinite(sample_y[before_indices])
+                & np.isfinite(sample_yaw[before_indices])
+                & np.isfinite(sample_x[after_indices])
+                & np.isfinite(sample_y[after_indices])
+                & np.isfinite(sample_yaw[after_indices])
+            )
+            accepted = within_gap & finite_endpoints
+            accepted_query_indices = bracket_query_indices[accepted]
+            if len(accepted_query_indices) > 0:
+                accepted_before = before_indices[accepted]
+                accepted_after = after_indices[accepted]
+                accepted_gaps = gaps_ns[accepted]
+                fraction = (
+                    query[accepted_query_indices]
+                    - sample_stamps[accepted_before]
+                ) / accepted_gaps
+                yaw_delta = np.arctan2(
+                    np.sin(
+                        sample_yaw[accepted_after]
+                        - sample_yaw[accepted_before]
+                    ),
+                    np.cos(
+                        sample_yaw[accepted_after]
+                        - sample_yaw[accepted_before]
+                    ),
+                )
+                target_x[accepted_query_indices] = (
+                    sample_x[accepted_before]
+                    + fraction
+                    * (sample_x[accepted_after] - sample_x[accepted_before])
+                )
+                target_y[accepted_query_indices] = (
+                    sample_y[accepted_before]
+                    + fraction
+                    * (sample_y[accepted_after] - sample_y[accepted_before])
+                )
+                target_yaw[accepted_query_indices] = np.arctan2(
+                    np.sin(
+                        sample_yaw[accepted_before] + fraction * yaw_delta
+                    ),
+                    np.cos(
+                        sample_yaw[accepted_before] + fraction * yaw_delta
+                    ),
+                )
+                query_aligned[accepted_query_indices] = True
+                maximum_accepted_gap_s = max(
+                    maximum_accepted_gap_s or 0.0,
+                    float(np.max(accepted_gaps)) / 1.0e9,
+                )
+            counts["target_non_positive_bracket_points"] += int(
+                np.count_nonzero(~positive_gap)
+            )
+            counts["target_bracket_gap_points"] += int(
+                np.count_nonzero(positive_gap & ~within_gap)
+            )
+            counts["target_invalid_pose_points"] += int(
+                np.count_nonzero(within_gap & ~finite_endpoints)
+            )
+        counts["target_unbracketed_points"] += int(
+            np.count_nonzero(~exact & ~bracketed)
+        )
+        accepted_target_x = target_x[query_aligned]
+        accepted_target_y = target_y[query_aligned]
+        accepted_target_yaw = target_yaw[query_aligned]
+        target_cosine = np.cos(accepted_target_yaw)
+        target_sine = np.sin(accepted_target_yaw)
+        target_rear_map_x = (
+            accepted_target_x - target_cosine * cg_offset_x_m
+        )
+        target_rear_map_y = (
+            accepted_target_y - target_sine * cg_offset_x_m
+        )
+
+        ego_cosine = math.cos(ego_at_scan_end.yaw)
+        ego_sine = math.sin(ego_at_scan_end.yaw)
+        base_map_x = ego_at_scan_end.x - ego_cosine * cg_offset_x_m
+        base_map_y = ego_at_scan_end.y - ego_sine * cg_offset_x_m
+        delta_x = target_rear_map_x - base_map_x
+        delta_y = target_rear_map_y - base_map_y
+        accepted_output_indices = candidate_indices[query_aligned]
+        output_x[accepted_output_indices] = (
+            ego_cosine * delta_x + ego_sine * delta_y
+        )
+        output_y[accepted_output_indices] = (
+            -ego_sine * delta_x + ego_cosine * delta_y
+        )
+        output_yaw[accepted_output_indices] = np.arctan2(
+            np.sin(accepted_target_yaw - ego_at_scan_end.yaw),
+            np.cos(accepted_target_yaw - ego_at_scan_end.yaw),
+        )
+        aligned[accepted_output_indices] = True
+    aligned_points = int(np.count_nonzero(aligned))
+    valid_timestamp_points = int(np.count_nonzero(captures.valid))
+    stats: dict[str, Any] = dict(captures.counts)
+    stats.update(
+        {
+            "target_reference_aligned_points": aligned_points,
+            "target_reference_rejected_points": (
+                valid_timestamp_points - aligned_points
+            ),
+            "target_reference_alignment_fraction_all_points": (
+                aligned_points / len(aligned) if len(aligned) else 0.0
+            ),
+            "target_reference_alignment_fraction_valid_timestamps": (
+                aligned_points / valid_timestamp_points
+                if valid_timestamp_points
+                else 0.0
+            ),
+            "maximum_accepted_target_bracket_gap_s": (
+                maximum_accepted_gap_s
+            ),
+        }
+    )
+    for reason in (
+        "target_no_samples_points",
+        "target_unbracketed_points",
+        "target_bracket_gap_points",
+        "target_non_positive_bracket_points",
+        "target_invalid_pose_points",
+    ):
+        stats[reason] = int(counts[reason])
+    return (
+        PointwiseTargetInBase(
+            x=output_x,
+            y=output_y,
+            yaw=output_yaw,
+            valid=aligned,
+        ),
+        stats,
+    )
+
+
 def percentile(values: Sequence[float], quantile: float) -> float | None:
     """Return a linearly interpolated percentile."""
 
@@ -298,21 +702,60 @@ def percentile(values: Sequence[float], quantile: float) -> float | None:
     return ordered[lower] * (1.0 - fraction) + ordered[upper] * fraction
 
 
+def geometry_stats(points: CloudPoints) -> dict[str, int]:
+    """Count finite XYZ tuples without silently dropping corrupt geometry."""
+
+    finite_xyz = (
+        np.isfinite(points.x)
+        & np.isfinite(points.y)
+        & np.isfinite(points.z)
+    )
+    finite_count = int(np.count_nonzero(finite_xyz))
+    total_count = len(points.x)
+    return {
+        "total_points": total_count,
+        "finite_xyz_points": finite_count,
+        "non_finite_xyz_points": total_count - finite_count,
+    }
+
+
 def evaluate_cluster_proxy(
     points: CloudPoints,
-    target: TargetInBase,
+    target: TargetInBase | PointwiseTargetInBase,
     prism: VehiclePrism,
     thresholds: ProxyThresholds,
 ) -> dict[str, Any]:
     """Evaluate one segmented cloud in the target rear-axle frame."""
 
-    finite = (
-        np.isfinite(points.x)
-        & np.isfinite(points.y)
-        & np.isfinite(points.z)
-    )
-    cosine = math.cos(target.yaw)
-    sine = math.sin(target.yaw)
+    point_geometry = geometry_stats(points)
+    if point_geometry["non_finite_xyz_points"] > 0:
+        raise ValueError("cluster proxy requires finite XYZ for every point")
+
+    if isinstance(target, PointwiseTargetInBase):
+        if len(target.x) != len(points.x):
+            raise ValueError(
+                "pointwise target poses must match the cloud point count"
+            )
+        target_valid = np.asarray(target.valid, dtype=bool)
+        target_pose_finite = (
+            np.isfinite(target.x)
+            & np.isfinite(target.y)
+            & np.isfinite(target.yaw)
+        )
+    else:
+        target_valid = np.ones(len(points.x), dtype=bool)
+        target_pose_finite = np.full(
+            len(points.x),
+            math.isfinite(target.x)
+            and math.isfinite(target.y)
+            and math.isfinite(target.yaw),
+            dtype=bool,
+        )
+    if np.any(target_valid & ~target_pose_finite):
+        raise ValueError("valid target poses must be finite")
+    finite = target_valid & target_pose_finite
+    cosine = np.cos(target.yaw)
+    sine = np.sin(target.yaw)
     delta_x = points.x - target.x
     delta_y = points.y - target.y
     target_x = cosine * delta_x + sine * delta_y
@@ -335,6 +778,10 @@ def evaluate_cluster_proxy(
     )
 
     result: dict[str, Any] = {
+        "eligible_points": int(np.count_nonzero(finite)),
+        "excluded_target_unaligned_points": int(
+            np.count_nonzero(~target_valid)
+        ),
         "roi_points": roi_points,
         "non_ground_roi_points": non_ground_points,
         "non_ground_coverage": coverage,
@@ -490,9 +937,72 @@ def build_proxy_report(
     rejection_counts: Counter[str] = Counter()
     truth_aligned_count = 0
     thresholds = config.thresholds
+    ordered_frames = sorted(frames, key=lambda item: item.stamp_ns)
+    frame_stamp_counts = Counter(int(frame.stamp_ns) for frame in ordered_frames)
+    duplicate_stamps = sorted(
+        stamp for stamp, count in frame_stamp_counts.items() if count > 1
+    )
+    if duplicate_stamps:
+        preview = ", ".join(str(stamp) for stamp in duplicate_stamps[:5])
+        raise ValueError(
+            "duplicate Stage A header stamp(s) are not independent evidence: "
+            f"{preview}"
+        )
+    for frame in ordered_frames:
+        if frame.frame_id != "base_link":
+            raise ValueError(
+                "Stage A frame_id must be base_link, got "
+                f"{frame.frame_id!r} at {frame.stamp_ns}"
+            )
+    target_samples = _deduplicate_samples(target_samples)
+    ego_samples = _deduplicate_samples(ego_samples)
+    point_alignment_totals: Counter[str] = Counter()
+    geometry_totals: Counter[str] = Counter()
+    accepted_target_bracket_gaps_s: list[float] = []
+    finite_relative_time_minima_s: list[float] = []
+    finite_relative_time_maxima_s: list[float] = []
+    point_count_fields = (
+        "total_points",
+        "valid_relative_time_points",
+        "invalid_relative_time_points",
+        "non_finite_relative_time_points",
+        "future_relative_time_points",
+        "too_old_relative_time_points",
+        "timestamp_overflow_points",
+        "target_reference_aligned_points",
+        "target_reference_rejected_points",
+        "target_no_samples_points",
+        "target_unbracketed_points",
+        "target_bracket_gap_points",
+        "target_non_positive_bracket_points",
+        "target_invalid_pose_points",
+        "ego_reference_unavailable_points",
+    )
 
-    for frame in sorted(frames, key=lambda item: item.stamp_ns):
-        target_interpolation = interpolate_pose(
+    geometry_count_fields = (
+        "total_points",
+        "finite_xyz_points",
+        "non_finite_xyz_points",
+    )
+
+    for frame in ordered_frames:
+        frame_geometry = geometry_stats(frame.points)
+        for field_name in geometry_count_fields:
+            geometry_totals[field_name] += int(frame_geometry[field_name])
+        captures = reconstruct_capture_stamps(
+            frame.stamp_ns,
+            frame.points.relative_time_s,
+            config.maximum_capture_span_s,
+        )
+        if captures.counts["minimum_relative_time_s"] is not None:
+            finite_relative_time_minima_s.append(
+                float(captures.counts["minimum_relative_time_s"])
+            )
+        if captures.counts["maximum_relative_time_s"] is not None:
+            finite_relative_time_maxima_s.append(
+                float(captures.counts["maximum_relative_time_s"])
+            )
+        target_at_scan_end = interpolate_pose(
             target_samples,
             frame.stamp_ns,
             thresholds.truth_max_bracket_gap_s,
@@ -507,45 +1017,143 @@ def build_proxy_report(
             "stamp_s": frame.stamp_ns / 1.0e9,
             "frame_id": frame.frame_id,
             "target_reference_bracket_gap_s": (
-                target_interpolation.bracket_gap_s
+                target_at_scan_end.bracket_gap_s
+            ),
+            "target_reference_at_scan_end_rejection_reason": (
+                target_at_scan_end.reason
             ),
             "ego_odom_bracket_gap_s": ego_interpolation.bracket_gap_s,
             "target_in_base": None,
+            "point_time_alignment": None,
+            "geometry": frame_geometry,
             "metrics": None,
             "usable": False,
             "rejection_reason": None,
         }
-        if target_interpolation.pose is None:
-            reason = f"target_{target_interpolation.reason}"
+        if ego_interpolation.pose is None:
+            reason = f"ego_{ego_interpolation.reason}"
+            valid_timestamps = int(np.count_nonzero(captures.valid))
+            point_alignment = dict(captures.counts)
+            point_alignment.update(
+                {
+                    "target_reference_aligned_points": 0,
+                    "target_reference_rejected_points": valid_timestamps,
+                    "target_reference_alignment_fraction_all_points": 0.0,
+                    "target_reference_alignment_fraction_valid_timestamps": (
+                        0.0
+                    ),
+                    "maximum_accepted_target_bracket_gap_s": None,
+                    "target_no_samples_points": 0,
+                    "target_unbracketed_points": 0,
+                    "target_bracket_gap_points": 0,
+                    "target_non_positive_bracket_points": 0,
+                    "target_invalid_pose_points": 0,
+                    "ego_reference_unavailable_points": valid_timestamps,
+                }
+            )
+            frame_report["point_time_alignment"] = point_alignment
+            for field_name in point_count_fields:
+                point_alignment_totals[field_name] += int(
+                    point_alignment[field_name]
+                )
             rejection_counts[reason] += 1
             frame_report["rejection_reason"] = reason
             frame_reports.append(frame_report)
             continue
-        if ego_interpolation.pose is None:
-            reason = f"ego_{ego_interpolation.reason}"
+
+        pointwise_target, point_alignment = align_target_to_capture_times(
+            captures,
+            target_samples,
+            ego_interpolation.pose,
+            thresholds.truth_max_bracket_gap_s,
+            config.cg_offset_x_m,
+        )
+        point_alignment["ego_reference_unavailable_points"] = 0
+        frame_report["point_time_alignment"] = point_alignment
+        for field_name in point_count_fields:
+            point_alignment_totals[field_name] += int(
+                point_alignment[field_name]
+            )
+        accepted_gap = point_alignment[
+            "maximum_accepted_target_bracket_gap_s"
+        ]
+        if accepted_gap is not None:
+            accepted_target_bracket_gaps_s.append(float(accepted_gap))
+
+        if target_at_scan_end.pose is not None:
+            scan_end_target = target_pose_in_base(
+                ego_interpolation.pose,
+                target_at_scan_end.pose,
+                config.cg_offset_x_m,
+            )
+            frame_report["target_in_base"] = {
+                "x_m": scan_end_target.x,
+                "y_m": scan_end_target.y,
+                "range_m": math.hypot(
+                    scan_end_target.x, scan_end_target.y
+                ),
+                "yaw_rad": scan_end_target.yaw,
+            }
+
+        aligned_points = int(
+            point_alignment["target_reference_aligned_points"]
+        )
+        total_point_count = int(point_alignment["total_points"])
+        invalid_timestamp_points = int(
+            point_alignment["invalid_relative_time_points"]
+        )
+        if invalid_timestamp_points > 0:
+            reason = (
+                "no_valid_point_timestamps"
+                if int(point_alignment["valid_relative_time_points"]) <= 0
+                else "invalid_point_timestamps"
+            )
+            rejection_counts[reason] += 1
+            frame_report["rejection_reason"] = reason
+            frame_reports.append(frame_report)
+            continue
+        if aligned_points <= 0:
+            valid_timestamps = int(
+                point_alignment["valid_relative_time_points"]
+            )
+            if valid_timestamps <= 0:
+                reason = "no_valid_point_timestamps"
+            elif (
+                int(point_alignment["target_bracket_gap_points"])
+                == valid_timestamps
+            ):
+                reason = "target_bracket_gap"
+            elif (
+                int(point_alignment["target_unbracketed_points"])
+                == valid_timestamps
+            ):
+                reason = "target_unbracketed"
+            else:
+                reason = "target_point_reference_unavailable"
+            rejection_counts[reason] += 1
+            frame_report["rejection_reason"] = reason
+            frame_reports.append(frame_report)
+            continue
+        if aligned_points != total_point_count:
+            reason = "incomplete_target_point_alignment"
             rejection_counts[reason] += 1
             frame_report["rejection_reason"] = reason
             frame_reports.append(frame_report)
             continue
 
         truth_aligned_count += 1
-        target = target_pose_in_base(
-            ego_interpolation.pose,
-            target_interpolation.pose,
-            config.cg_offset_x_m,
-        )
+        if frame_geometry["non_finite_xyz_points"] > 0:
+            reason = "invalid_point_geometry"
+            rejection_counts[reason] += 1
+            frame_report["rejection_reason"] = reason
+            frame_reports.append(frame_report)
+            continue
         metrics = evaluate_cluster_proxy(
             frame.points,
-            target,
+            pointwise_target,
             config.prism,
             thresholds,
         )
-        frame_report["target_in_base"] = {
-            "x_m": target.x,
-            "y_m": target.y,
-            "range_m": math.hypot(target.x, target.y),
-            "yaw_rad": target.yaw,
-        }
         frame_report["metrics"] = metrics
         frame_report["usable"] = bool(metrics["usable"])
         if not metrics["usable"]:
@@ -590,14 +1198,63 @@ def build_proxy_report(
     reference_alignment_fraction = (
         truth_aligned_count / total_frames if total_frames else 0.0
     )
+    total_points = int(point_alignment_totals["total_points"])
+    valid_timestamp_points = int(
+        point_alignment_totals["valid_relative_time_points"]
+    )
+    aligned_target_points = int(
+        point_alignment_totals["target_reference_aligned_points"]
+    )
+    point_time_alignment: dict[str, Any] = {
+        field_name: int(point_alignment_totals[field_name])
+        for field_name in point_count_fields
+    }
+    point_time_alignment.update(
+        {
+            "target_reference_alignment_fraction_all_points": (
+                aligned_target_points / total_points
+                if total_points
+                else 0.0
+            ),
+            "target_reference_alignment_fraction_valid_timestamps": (
+                aligned_target_points / valid_timestamp_points
+                if valid_timestamp_points
+                else 0.0
+            ),
+            "maximum_accepted_target_bracket_gap_s": (
+                max(accepted_target_bracket_gaps_s)
+                if accepted_target_bracket_gaps_s
+                else None
+            ),
+            "minimum_relative_time_s": (
+                min(finite_relative_time_minima_s)
+                if finite_relative_time_minima_s
+                else None
+            ),
+            "maximum_relative_time_s": (
+                max(finite_relative_time_maxima_s)
+                if finite_relative_time_maxima_s
+                else None
+            ),
+        }
+    )
+    geometry = {
+        field_name: int(geometry_totals[field_name])
+        for field_name in geometry_count_fields
+    }
 
     aggregate = {
         "total_stage_a_frames": total_frames,
         "reference_aligned_frames": truth_aligned_count,
         "reference_alignment_fraction": reference_alignment_fraction,
+        "reference_aligned_frame_definition": (
+            "scan_end_ego_pose_and_all_points_capture_time_target_aligned"
+        ),
         "usable_frames": len(usable),
         "rejected_frames": total_frames - len(usable),
         "rejection_counts": dict(sorted(rejection_counts.items())),
+        "point_time_alignment": point_time_alignment,
+        "geometry": geometry,
         "probable_mix_frames": probable_mix_frames,
         "non_ground_coverage": {
             "median": percentile(coverages, 0.50),
@@ -651,6 +1308,30 @@ def build_proxy_report(
     maximum_outside_fraction = aggregate[
         "dominant_cluster_outside_inflated_prism_fraction"
     ]["maximum"]
+    invalid_point_timestamps = int(
+        aggregate["point_time_alignment"][
+            "invalid_relative_time_points"
+        ]
+    )
+    invalid_point_geometry = int(aggregate["geometry"]["non_finite_xyz_points"])
+    _check(
+        checks,
+        failures,
+        "invalid_point_timestamps",
+        invalid_point_timestamps,
+        "<=",
+        0,
+        invalid_point_timestamps <= 0,
+    )
+    _check(
+        checks,
+        failures,
+        "invalid_point_geometry",
+        invalid_point_geometry,
+        "<=",
+        0,
+        invalid_point_geometry <= 0,
+    )
     _check(
         checks,
         failures,
@@ -750,15 +1431,16 @@ def build_proxy_report(
     )
 
     return {
-        "schema_version": 1,
+        "schema_version": REPORT_SCHEMA_VERSION,
         "verdict": "PASS" if not failures else "FAIL",
         "proxy_not_point_ground_truth": True,
         "reference_is_not_ground_truth": True,
         "methodology": {
             "description": (
-                "Opponent rear-axle-pose-aligned clustering proxy; both "
-                "transponder and ego CG poses are shifted to rear axle; "
-                "this is not point-level semantic ground truth."
+                "Capture-time opponent rear-axle-pose-aligned clustering "
+                "proxy in the common scan-end ego frame; both transponder "
+                "and ego CG poses are shifted to rear axle; this is not "
+                "point-level semantic ground truth."
             ),
             "target_reference": (
                 "race_msgs/TrackedObject with SOURCE_TRANSPONDER; its "
@@ -766,13 +1448,20 @@ def build_proxy_report(
                 "through /transponder/in, shifted 1.248 m rearward here, and "
                 "is therefore not an independent perception label."
             ),
+            "target_reference_usage": (
+                "offline_evaluation_only_never_runtime_perception_input"
+            ),
             "ego_reference": (
                 "/localization/global/odom map->cg, shifted 1.248 m "
                 "rearward to AV24 base_link/rear axle."
             ),
             "timestamp_contract": (
-                "Stage A PointCloud2 header stamp; target and ego semantic "
-                "header stamps; no bag-record wall-clock matching."
+                "Stage A PointCloud2 header is the scan-end ego frame; its "
+                "FLOAT64 timestamp field is point capture time relative to "
+                "that header; ego is interpolated at the header and target "
+                "at each valid point capture stamp within the configured "
+                "scan span; no extrapolation, no bag-record wall-clock "
+                "matching, and no scan-end target-pose fallback."
             ),
             "acceptance_semantics": {
                 "over_segmentation_allowed": True,
@@ -780,6 +1469,19 @@ def build_proxy_report(
                 "insufficient_roi_evidence": (
                     "frames below minimum_roi_points are unusable and are "
                     "not judged for probable cluster mixing"
+                ),
+                "invalid_or_unaligned_point_time": (
+                    "counts are reported per frame and in aggregate; any "
+                    "affected point rejects the frame from ROI, label "
+                    "extent, and spill scoring"
+                ),
+                "invalid_point_geometry": (
+                    "any non-finite XYZ rejects the frame from ROI, label "
+                    "extent, and spill scoring and fails the report"
+                ),
+                "reference_aligned_frame": (
+                    "scan-end ego pose plus valid timestamps and "
+                    "capture-time target poses for every point"
                 ),
             },
             "limitations": [
@@ -859,8 +1561,18 @@ def _open_reader(uri: Path) -> tuple[Any, dict[str, str], Any, Any]:
     return reader, topic_types, deserialize_message, get_message
 
 
-def _cloud_points_from_message(cloud: Any) -> CloudPoints:
-    """Decode the exact Stage A x/y/z/label schema without point iteration."""
+def _cloud_points_from_message(
+    cloud: Any,
+    *,
+    require_float64_timestamp: bool = False,
+) -> CloudPoints:
+    """Decode geometry/labels and optionally require Stage A point time.
+
+    A few Stage B audit tools reuse this private geometry decoder for compact
+    clouds that do not carry the Stage A visualization ``timestamp`` field.
+    Only the Stage A reader requests the strict time-bearing schema; legacy
+    geometry-only callers receive zero placeholders which they never consume.
+    """
 
     if str(cloud.header.frame_id) != "base_link":
         raise RuntimeError(
@@ -868,7 +1580,10 @@ def _cloud_points_from_message(cloud: Any) -> CloudPoints:
             f"{cloud.header.frame_id!r}"
         )
     fields = {field.name: field for field in cloud.fields}
-    missing = sorted({"x", "y", "z", "label"} - set(fields))
+    required = {"x", "y", "z", "label"}
+    if require_float64_timestamp:
+        required.add("timestamp")
+    missing = sorted(required - set(fields))
     if missing:
         raise RuntimeError(f"segmented cloud is missing fields: {missing}")
     for name in ("x", "y", "z"):
@@ -876,6 +1591,14 @@ def _cloud_points_from_message(cloud: Any) -> CloudPoints:
             raise RuntimeError(f"{name} must be scalar FLOAT32")
     if int(fields["label"].datatype) != 5 or int(fields["label"].count) != 1:
         raise RuntimeError("label must be scalar INT32")
+    timestamp_field = fields.get("timestamp")
+    if timestamp_field is not None and (
+        int(timestamp_field.datatype) != 8
+        or int(timestamp_field.count) != 1
+    ):
+        raise RuntimeError(
+            "timestamp must be scalar FLOAT64 relative seconds"
+        )
     point_count = int(cloud.width) * int(cloud.height)
     if point_count <= 0:
         raise RuntimeError("segmented cloud contains no points")
@@ -893,30 +1616,38 @@ def _cloud_points_from_message(cloud: Any) -> CloudPoints:
         )
 
     endian = ">" if bool(cloud.is_bigendian) else "<"
+    names = ["x", "y", "z", "label"]
+    formats = [f"{endian}f4"] * 3 + [f"{endian}i4"]
+    offsets = [
+        int(fields["x"].offset),
+        int(fields["y"].offset),
+        int(fields["z"].offset),
+        int(fields["label"].offset),
+    ]
+    if timestamp_field is not None:
+        names.append("timestamp")
+        formats.append(f"{endian}f8")
+        offsets.append(int(timestamp_field.offset))
     dtype = np.dtype(
         {
-            "names": ["x", "y", "z", "label"],
-            "formats": [
-                f"{endian}f4",
-                f"{endian}f4",
-                f"{endian}f4",
-                f"{endian}i4",
-            ],
-            "offsets": [
-                int(fields["x"].offset),
-                int(fields["y"].offset),
-                int(fields["z"].offset),
-                int(fields["label"].offset),
-            ],
+            "names": names,
+            "formats": formats,
+            "offsets": offsets,
             "itemsize": int(cloud.point_step),
         }
     )
     view = np.frombuffer(cloud.data, dtype=dtype, count=point_count)
+    relative_time_s = (
+        np.asarray(view["timestamp"], dtype=np.float64)
+        if timestamp_field is not None
+        else np.zeros(point_count, dtype=np.float64)
+    )
     return CloudPoints(
         x=np.asarray(view["x"], dtype=np.float64),
         y=np.asarray(view["y"], dtype=np.float64),
         z=np.asarray(view["z"], dtype=np.float64),
         label=np.asarray(view["label"], dtype=np.int32),
+        relative_time_s=relative_time_s,
     )
 
 
@@ -952,7 +1683,9 @@ def read_stage_a_frames(stage_a_bag: Path) -> list[CloudFrame]:
                 CloudFrame(
                     stamp_ns=ros_stamp_ns(cloud.header.stamp),
                     frame_id=str(cloud.header.frame_id),
-                    points=_cloud_points_from_message(cloud),
+                    points=_cloud_points_from_message(
+                        cloud, require_float64_timestamp=True
+                    ),
                 )
             )
     except RuntimeError:
@@ -1020,6 +1753,11 @@ def read_truth_samples(
                         != SOURCE_TRANSPONDER
                     ):
                         continue
+                    _require_frame_id(
+                        tracked.header.frame_id,
+                        MAP_FRAME_ID,
+                        "target reference",
+                    )
                     target_samples.append(
                         PoseSample(
                             stamp_ns=ros_stamp_ns(tracked.header.stamp),
@@ -1034,6 +1772,16 @@ def read_truth_samples(
                     )
                 continue
 
+            _require_frame_id(
+                message.header.frame_id,
+                MAP_FRAME_ID,
+                "ego reference parent",
+            )
+            _require_frame_id(
+                message.child_frame_id,
+                EGO_CHILD_FRAME_ID,
+                "ego reference child",
+            )
             ego_samples.append(
                 PoseSample(
                     stamp_ns=ros_stamp_ns(message.header.stamp),
@@ -1155,6 +1903,15 @@ def argument_parser() -> argparse.ArgumentParser:
         "--cg-offset-x-m", type=_positive_float, default=1.248
     )
     parser.add_argument(
+        "--maximum-capture-span-s",
+        type=_positive_float,
+        default=0.120,
+        help=(
+            "maximum age of a point relative to the scan-end header; "
+            "matches Laguna Stage A motion_compensation.maximum_capture_span_s"
+        ),
+    )
+    parser.add_argument(
         "--reference-max-bracket-gap-s",
         "--truth-max-bracket-gap-s",
         dest="truth_max_bracket_gap_s",
@@ -1180,8 +1937,8 @@ def argument_parser() -> argparse.ArgumentParser:
         type=_rate,
         default=0.50,
         help=(
-            "minimum fraction of Stage A frames aligned to both pose "
-            "references"
+            "minimum fraction of Stage A frames with scan-end ego pose and "
+            "complete capture-time target alignment"
         ),
     )
     parser.add_argument(
@@ -1247,6 +2004,7 @@ def _config_from_arguments(arguments: argparse.Namespace) -> EvaluationConfig:
     return EvaluationConfig(
         target_id=arguments.target_id,
         cg_offset_x_m=arguments.cg_offset_x_m,
+        maximum_capture_span_s=arguments.maximum_capture_span_s,
         thresholds=ProxyThresholds(
             truth_max_bracket_gap_s=(
                 arguments.truth_max_bracket_gap_s
@@ -1307,7 +2065,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report["acceptance"]["passed"] else 2
     except Exception as error:
         error_report = {
-            "schema_version": 1,
+            "schema_version": REPORT_SCHEMA_VERSION,
             "verdict": "ERROR",
             "proxy_not_point_ground_truth": True,
             "error": f"{type(error).__name__}: {error}",

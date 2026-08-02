@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -42,6 +43,7 @@ struct Cell {
   bool column_supported{false};
   bool original_non_ground{false};
   bool ngrir_repaired{false};
+  bool ngrir_recovered_original{false};
   bool traversable{false};
   bool ground_pair_below_minimum_distance{false};
 
@@ -56,6 +58,49 @@ struct Cell {
   double smoothed_slope{std::numeric_limits<double>::quiet_NaN()};
   std::int32_t label{kInvalidLabel};
 };
+
+struct RecoveryGridKey {
+  std::int32_t label{kInvalidLabel};
+  std::int64_t x{0};
+  std::int64_t y{0};
+  std::int64_t z{0};
+
+  bool operator==(const RecoveryGridKey &other) const noexcept {
+    return label == other.label && x == other.x && y == other.y && z == other.z;
+  }
+};
+
+struct RecoveryGridKeyHash {
+  std::size_t operator()(const RecoveryGridKey &key) const noexcept {
+    const auto hash_label = std::hash<std::int32_t>{}(key.label);
+    const auto hash_x = std::hash<std::int64_t>{}(key.x);
+    const auto hash_y = std::hash<std::int64_t>{}(key.y);
+    const auto hash_z = std::hash<std::int64_t>{}(key.z);
+    return hash_label ^ (hash_x << 1U) ^ (hash_y << 3U) ^ (hash_z << 7U);
+  }
+};
+
+std::int64_t recoveryGridCoordinate(double coordinate, double cell_size) {
+  const long double scaled = std::floor(static_cast<long double>(coordinate) /
+                                        static_cast<long double>(cell_size));
+  // Reserve one cell at both integer limits because queries visit +/-1
+  // neighboring voxels.
+  if (scaled < static_cast<long double>(
+                   std::numeric_limits<std::int64_t>::min() + 1) ||
+      scaled > static_cast<long double>(
+                   std::numeric_limits<std::int64_t>::max() - 1)) {
+    throw std::runtime_error(
+        "NGRIR recovery coordinate exceeds spatial-hash range");
+  }
+  return static_cast<std::int64_t>(scaled);
+}
+
+RecoveryGridKey recoveryGridKey(std::int32_t label, const PointXYZIR &point,
+                                double cell_size) {
+  return RecoveryGridKey{label, recoveryGridCoordinate(point.x, cell_size),
+                         recoveryGridCoordinate(point.y, cell_size),
+                         recoveryGridCoordinate(point.z, cell_size)};
+}
 
 std::size_t flatIndex(std::size_t row, std::size_t column,
                       std::size_t columns) {
@@ -111,6 +156,18 @@ void validateConfig(const RangeImageSegmentationConfig &config) {
       config.ngrir_max_range_difference_m <= 0.0) {
     throw std::invalid_argument(
         "ngrir_max_range_difference_m must be finite and positive");
+  }
+  if (!finite(config.ngrir_observed_recovery.max_range_delta_m) ||
+      config.ngrir_observed_recovery.max_range_delta_m < 0.0) {
+    throw std::invalid_argument(
+        "ngrir_observed_recovery.max_range_delta_m must be finite and "
+        "non-negative");
+  }
+  if (!finite(config.ngrir_observed_recovery.max_same_label_3d_distance_m) ||
+      config.ngrir_observed_recovery.max_same_label_3d_distance_m <= 0.0) {
+    throw std::invalid_argument(
+        "ngrir_observed_recovery.max_same_label_3d_distance_m must be finite "
+        "and positive");
   }
 }
 
@@ -723,7 +780,7 @@ SegmentationResult RangeImageSegmenter::segment(
         cell.label = kInvalidLabel;
         ++result.stats.ngrir_filled_pixels;
         if (cell.observed) {
-          ++result.stats.ngrir_recovered_observed_pixels;
+          ++result.stats.ngrir_repaired_observed_pixels;
         }
       }
     }
@@ -823,6 +880,108 @@ SegmentationResult RangeImageSegmenter::segment(
     }
   }
 
+  // Freeze spatial support only after BFS has assigned the final per-sensor
+  // labels, and before any repaired observed return can be recovered. The
+  // support set therefore contains exclusively original non-ground
+  // representatives; recovered candidates can never validate one another.
+  if (config_.ngrir_observed_recovery.enabled &&
+      result.stats.ngrir_repaired_observed_pixels > 0U) {
+    const double maximum_distance =
+        config_.ngrir_observed_recovery.max_same_label_3d_distance_m;
+    const double maximum_distance_squared = maximum_distance * maximum_distance;
+    std::unordered_map<RecoveryGridKey, std::vector<std::size_t>,
+                       RecoveryGridKeyHash>
+        original_support;
+    original_support.reserve(result.stats.non_ground_pixels);
+    std::vector<std::uint8_t> label_has_original_support(result.clusters.size(),
+                                                         0U);
+    for (const Cell &cell : cells) {
+      if (!cell.original_non_ground || cell.label < 0 ||
+          cell.representative_input_offset == kNoInputOffset) {
+        continue;
+      }
+      const auto input_offset = cell.representative_input_offset;
+      label_has_original_support[static_cast<std::size_t>(cell.label)] = 1U;
+      original_support[recoveryGridKey(cell.label, points[input_offset],
+                                       maximum_distance)]
+          .push_back(input_offset);
+    }
+    result.stats.ngrir_observed_recovery_hash_voxels = original_support.size();
+
+    for (Cell &cell : cells) {
+      if (!cell.observed || !cell.ngrir_repaired ||
+          cell.representative_input_offset == kNoInputOffset) {
+        continue;
+      }
+      const auto input_offset = cell.representative_input_offset;
+      const PointXYZIR &original = points[input_offset];
+      // Use the representative's pre-NGRIR resolved range. PointXYZIR::range
+      // may be absent/invalid even though segment() accepted the return after
+      // deriving a finite positive range from XYZ.
+      const double original_resolved_range = resolved[input_offset].range;
+      if (std::abs(original_resolved_range - cell.range) >
+          config_.ngrir_observed_recovery.max_range_delta_m) {
+        ++result.stats.ngrir_observed_recovery_range_rejected_pixels;
+        continue;
+      }
+      if (cell.label < 0 ||
+          static_cast<std::size_t>(cell.label) >=
+              label_has_original_support.size() ||
+          label_has_original_support[static_cast<std::size_t>(cell.label)] ==
+              0U) {
+        ++result.stats.ngrir_observed_recovery_no_same_label_support_pixels;
+        continue;
+      }
+
+      const RecoveryGridKey center =
+          recoveryGridKey(cell.label, original, maximum_distance);
+      bool supported = false;
+      for (std::int64_t dx = -1; dx <= 1 && !supported; ++dx) {
+        for (std::int64_t dy = -1; dy <= 1 && !supported; ++dy) {
+          for (std::int64_t dz = -1; dz <= 1 && !supported; ++dz) {
+            const auto bucket = original_support.find(RecoveryGridKey{
+                cell.label, center.x + dx, center.y + dy, center.z + dz});
+            if (bucket == original_support.end()) {
+              continue;
+            }
+            for (const auto support_offset : bucket->second) {
+              const PointXYZIR &support = points[support_offset];
+              const double delta_x = original.x - support.x;
+              const double delta_y = original.y - support.y;
+              const double delta_z = original.z - support.z;
+              const double distance_squared =
+                  delta_x * delta_x + delta_y * delta_y + delta_z * delta_z;
+              ++result.stats.ngrir_observed_recovery_exact_distance_checks;
+              if (distance_squared <= maximum_distance_squared) {
+                supported = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (!supported) {
+        ++result.stats.ngrir_observed_recovery_distance_rejected_pixels;
+        continue;
+      }
+
+      cell.ngrir_recovered_original = true;
+      --result.stats.ground_pixels;
+      ++result.stats.non_ground_pixels;
+      ++result.stats.ngrir_recovered_observed_pixels;
+    }
+    const std::size_t classified_repaired_observed =
+        result.stats.ngrir_observed_recovery_range_rejected_pixels +
+        result.stats.ngrir_observed_recovery_no_same_label_support_pixels +
+        result.stats.ngrir_observed_recovery_distance_rejected_pixels +
+        result.stats.ngrir_recovered_observed_pixels;
+    if (classified_repaired_observed !=
+        result.stats.ngrir_repaired_observed_pixels) {
+      throw std::logic_error(
+          "NGRIR observed recovery accounting invariant violated");
+    }
+  }
+
   for (std::size_t offset = 0U; offset < points.size(); ++offset) {
     const std::size_t pixel = input_pixel[offset];
     if (pixel == kNoInputOffset) {
@@ -836,15 +995,15 @@ SegmentationResult RangeImageSegmenter::segment(
       ++result.stats.discarded_collision_input_points;
       continue;
     }
-    // NGRIR replaces a ground/empty range-image cell with a synthetic range
-    // solely to reconnect nearby non-ground components.  An observed return
-    // in that virtual bridge remains ground: mapping a synthetic bridge label
-    // back to the original XYZ turns a suspension/wing gap into a car-to-wall
-    // connection. Only the original non-ground representative endpoints
-    // inherit the unified BFS label.
-    if (cell.original_non_ground && cell.label >= 0) {
+    // The repaired range remains synthetic. If the optional observed-return
+    // recovery accepted this pixel, map the BFS label to the untouched
+    // original point rather than emitting the repaired XYZ/range.
+    if ((cell.original_non_ground || cell.ngrir_recovered_original) &&
+        cell.label >= 0) {
       result.labels_by_input[offset] = cell.label;
-      result.classes_by_input[offset] = InputPointClass::kNonGround;
+      result.classes_by_input[offset] = cell.ngrir_recovered_original
+                                            ? InputPointClass::kNgrirRecovered
+                                            : InputPointClass::kNonGround;
       if (config_.collect_debug_images) {
         SegmentationCluster &cluster =
             result.clusters[static_cast<std::size_t>(cell.label)];

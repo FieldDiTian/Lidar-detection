@@ -323,6 +323,19 @@ def test_integrated_launch_starts_stage_a_and_stage_b():
         and node.value == "laguna_segmentation.launch.py"
         for node in ast.walk(stage_a)
     )
+    launch_arguments_keyword = next(
+        keyword
+        for keyword in stage_a.keywords
+        if keyword.arg == "launch_arguments"
+    )
+    assert isinstance(launch_arguments_keyword.value, ast.Call)
+    assert isinstance(launch_arguments_keyword.value.func, ast.Attribute)
+    launch_arguments = launch_arguments_keyword.value.func.value
+    assert isinstance(launch_arguments, ast.Dict)
+    launch_argument_names = {
+        ast.literal_eval(key) for key in launch_arguments.keys
+    }
+    assert "minimum_ground_pair_distance_m_override" in launch_argument_names
 
     stage_b = _function_assignment_call(generate, "stage_b")
     assert _call_name(stage_b) == "Node"
@@ -347,6 +360,18 @@ def test_integrated_launch_starts_stage_a_and_stage_b():
         if isinstance(element, ast.Name)
     }
     assert {"stage_a", "stage_b"}.issubset(launched_names)
+    declared_argument_names = {
+        node.args[0].value
+        for node in ast.walk(generate)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "DeclareLaunchArgument"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+    }
+    assert "minimum_ground_pair_distance_m_override" in (
+        declared_argument_names
+    )
 
 
 def test_replay_defaults_to_simulated_time(parameters):

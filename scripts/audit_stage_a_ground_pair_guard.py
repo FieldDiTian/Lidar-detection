@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Pairwise audit of the Laguna Equation (1) observability adapter.
 
-All three input bags must be produced from the same decoded-LiDAR seek window.
-The zero-threshold reference is a frozen pre-change run, the baseline is the
-current implementation with ``minimum_ground_pair_distance_m=0``, and the
-guarded run uses the Laguna value of 0.005 m.  The two zero-threshold clouds
-must be bit-for-bit identical.  Baseline/guarded semantic header stamps,
-diagnostic support, and clustered XYZ membership are compared fail-closed.
-Cluster labels are not compared directly for the guarded delta because a local
-split/merge can deterministically renumber otherwise unchanged components.
+All three input bags must be produced from the same decoded-LiDAR seek window
+and final Stage-A binary.  The zero-threshold reference and baseline are two
+independent repeatability runs of the final implementation with
+``minimum_ground_pair_distance_m=0``; the guarded run uses the Laguna value of
+0.005 m.  The two zero-threshold clouds must be bit-for-bit identical as a
+final-config repeatability check.  Baseline/guarded semantic header stamps,
+diagnostic support, and
+clustered XYZ membership are compared fail-closed.  Cluster labels are not
+compared directly for the guarded delta because a local split/merge can
+deterministically renumber otherwise unchanged components.
 """
 
 from __future__ import annotations
@@ -36,6 +38,27 @@ GROUND_PAIR_OBSERVABILITY_POLICY = (
     "minimum_3d_connecting_vector_distance"
 )
 SENSORS = ("front", "left", "right")
+
+# Keep the ground-pair replay provenance on the exact metadata-derived timing
+# contract used by run_stage_b_windows.py.  These values describe the raw-bag
+# warm-up, post-roll, and decoded-release clock headroom; they are operational
+# replay inputs rather than advisory report fields.
+RAW_PREFILL_S = 12.800412
+RAW_POSTROLL_S = 2.199588
+PREFILL_CLOCK_HEADROOM_S = 0.125
+MIN_OBVIOUS_PAIR_OVERLAP_FRACTION = 0.90
+POINTCLOUD2_TYPE = "sensor_msgs/msg/PointCloud2"
+DECODED_TOPICS = (
+    "/luminar_front/points",
+    "/luminar_left/points",
+    "/luminar_right/points",
+)
+RAW_TOPIC_TYPES = {
+    "/localization/global/odom": "nav_msgs/msg/Odometry",
+    "/bmp/actual_path": "nav_msgs/msg/Path",
+    "/bmp/left_boundary": "nav_msgs/msg/Path",
+    "/bmp/right_boundary": "nav_msgs/msg/Path",
+}
 
 LEGACY_TEMPORAL_CONTRACT = "legacy-header"
 SCAN_END_TEMPORAL_CONTRACT = "scan-end-offset-v1"
@@ -80,6 +103,27 @@ class RunFrame:
     xyz: Counter[bytes]
     cloud_width: int
     cloud_data_sha256: str
+
+
+@dataclass(frozen=True)
+class BagTopicTimingSummary:
+    message_type: str
+    message_count: int
+    serialization_format: str
+
+
+@dataclass(frozen=True)
+class BagTimingSummary:
+    uri: str
+    storage_identifier: str
+    start_ns: int
+    duration_ns: int
+    message_count: int
+    topics: Mapping[str, BagTopicTimingSummary]
+
+    @property
+    def end_ns(self) -> int:
+        return self.start_ns + self.duration_ns
 
 
 def percentile(values: Sequence[float], probability: float) -> float | None:
@@ -326,12 +370,12 @@ def _distance(
     return value
 
 
-def analyze_zero_threshold_compatibility(
+def analyze_zero_threshold_repeatability(
     reference: Mapping[int, RunFrame],
     baseline: Mapping[int, RunFrame],
     minimum_frames: int,
 ) -> dict[str, Any]:
-    """Require the current threshold-zero output to match its frozen reference."""
+    """Require two independent final-binary threshold-zero runs to match."""
 
     failures: list[str] = []
     reference_stamps = list(reference)
@@ -416,7 +460,7 @@ def analyze_runs(
 ) -> dict[str, Any]:
     failures: list[str] = []
     if zero_threshold_reference is None:
-        zero_compatibility = {
+        zero_repeatability = {
             "accepted": False,
             "paired_frames": 0,
             "same_semantic_stamp_cohort": False,
@@ -429,14 +473,14 @@ def analyze_runs(
             "failures": ["zero-threshold reference run was not provided"],
         }
     else:
-        zero_compatibility = analyze_zero_threshold_compatibility(
+        zero_repeatability = analyze_zero_threshold_repeatability(
             zero_threshold_reference,
             baseline,
             thresholds.minimum_frames,
         )
     failures.extend(
-        f"zero-threshold compatibility: {failure}"
-        for failure in zero_compatibility["failures"]
+        f"zero-threshold repeatability: {failure}"
+        for failure in zero_repeatability["failures"]
     )
     baseline_stamps = list(baseline)
     guarded_stamps = list(guarded)
@@ -635,7 +679,7 @@ def analyze_runs(
         values["zero_support_pixels"] for values in per_sensor.values()
     )
     checks = {
-        "zero_threshold_bit_for_bit_compatibility": zero_compatibility[
+        "zero_threshold_bit_for_bit_repeatability": zero_repeatability[
             "accepted"
         ],
         "same_semantic_stamp_cohort": same_stamps,
@@ -696,7 +740,7 @@ def analyze_runs(
                 "".join(guarded_cloud_hashes).encode("ascii")
             ).hexdigest(),
         },
-        "zero_threshold_compatibility": zero_compatibility,
+        "zero_threshold_repeatability": zero_repeatability,
         "checks": checks,
         "failures": failures,
     }
@@ -740,6 +784,570 @@ def _file_sha256(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    parsed = float(value)
+    return parsed if math.isfinite(parsed) else None
+
+
+def _same_float(value: Any, expected: float) -> bool:
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return False
+    parsed = _finite_number(value)
+    return parsed is not None and math.isclose(
+        parsed, expected, rel_tol=0.0, abs_tol=1.0e-12
+    )
+
+
+def _read_bag_timing_summary(path: Path) -> BagTimingSummary:
+    """Read the exact MCAP metadata fields used by the window runner."""
+
+    resolved = path.resolve()
+    if not resolved.exists():
+        raise ValueError(f"capture replay input is missing: {resolved}")
+    try:
+        metadata = rosbag2_py.Info().read_metadata(str(resolved), "mcap")
+        topics: dict[str, BagTopicTimingSummary] = {}
+        for item in getattr(metadata, "topics_with_message_count"):
+            topic_metadata = getattr(item, "topic_metadata")
+            name = str(getattr(topic_metadata, "name"))
+            if name in topics:
+                raise ValueError(f"duplicate topic metadata: {name}")
+            topics[name] = BagTopicTimingSummary(
+                message_type=str(getattr(topic_metadata, "type")),
+                message_count=int(getattr(item, "message_count")),
+                serialization_format=str(
+                    getattr(topic_metadata, "serialization_format", "")
+                ),
+            )
+        summary = BagTimingSummary(
+            uri=str(resolved),
+            storage_identifier=str(getattr(metadata, "storage_identifier")),
+            start_ns=int(getattr(metadata, "starting_time").nanoseconds),
+            duration_ns=int(getattr(metadata, "duration").nanoseconds),
+            message_count=int(getattr(metadata, "message_count")),
+            topics=topics,
+        )
+    except (AttributeError, TypeError, ValueError) as error:
+        raise ValueError(
+            f"invalid capture replay metadata for {resolved}: {error}"
+        ) from error
+    except Exception as error:
+        raise RuntimeError(
+            f"failed to read finalized MCAP metadata from {resolved}: {error}"
+        ) from error
+    if summary.storage_identifier != "mcap":
+        raise ValueError(
+            f"capture replay input must use MCAP storage: {resolved} has "
+            f"{summary.storage_identifier!r}"
+        )
+    if summary.duration_ns <= 0 or summary.message_count <= 0:
+        raise ValueError(
+            f"capture replay input metadata is empty or non-positive: {resolved}"
+        )
+    return summary
+
+
+def _bag_timing_provenance(summary: BagTimingSummary) -> dict[str, Any]:
+    return {
+        "uri": summary.uri,
+        "storage_identifier": summary.storage_identifier,
+        "start_ns": summary.start_ns,
+        "duration_ns": summary.duration_ns,
+        "end_ns": summary.end_ns,
+        "message_count": summary.message_count,
+        "topics": {
+            topic: {
+                "message_type": entry.message_type,
+                "message_count": entry.message_count,
+                "serialization_format": entry.serialization_format,
+            }
+            for topic, entry in sorted(summary.topics.items())
+        },
+    }
+
+
+def _require_replay_topic_contract(
+    summary: BagTimingSummary,
+    expected_types: Mapping[str, str],
+    *,
+    label: str,
+) -> None:
+    missing = sorted(set(expected_types) - set(summary.topics))
+    empty = sorted(
+        topic
+        for topic in expected_types
+        if topic in summary.topics
+        and summary.topics[topic].message_count <= 0
+    )
+    wrong_types = {
+        topic: summary.topics[topic].message_type
+        for topic, expected_type in expected_types.items()
+        if topic in summary.topics
+        and summary.topics[topic].message_type != expected_type
+    }
+    if missing or empty or wrong_types:
+        raise ValueError(
+            f"{label} topic contract failed: missing={missing}, empty={empty}, "
+            f"wrong_types={wrong_types}"
+        )
+
+
+def _recompute_capture_timing_contract(
+    raw_bag: Path,
+    decoded_bag: Path,
+    decoded_offset_s: float,
+    duration_s: float,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Rebuild one runner timing contract and resolved window from metadata."""
+
+    raw = _read_bag_timing_summary(raw_bag)
+    decoded = _read_bag_timing_summary(decoded_bag)
+    _require_replay_topic_contract(raw, RAW_TOPIC_TYPES, label="raw bag")
+    _require_replay_topic_contract(
+        decoded,
+        {topic: POINTCLOUD2_TYPE for topic in DECODED_TOPICS},
+        label="decoded bag",
+    )
+    unexpected_decoded_topics = sorted(
+        set(decoded.topics) - set(DECODED_TOPICS)
+    )
+    if unexpected_decoded_topics:
+        raise ValueError(
+            "decoded bag must contain only the synchronized three-LiDAR "
+            f"topics; unexpected={unexpected_decoded_topics}"
+        )
+    decoded_counts = tuple(
+        decoded.topics[topic].message_count for topic in DECODED_TOPICS
+    )
+    if len(set(decoded_counts)) != 1:
+        raise ValueError(
+            "decoded three-LiDAR message counts differ: "
+            + ", ".join(
+                f"{topic}={count}"
+                for topic, count in zip(
+                    DECODED_TOPICS, decoded_counts, strict=True
+                )
+            )
+        )
+    decoded_count = decoded_counts[0]
+    if decoded_count < 2:
+        raise ValueError(
+            "decoded bag needs at least two synchronized frames per LiDAR"
+        )
+
+    overlap_start_ns = max(raw.start_ns, decoded.start_ns)
+    overlap_end_ns = min(raw.end_ns, decoded.end_ns)
+    overlap_duration_ns = overlap_end_ns - overlap_start_ns
+    if overlap_duration_ns <= 0:
+        raise ValueError("raw and decoded capture bags have no timestamp overlap")
+    overlap_fraction = overlap_duration_ns / min(
+        raw.duration_ns, decoded.duration_ns
+    )
+    if overlap_fraction < MIN_OBVIOUS_PAIR_OVERLAP_FRACTION:
+        raise ValueError(
+            "raw and decoded capture bags are obviously mismatched: "
+            f"overlap_fraction={overlap_fraction:.6f} < "
+            f"{MIN_OBVIOUS_PAIR_OVERLAP_FRACTION:.2f}"
+        )
+
+    decoded_frame_period_ns = decoded.duration_ns / (decoded_count - 1)
+    if not decoded_frame_period_ns > 0.0:
+        raise ValueError("decoded frame period is non-positive")
+    decoded_offset_ns = round(decoded_offset_s * 1.0e9)
+    duration_ns = round(duration_s * 1.0e9)
+    decoded_start_ns = decoded.start_ns + decoded_offset_ns
+    decoded_end_ns = decoded_start_ns + duration_ns
+    if decoded_start_ns < decoded.start_ns or decoded_end_ns > decoded.end_ns:
+        raise ValueError("ground-pair capture window extends beyond decoded bag")
+
+    prefill_ns = round(RAW_PREFILL_S * 1.0e9)
+    postroll_ns = round(RAW_POSTROLL_S * 1.0e9)
+    raw_start_ns = decoded_start_ns - prefill_ns
+    raw_end_ns = decoded_end_ns + postroll_ns
+    if raw_start_ns < raw.start_ns or raw_end_ns > raw.end_ns:
+        raise ValueError(
+            "ground-pair capture window lacks raw prefill/postroll coverage"
+        )
+    expected_frames = round(duration_ns / decoded_frame_period_ns)
+    if expected_frames <= 0:
+        raise ValueError("ground-pair capture window contains no LiDAR frames")
+
+    timing_contract = {
+        "source": "rosbag2 MCAP metadata",
+        "raw": _bag_timing_provenance(raw),
+        "decoded": _bag_timing_provenance(decoded),
+        "overlap_start_ns": overlap_start_ns,
+        "overlap_end_ns": overlap_end_ns,
+        "overlap_fraction": overlap_fraction,
+        "minimum_pair_overlap_fraction": MIN_OBVIOUS_PAIR_OVERLAP_FRACTION,
+        "raw_prefill_s": RAW_PREFILL_S,
+        "raw_postroll_s": RAW_POSTROLL_S,
+        "decoded_frame_period_ns": decoded_frame_period_ns,
+        "expected_frames": expected_frames,
+    }
+    window = {
+        "decoded_offset_s": decoded_offset_s,
+        "duration_s": duration_s,
+        "raw_offset_s": (raw_start_ns - raw.start_ns) / 1.0e9,
+        "decoded_nominal_start_ns": decoded_start_ns,
+        "pause_clock_ns": decoded_start_ns
+        + round(PREFILL_CLOCK_HEADROOM_S * 1.0e9),
+        "raw_duration_s": (raw_end_ns - raw_start_ns) / 1.0e9,
+        "expected_frames": expected_frames,
+    }
+    return timing_contract, window
+
+
+GROUND_PAIR_DISTANCE_PARAMETER = (
+    "segmentation.minimum_ground_pair_distance_m"
+)
+CAPTURE_REPORT_SCHEMA_VERSION = 1
+CAPTURE_REPORT_ARTIFACT_KIND = "stage_b_window_replay_capture_report"
+
+
+def _load_capture_report(path: Path) -> dict[str, Any]:
+    resolved = path.resolve()
+    try:
+        report = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"cannot read capture report {resolved}: {error}") from error
+    if not isinstance(report, dict):
+        raise ValueError(f"capture report must contain an object: {resolved}")
+    return report
+
+
+def capture_report_provenance_contract(
+    zero_threshold_reference_capture: Path,
+    baseline_capture: Path,
+    guarded_capture: Path,
+    zero_threshold_reference: Path,
+    baseline: Path,
+    guarded: Path,
+    source_bag: Path,
+    start_offset_s: float,
+    duration_s: float,
+    segmentation_executable: Path,
+    canonical_config: Path,
+    baseline_distance_m: float = 0.0,
+    guarded_distance_m: float = 0.005,
+    minimum_frames: int = 40,
+) -> dict[str, Any]:
+    """Bind each artifact to the runner report that created it."""
+
+    capture_paths = {
+        "zero_threshold_reference": zero_threshold_reference_capture.resolve(),
+        "baseline": baseline_capture.resolve(),
+        "guarded": guarded_capture.resolve(),
+    }
+    if len(set(capture_paths.values())) != len(capture_paths):
+        raise ValueError("ground-pair capture reports must be distinct files")
+    artifact_paths = {
+        "zero_threshold_reference": zero_threshold_reference.resolve(),
+        "baseline": baseline.resolve(),
+        "guarded": guarded.resolve(),
+    }
+    expected_overrides = {
+        "zero_threshold_reference": baseline_distance_m,
+        "baseline": baseline_distance_m,
+        "guarded": guarded_distance_m,
+    }
+    expected_executable = segmentation_executable.resolve()
+    expected_executable_hash = _file_sha256(expected_executable)
+    expected_config = canonical_config.resolve()
+    expected_config_hash = _file_sha256(expected_config)
+    expected_source = source_bag.resolve()
+    references: dict[str, Any] = {}
+    shared_cohort: str | None = None
+    timing_cache: dict[
+        tuple[Path, Path], tuple[dict[str, Any], dict[str, Any]]
+    ] = {}
+    for role in ("zero_threshold_reference", "baseline", "guarded"):
+        capture_path = capture_paths[role]
+        if not capture_path.is_file():
+            raise ValueError(f"ground-pair capture report is missing: {capture_path}")
+        report = _load_capture_report(capture_path)
+        if (
+            report.get("schema_version") != CAPTURE_REPORT_SCHEMA_VERSION
+            or report.get("artifact_kind") != CAPTURE_REPORT_ARTIFACT_KIND
+            or report.get("pipeline") != "stage-b"
+            or report.get("execution_mode") != "standalone"
+            or report.get("capture_completed") is not True
+            or report.get("execution_status") != "CAPTURE_COMPLETE"
+            or report.get("accepted") is not True
+        ):
+            raise ValueError(f"{role} capture report is not an accepted capture")
+        if Path(str(report.get("output_bag"))).resolve() != artifact_paths[role]:
+            raise ValueError(f"{role} capture output bag does not match artifact")
+
+        inputs = report.get("inputs")
+        windows = report.get("windows")
+        runtime = report.get("runtime_binding")
+        if (
+            not isinstance(inputs, dict)
+            or not isinstance(windows, list)
+            or len(windows) != 1
+            or not isinstance(windows[0], dict)
+            or not isinstance(runtime, dict)
+        ):
+            raise ValueError(f"{role} capture report is missing provenance fields")
+        raw_bag = inputs.get("raw_bag")
+        decoded_bag = inputs.get("decoded_bag")
+        if (
+            not isinstance(raw_bag, str)
+            or not Path(raw_bag).is_absolute()
+            or not isinstance(decoded_bag, str)
+            or not Path(decoded_bag).is_absolute()
+            or Path(decoded_bag).resolve() != expected_source
+            or Path(raw_bag).resolve() == expected_source
+        ):
+            raise ValueError(f"{role} capture raw/decoded input binding is invalid")
+        raw_path = Path(raw_bag).resolve()
+        timing_key = (raw_path, expected_source)
+        expected_timing = timing_cache.get(timing_key)
+        if expected_timing is None:
+            expected_timing = _recompute_capture_timing_contract(
+                raw_path,
+                expected_source,
+                start_offset_s,
+                duration_s,
+            )
+            timing_cache[timing_key] = expected_timing
+        expected_timing_contract, expected_window = expected_timing
+        if expected_window["expected_frames"] != minimum_frames:
+            raise ValueError(
+                "metadata-derived ground-pair frame count "
+                f"{expected_window['expected_frames']} != {minimum_frames}"
+            )
+        window = windows[0]
+        if window != expected_window:
+            raise ValueError(
+                f"{role} capture window does not match metadata-derived window"
+            )
+
+        timing_contract = inputs.get("timing_contract")
+        if timing_contract != expected_timing_contract:
+            raise ValueError(
+                f"{role} capture timing contract does not match replay metadata"
+            )
+
+        config = runtime.get("segmentation_config")
+        runtime_package = runtime.get("runtime_package")
+        executable = (
+            runtime_package.get("executables", {}).get("segmentation_node", {})
+            if isinstance(runtime_package, dict)
+            else {}
+        )
+        if (
+            not isinstance(config, dict)
+            or config.get("selection") != "explicit_override"
+            or Path(str(config.get("resolved_path"))).resolve()
+            != expected_config
+            or config.get("sha256") != expected_config_hash
+            or not isinstance(executable, dict)
+            or Path(str(executable.get("resolved_path"))).resolve()
+            != expected_executable
+            or executable.get("sha256") != expected_executable_hash
+        ):
+            raise ValueError(f"{role} capture runtime binary/config binding failed")
+        observed_overrides = runtime.get("stage_a_parameter_overrides")
+        expected_override = expected_overrides[role]
+        if (
+            not isinstance(observed_overrides, dict)
+            or set(observed_overrides) != {GROUND_PAIR_DISTANCE_PARAMETER}
+            or not _same_float(
+                observed_overrides.get(GROUND_PAIR_DISTANCE_PARAMETER),
+                expected_override,
+            )
+        ):
+            raise ValueError(f"{role} capture ground-pair override is invalid")
+        launch_command = runtime.get("launch_command")
+        expected_launch_command = [
+            "ros2",
+            "launch",
+            "lidar_detection",
+            "laguna_detection.launch.py",
+            "use_sim_time:=true",
+            f"stage_a_params_file:={expected_config}",
+        ]
+        vehicle_config = runtime.get("vehicle_detection_config")
+        if not isinstance(vehicle_config, dict):
+            raise ValueError(
+                f"{role} capture vehicle-detection config binding is invalid"
+            )
+        vehicle_selection = vehicle_config.get("selection")
+        if vehicle_selection == "explicit_override":
+            vehicle_path = vehicle_config.get("resolved_path")
+            if (
+                not isinstance(vehicle_path, str)
+                or not Path(vehicle_path).is_absolute()
+            ):
+                raise ValueError(
+                    f"{role} capture vehicle-detection config binding is invalid"
+                )
+            expected_launch_command.append(
+                f"stage_b_params_file:={Path(vehicle_path).resolve()}"
+            )
+        elif vehicle_selection != "installed_launch_default":
+            raise ValueError(
+                f"{role} capture vehicle-detection config binding is invalid"
+            )
+        expected_launch_command.append(
+            "minimum_ground_pair_distance_m_override:="
+            + repr(float(expected_override))
+        )
+        if launch_command != expected_launch_command:
+            raise ValueError(f"{role} capture launch command override is invalid")
+
+        cohort_payload = {
+            "raw_bag": str(Path(raw_bag).resolve()),
+            "decoded_bag": str(Path(decoded_bag).resolve()),
+            "window": window,
+            "timing_contract": timing_contract,
+        }
+        encoded_cohort = json.dumps(
+            cohort_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("ascii")
+        cohort_sha256 = hashlib.sha256(encoded_cohort).hexdigest()
+        if shared_cohort is None:
+            shared_cohort = cohort_sha256
+        elif cohort_sha256 != shared_cohort:
+            raise ValueError("ground-pair capture reports do not share one cohort")
+        references[role] = {
+            "path": str(capture_path),
+            "sha256": _file_sha256(capture_path),
+            "output_bag": str(artifact_paths[role]),
+            "ground_pair_distance_m_override": expected_override,
+        }
+
+    return {
+        "cohort_sha256": shared_cohort,
+        "raw_bag": str(
+            Path(
+                _load_capture_report(capture_paths["baseline"])["inputs"][
+                    "raw_bag"
+                ]
+            ).resolve()
+        ),
+        "decoded_bag": str(expected_source),
+        "start_offset_s": start_offset_s,
+        "duration_s": duration_s,
+        "reports": references,
+    }
+
+
+def _artifact_directory_reference(
+    path: Path,
+    ground_pair_distance_m_override: float,
+) -> dict[str, Any]:
+    """Bind one finalized rosbag directory by a deterministic content manifest.
+
+    The digest covers the relative name, byte size, and full-file SHA-256 of
+    ``metadata.yaml`` plus every MCAP shard.  Hashing only metadata would not
+    prove which point-cloud payload was audited, while storing the individual
+    large-file digests in the report would make the acceptance contract more
+    complicated than necessary.
+    """
+
+    resolved = path.resolve()
+    metadata = resolved / "metadata.yaml"
+    if not metadata.is_file():
+        raise ValueError(
+            f"ground-pair artifact metadata is missing: {metadata}"
+        )
+    mcap_files = sorted(resolved.glob("*.mcap"))
+    if not mcap_files:
+        raise ValueError(
+            f"ground-pair artifact has no MCAP file: {resolved}"
+        )
+    files = sorted(
+        [metadata, *mcap_files],
+        key=lambda file: file.relative_to(resolved).as_posix(),
+    )
+    manifest = [
+        {
+            "path": file.relative_to(resolved).as_posix(),
+            "size_bytes": file.stat().st_size,
+            "sha256": _file_sha256(file),
+        }
+        for file in files
+    ]
+    encoded = json.dumps(
+        manifest,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    return {
+        "path": str(resolved),
+        "manifest_sha256": hashlib.sha256(encoded).hexdigest(),
+        "ground_pair_distance_m_override": (
+            ground_pair_distance_m_override
+        ),
+    }
+
+
+def runtime_provenance_contract(
+    segmentation_executable: Path,
+    canonical_config: Path,
+    zero_threshold_reference: Path,
+    baseline: Path,
+    guarded: Path,
+    baseline_distance_m: float = 0.0,
+    guarded_distance_m: float = 0.005,
+) -> dict[str, Any]:
+    """Bind the current runtime and all three finalized A/B artifacts."""
+
+    executable = segmentation_executable.resolve()
+    config = canonical_config.resolve()
+    if not executable.is_file():
+        raise ValueError(
+            f"segmentation executable is missing: {executable}"
+        )
+    if not config.is_file():
+        raise ValueError(f"canonical config is missing: {config}")
+
+    artifact_paths = {
+        "zero_threshold_reference": zero_threshold_reference.resolve(),
+        "baseline": baseline.resolve(),
+        "guarded": guarded.resolve(),
+    }
+    if len(set(artifact_paths.values())) != len(artifact_paths):
+        raise ValueError(
+            "zero-threshold reference, baseline, and guarded artifacts "
+            "must be distinct directories"
+        )
+    return {
+        "segmentation_executable": {
+            "path": str(executable),
+            "sha256": _file_sha256(executable),
+        },
+        "canonical_config": {
+            "path": str(config),
+            "sha256": _file_sha256(config),
+        },
+        "artifacts": {
+            "zero_threshold_reference": _artifact_directory_reference(
+                artifact_paths["zero_threshold_reference"],
+                baseline_distance_m,
+            ),
+            "baseline": _artifact_directory_reference(
+                artifact_paths["baseline"], baseline_distance_m
+            ),
+            "guarded": _artifact_directory_reference(
+                artifact_paths["guarded"], guarded_distance_m
+            ),
+        },
+    }
 
 
 def source_window_contract(
@@ -790,9 +1398,24 @@ def create_argument_parser() -> argparse.ArgumentParser:
         type=Path,
         required=True,
         help=(
-            "frozen pre-change threshold-zero bag that the current baseline "
-            "must reproduce bit-for-bit"
+            "independent final-binary threshold-zero repeatability bag that "
+            "the second threshold-zero baseline must reproduce bit-for-bit"
         ),
+    )
+    parser.add_argument(
+        "--zero-threshold-reference-capture-report",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--baseline-capture-report",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--guarded-capture-report",
+        type=Path,
+        required=True,
     )
     parser.add_argument("--source-bag", type=Path, required=True)
     parser.add_argument(
@@ -806,6 +1429,24 @@ def create_argument_parser() -> argparse.ArgumentParser:
         required=True,
     )
     parser.add_argument("--qos-profile", type=Path, required=True)
+    parser.add_argument(
+        "--segmentation-executable",
+        type=Path,
+        required=True,
+        help=(
+            "exact segmentation_node binary used for all three A/B runs; "
+            "recorded by full-file SHA-256"
+        ),
+    )
+    parser.add_argument(
+        "--canonical-config",
+        type=Path,
+        required=True,
+        help=(
+            "canonical Laguna Stage-A YAML; the baseline threshold override "
+            "is independently verified from its diagnostics"
+        ),
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--temporal-contract",
@@ -885,6 +1526,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.source_start_offset_s,
             arguments.source_duration_s,
             arguments.qos_profile,
+        )
+        report["runtime_provenance"] = runtime_provenance_contract(
+            arguments.segmentation_executable,
+            arguments.canonical_config,
+            arguments.zero_threshold_reference,
+            arguments.baseline,
+            arguments.guarded,
+            thresholds.baseline_distance_m,
+            thresholds.guarded_distance_m,
+        )
+        report["runtime_provenance"]["capture_reports"] = (
+            capture_report_provenance_contract(
+                arguments.zero_threshold_reference_capture_report,
+                arguments.baseline_capture_report,
+                arguments.guarded_capture_report,
+                arguments.zero_threshold_reference,
+                arguments.baseline,
+                arguments.guarded,
+                arguments.source_bag,
+                arguments.source_start_offset_s,
+                arguments.source_duration_s,
+                arguments.segmentation_executable,
+                arguments.canonical_config,
+                thresholds.baseline_distance_m,
+                thresholds.guarded_distance_m,
+                thresholds.minimum_frames,
+            )
         )
         rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
         if arguments.output is not None:

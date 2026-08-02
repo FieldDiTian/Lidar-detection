@@ -289,6 +289,100 @@ TEST(MultiSensorMerger,
   }
 }
 
+TEST(MultiSensorMerger,
+     AccountsRecoveredPointsRetainedAndReclassifiedByCleanup) {
+  auto sensor = make_vertical_span_sensor({0.02, 0.30});
+  sensor.segmentation.classes_by_input[0U] =
+      lidar_detection::InputPointClass::kNgrirRecovered;
+  sensor.segmentation.classes_by_input[2U] =
+      lidar_detection::InputPointClass::kNgrirRecovered;
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  const auto full = merger.merge({sensor});
+  const auto compact = merger.merge({sensor}, false);
+
+  for (const auto *result : {&full, &compact}) {
+    EXPECT_EQ(result->stats.recovered_input_points, 2U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_retained_recovered_points,
+              1U);
+    EXPECT_EQ(
+        result->stats.vertical_ground_cleanup_reclassified_recovered_points,
+        1U);
+    EXPECT_EQ(result->stats.recovered_input_points,
+              result->stats.vertical_ground_cleanup_retained_recovered_points +
+                  result->stats
+                      .vertical_ground_cleanup_reclassified_recovered_points);
+  }
+  ASSERT_EQ(full.points.size(), 4U);
+  EXPECT_EQ(full.points[0U].point_class,
+            lidar_detection::InputPointClass::kGround);
+  EXPECT_EQ(full.points[0U].label, lidar_detection::kGroundLabel);
+  EXPECT_EQ(full.points[2U].point_class,
+            lidar_detection::InputPointClass::kNgrirRecovered);
+  EXPECT_GE(full.points[2U].label, 0);
+  ASSERT_EQ(compact.points.size(), 2U);
+  EXPECT_EQ(compact.points[0U].point_class,
+            lidar_detection::InputPointClass::kNgrirRecovered);
+}
+
+TEST(MultiSensorMerger, RecoveredPointCanMakeClusterPassVerticalCleanup) {
+  auto sensor = make_vertical_span_sensor({0.02});
+  auto recovered = sensor.points.front();
+  recovered.x += 0.1;
+  recovered.z = -0.34;
+  recovered.input_index = 2U;
+  sensor.points.push_back(recovered);
+  sensor.segmentation.labels_by_input.push_back(0);
+  sensor.segmentation.classes_by_input.push_back(
+      lidar_detection::InputPointClass::kNgrirRecovered);
+  sensor.segmentation.clusters.front().input_offsets.push_back(2U);
+  sensor.segmentation.clusters.front().input_indices.push_back(2U);
+  ++sensor.segmentation.stats.clustered_input_points;
+
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  const auto result =
+      lidar_detection::MultiSensorMerger(config).merge({sensor});
+
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_candidate_clusters, 1U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
+  EXPECT_EQ(result.stats.recovered_input_points, 1U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_retained_recovered_points, 1U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_reclassified_recovered_points,
+            0U);
+  ASSERT_EQ(result.clusters.size(), 1U);
+  ASSERT_EQ(result.points.size(), 3U);
+  EXPECT_DOUBLE_EQ(result.clusters.front().maximum[2U] -
+                       result.clusters.front().minimum[2U],
+                   0.06);
+}
+
+TEST(MultiSensorMerger, DisabledCleanupStillAccountsRecoveredRetention) {
+  auto sensor = make_sensor(0U, 0.0, 2.0, 0.0);
+  sensor.segmentation.classes_by_input[0U] =
+      lidar_detection::InputPointClass::kNgrirRecovered;
+  auto config = default_config();
+  config.seams.clear();
+  ASSERT_FALSE(config.vertical_ground_cleanup.enabled);
+
+  const auto result =
+      lidar_detection::MultiSensorMerger(config).merge({sensor});
+
+  EXPECT_EQ(result.stats.recovered_input_points, 1U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_retained_recovered_points, 1U);
+  EXPECT_EQ(result.stats.vertical_ground_cleanup_reclassified_recovered_points,
+            0U);
+  ASSERT_EQ(result.points.size(), 1U);
+  EXPECT_EQ(result.points.front().point_class,
+            lidar_detection::InputPointClass::kNgrirRecovered);
+}
+
 TEST(MultiSensorMerger, VerticalSpanIsEvaluatedAfterThreeSensorSeamMerge) {
   const auto front = make_two_point_cluster_sensor(0U, 1.05, 1.05, 0.00, 0.02);
   const auto left = make_two_point_cluster_sensor(1U, -1.05, 1.05, 0.14, 0.16);

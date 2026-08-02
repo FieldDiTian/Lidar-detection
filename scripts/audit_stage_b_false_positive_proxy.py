@@ -110,8 +110,8 @@ SOURCE_CONTRACTS: dict[str, dict[str, Any]] = {
         "path": REPOSITORY_ROOT
         / "scripts/evaluate_stage_a_opponent_proxy.py",
         "expected_sha256": (
-            "d6de9c6194318618f94855cf3aaa4267"
-            "28088caad56ecf76dcbaf30d42553025"
+            "d5832054cb9c57d520458da78290bee8"
+            "f072338aa5ec095b52e8a3cb28cbe09b"
         ),
         "anchors": {
             "cluster_decoder": "def _cloud_points_from_message(",

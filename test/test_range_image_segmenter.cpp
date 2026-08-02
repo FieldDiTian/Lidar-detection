@@ -1,3 +1,4 @@
+#include "lidar_detection/multi_sensor_merger.hpp"
 #include "lidar_detection/range_image_segmenter.hpp"
 
 #include <algorithm>
@@ -75,6 +76,79 @@ void appendGroundPair(std::vector<PointXYZIR> &points,
       makePoint(first_planar_range, 0.0, azimuth, 0U, 10.0, first_input_index));
   points.push_back(makePoint(first_planar_range + 5.0, 0.0, azimuth, 1U, 10.0,
                              first_input_index + 1U));
+}
+
+struct RecoveryFixture {
+  std::vector<PointXYZIR> points;
+  std::size_t first_candidate{0U};
+  std::size_t second_candidate{0U};
+};
+
+RangeImageSegmentationConfig recoveryConfig(std::size_t columns = 12U) {
+  auto config = testConfig(2U, columns);
+  config.savitzky_golay_window = 1U;
+  config.ngrir_window = 3U;
+  config.ngrir_observed_recovery.enabled = true;
+  config.ngrir_observed_recovery.max_range_delta_m = 2.0;
+  config.ngrir_observed_recovery.max_same_label_3d_distance_m = 0.5;
+  return config;
+}
+
+RecoveryFixture
+twoCandidateRecoveryFixture(const RangeImageSegmentationConfig &config) {
+  RecoveryFixture fixture;
+  appendVerticalPair(fixture.points, config, 3U, 20.0, fixture.points.size());
+  fixture.first_candidate = fixture.points.size();
+  const double first_azimuth = azimuthForColumn(config, 4U);
+  fixture.points.push_back(
+      makePoint(20.0, 2.0, first_azimuth, 0U, 10.0, fixture.points.size()));
+  fixture.points.push_back(
+      makePoint(25.0, 2.0, first_azimuth, 1U, 10.0, fixture.points.size()));
+  appendVerticalPair(fixture.points, config, 5U, 20.0, fixture.points.size());
+  fixture.second_candidate = fixture.points.size();
+  const double second_azimuth = azimuthForColumn(config, 6U);
+  fixture.points.push_back(
+      makePoint(20.0, 2.0, second_azimuth, 0U, 10.0, fixture.points.size()));
+  fixture.points.push_back(
+      makePoint(25.0, 2.0, second_azimuth, 1U, 10.0, fixture.points.size()));
+  appendVerticalPair(fixture.points, config, 7U, 20.0, fixture.points.size());
+
+  // Keep the range/azimuth/elevation image internally smooth while arranging
+  // original sensor-frame XYZ so candidate A is exactly 0.5 m from one
+  // original endpoint and candidate B is exactly 0.5 m from A but 1.0 m from
+  // the nearest original endpoint. This binds both the inclusive distance
+  // boundary and the frozen, non-cascading support set.
+  fixture.points[0U].x = -0.5;
+  fixture.points[0U].y = 0.0;
+  fixture.points[0U].z = 2.0;
+  fixture.points[1U].x = -0.5;
+  fixture.points[1U].y = 0.0;
+  fixture.points[1U].z = 0.0;
+  fixture.points[fixture.first_candidate].x = 0.0;
+  fixture.points[fixture.first_candidate].y = 0.0;
+  fixture.points[fixture.first_candidate].z = 2.0;
+  fixture.points[fixture.first_candidate + 1U].x = 5.0;
+  fixture.points[fixture.first_candidate + 1U].y = 0.0;
+  fixture.points[fixture.first_candidate + 1U].z = 2.0;
+  fixture.points[4U].x = 10.0;
+  fixture.points[4U].y = 0.0;
+  fixture.points[4U].z = 2.0;
+  fixture.points[5U].x = 10.0;
+  fixture.points[5U].y = 0.0;
+  fixture.points[5U].z = 0.0;
+  fixture.points[fixture.second_candidate].x = 0.5;
+  fixture.points[fixture.second_candidate].y = 0.0;
+  fixture.points[fixture.second_candidate].z = 2.0;
+  fixture.points[fixture.second_candidate + 1U].x = 5.5;
+  fixture.points[fixture.second_candidate + 1U].y = 0.0;
+  fixture.points[fixture.second_candidate + 1U].z = 2.0;
+  fixture.points[8U].x = 11.0;
+  fixture.points[8U].y = 0.0;
+  fixture.points[8U].z = 2.0;
+  fixture.points[9U].x = 11.0;
+  fixture.points[9U].y = 0.0;
+  fixture.points[9U].z = 0.0;
+  return fixture;
 }
 
 void expectValidPointAccounting(const SegmentationResult &result) {
@@ -457,6 +531,14 @@ TEST(RangeImageSegmenterTest,
 
   const SegmentationResult result = RangeImageSegmenter(config).segment(points);
   ASSERT_EQ(result.stats.ngrir_bridge_pairs, 2U);
+  ASSERT_EQ(result.stats.ngrir_repaired_observed_pixels, 1U);
+  EXPECT_EQ(result.stats.ngrir_recovered_observed_pixels, 0U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_range_rejected_pixels, 0U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_no_same_label_support_pixels,
+            0U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_distance_rejected_pixels, 0U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_hash_voxels, 0U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_exact_distance_checks, 0U);
   ASSERT_EQ(result.clusters.size(), 1U);
   EXPECT_EQ(result.labels_by_input[0U], result.labels_by_input[6U]);
   EXPECT_EQ(result.labels_by_input[deeper_offset], kGroundLabel);
@@ -548,6 +630,334 @@ TEST(RangeImageSegmenterTest, NgrirPreservesObservedTargetElevation) {
   EXPECT_DOUBLE_EQ(result.debug.elevation_rad[4U], measured_elevation);
   EXPECT_EQ(result.labels_by_input[target_offset], kGroundLabel);
   EXPECT_EQ(result.classes_by_input[target_offset], InputPointClass::kGround);
+}
+
+TEST(RangeImageSegmenterTest,
+     NgrirObservedRecoveryUsesInclusiveFrozenOriginalSupport) {
+  const auto config = recoveryConfig();
+  const auto fixture = twoCandidateRecoveryFixture(config);
+  const auto original_first = fixture.points[fixture.first_candidate];
+
+  const SegmentationResult result =
+      RangeImageSegmenter(config).segment(fixture.points);
+
+  ASSERT_EQ(result.stats.ngrir_repaired_observed_pixels, 2U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_range_rejected_pixels, 0U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_no_same_label_support_pixels,
+            0U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_distance_rejected_pixels, 1U);
+  EXPECT_EQ(result.stats.ngrir_recovered_observed_pixels, 1U);
+  EXPECT_GT(result.stats.ngrir_observed_recovery_hash_voxels, 0U);
+  EXPECT_GT(result.stats.ngrir_observed_recovery_exact_distance_checks, 0U);
+
+  const auto recovered_label = result.labels_by_input[fixture.first_candidate];
+  ASSERT_GE(recovered_label, 0);
+  EXPECT_EQ(result.classes_by_input[fixture.first_candidate],
+            InputPointClass::kNgrirRecovered);
+  EXPECT_EQ(result.labels_by_input[fixture.second_candidate], kGroundLabel);
+  EXPECT_EQ(result.classes_by_input[fixture.second_candidate],
+            InputPointClass::kGround);
+  EXPECT_EQ(recovered_label, result.labels_by_input[0U]);
+  ASSERT_LT(static_cast<std::size_t>(recovered_label), result.clusters.size());
+  const auto &members =
+      result.clusters[static_cast<std::size_t>(recovered_label)].input_offsets;
+  EXPECT_EQ(std::count(members.begin(), members.end(), fixture.first_candidate),
+            1);
+  EXPECT_EQ(
+      std::count(members.begin(), members.end(), fixture.second_candidate), 0);
+  // segment() accepts a const point vector: recovery labels the untouched
+  // original return and never substitutes repaired synthetic geometry.
+  EXPECT_DOUBLE_EQ(fixture.points[fixture.first_candidate].x, original_first.x);
+  EXPECT_DOUBLE_EQ(fixture.points[fixture.first_candidate].range,
+                   original_first.range);
+  expectValidPointAccounting(result);
+}
+
+TEST(RangeImageSegmenterTest,
+     NgrirObservedRecoveryPreservesOriginalPointThroughMergeCleanupModes) {
+  const auto segmentation_config = recoveryConfig();
+  auto fixture = twoCandidateRecoveryFixture(segmentation_config);
+  // Keep this measured range distinct from the synthetic NGRIR mean while
+  // remaining inside the recovery gate. This makes a repaired-range leak into
+  // the merged output observable rather than accidentally value-equivalent.
+  fixture.points[fixture.first_candidate].range += 1.0;
+  // Give the recovered measured return a real 10 cm vertical extent relative
+  // to its nearby original support, while keeping their 3-D distance well
+  // inside the 0.5 m frozen-support radius. The retained cleanup branch is
+  // therefore exercised by measured geometry rather than a synthetic cell.
+  fixture.points[fixture.first_candidate].x = -0.4;
+  fixture.points[fixture.first_candidate].z = 2.1;
+  const PointXYZIR original = fixture.points[fixture.first_candidate];
+
+  const SegmentationResult segmentation =
+      RangeImageSegmenter(segmentation_config).segment(fixture.points);
+  ASSERT_EQ(segmentation.stats.ngrir_recovered_observed_pixels, 1U);
+  ASSERT_EQ(segmentation.classes_by_input[fixture.first_candidate],
+            InputPointClass::kNgrirRecovered);
+  ASSERT_GE(segmentation.labels_by_input[fixture.first_candidate], 0);
+
+  SensorSegmentation sensor;
+  sensor.sensor_id = 0U;
+  sensor.min_azimuth_rad = segmentation_config.min_azimuth_rad;
+  sensor.max_azimuth_rad = segmentation_config.max_azimuth_rad;
+  sensor.points = fixture.points;
+  sensor.segmentation = segmentation;
+
+  MultiSensorMergeConfig retained_config;
+  retained_config.seams.clear();
+  retained_config.vertical_ground_cleanup.enabled = true;
+  retained_config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  const MultiSensorMerger retained_merger(retained_config);
+  const auto retained_full = retained_merger.merge({sensor}, true);
+  const auto retained_compact = retained_merger.merge({sensor}, false);
+
+  for (const auto *result : {&retained_full, &retained_compact}) {
+    EXPECT_EQ(result->stats.recovered_input_points, 1U);
+    EXPECT_EQ(
+        result->stats.vertical_ground_cleanup_retained_recovered_points, 1U);
+    EXPECT_EQ(
+        result->stats.vertical_ground_cleanup_reclassified_recovered_points,
+        0U);
+    EXPECT_EQ(
+        result->stats.recovered_input_points,
+        result->stats.vertical_ground_cleanup_retained_recovered_points +
+            result->stats
+                .vertical_ground_cleanup_reclassified_recovered_points);
+
+    const auto recovered =
+        std::find_if(result->points.begin(), result->points.end(),
+                     [&original](const MergedPoint &point) {
+                       return point.source_index == original.input_index;
+                     });
+    ASSERT_NE(recovered, result->points.end());
+    EXPECT_DOUBLE_EQ(recovered->x, original.x);
+    EXPECT_DOUBLE_EQ(recovered->y, original.y);
+    EXPECT_DOUBLE_EQ(recovered->z, original.z);
+    EXPECT_DOUBLE_EQ(recovered->range, original.range);
+    EXPECT_EQ(recovered->point_class, InputPointClass::kNgrirRecovered);
+    EXPECT_GE(recovered->label, 0);
+  }
+
+  // Exercise the other cleanup branch with the same real recovery result.
+  // Every measured fixture cluster spans far less than 100 m vertically.
+  MultiSensorMergeConfig reclassified_config = retained_config;
+  reclassified_config.vertical_ground_cleanup.minimum_vertical_span_m = 100.0;
+  const MultiSensorMerger reclassified_merger(reclassified_config);
+  const auto reclassified_full = reclassified_merger.merge({sensor}, true);
+  const auto reclassified_compact = reclassified_merger.merge({sensor}, false);
+
+  for (const auto *result : {&reclassified_full, &reclassified_compact}) {
+    EXPECT_EQ(result->stats.recovered_input_points, 1U);
+    EXPECT_EQ(
+        result->stats.vertical_ground_cleanup_retained_recovered_points, 0U);
+    EXPECT_EQ(
+        result->stats.vertical_ground_cleanup_reclassified_recovered_points,
+        1U);
+    EXPECT_EQ(
+        result->stats.recovered_input_points,
+        result->stats.vertical_ground_cleanup_retained_recovered_points +
+            result->stats
+                .vertical_ground_cleanup_reclassified_recovered_points);
+  }
+
+  const auto reclassified =
+      std::find_if(reclassified_full.points.begin(),
+                   reclassified_full.points.end(),
+                   [&original](const MergedPoint &point) {
+                     return point.source_index == original.input_index;
+                   });
+  ASSERT_NE(reclassified, reclassified_full.points.end());
+  EXPECT_DOUBLE_EQ(reclassified->x, original.x);
+  EXPECT_DOUBLE_EQ(reclassified->y, original.y);
+  EXPECT_DOUBLE_EQ(reclassified->z, original.z);
+  EXPECT_DOUBLE_EQ(reclassified->range, original.range);
+  EXPECT_EQ(reclassified->point_class, InputPointClass::kGround);
+  EXPECT_EQ(reclassified->label, kGroundLabel);
+  EXPECT_EQ(std::count_if(reclassified_compact.points.begin(),
+                          reclassified_compact.points.end(),
+                          [&original](const MergedPoint &point) {
+                            return point.source_index == original.input_index;
+                          }),
+            0);
+}
+
+TEST(RangeImageSegmenterTest, NgrirObservedRecoveryRangeBoundaryIsInclusive) {
+  auto config = recoveryConfig();
+  auto fixture = twoCandidateRecoveryFixture(config);
+  const double repaired_mean =
+      0.5 * (fixture.points[0U].range + fixture.points[4U].range);
+  fixture.points[fixture.first_candidate].range =
+      repaired_mean + config.ngrir_observed_recovery.max_range_delta_m;
+  fixture.points[fixture.second_candidate].range = repaired_mean + 3.0;
+
+  const auto boundary = RangeImageSegmenter(config).segment(fixture.points);
+  EXPECT_EQ(boundary.classes_by_input[fixture.first_candidate],
+            InputPointClass::kNgrirRecovered);
+  EXPECT_EQ(boundary.classes_by_input[fixture.second_candidate],
+            InputPointClass::kGround);
+  EXPECT_EQ(boundary.stats.ngrir_recovered_observed_pixels, 1U);
+  EXPECT_EQ(boundary.stats.ngrir_observed_recovery_range_rejected_pixels, 1U);
+
+  fixture.points[fixture.first_candidate].range = std::nextafter(
+      repaired_mean + config.ngrir_observed_recovery.max_range_delta_m,
+      std::numeric_limits<double>::infinity());
+  const auto above = RangeImageSegmenter(config).segment(fixture.points);
+  EXPECT_EQ(above.classes_by_input[fixture.first_candidate],
+            InputPointClass::kGround);
+  EXPECT_EQ(above.stats.ngrir_recovered_observed_pixels, 0U);
+  EXPECT_EQ(above.stats.ngrir_observed_recovery_range_rejected_pixels, 2U);
+}
+
+TEST(RangeImageSegmenterTest,
+     NgrirObservedRecoveryRejectsNearbyPointFromDifferentBfsLabel) {
+  auto config = recoveryConfig(13U);
+  config.ngrir_window = 9U;
+  std::vector<PointXYZIR> points;
+  appendVerticalPair(points, config, 2U, 20.0, points.size());
+  const std::size_t candidate = points.size();
+  const double target_azimuth = azimuthForColumn(config, 6U);
+  points.push_back(
+      makePoint(20.0, 2.0, target_azimuth, 0U, 10.0, points.size()));
+  points.push_back(
+      makePoint(25.0, 2.0, target_azimuth, 1U, 10.0, points.size()));
+  appendVerticalPair(points, config, 10U, 20.0, points.size());
+  // Make an original endpoint spatially identical to the candidate. The four
+  // empty image columns still leave it in a different BFS component.
+  points[0U].x = points[candidate].x;
+  points[0U].y = points[candidate].y;
+  points[0U].z = points[candidate].z;
+  points[1U].x = points[candidate].x;
+  points[1U].y = points[candidate].y;
+  points[1U].z = 0.0;
+
+  const auto result = RangeImageSegmenter(config).segment(points);
+
+  ASSERT_EQ(result.stats.ngrir_repaired_observed_pixels, 1U);
+  EXPECT_EQ(result.stats.ngrir_recovered_observed_pixels, 0U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_no_same_label_support_pixels,
+            1U);
+  EXPECT_EQ(result.stats.ngrir_observed_recovery_distance_rejected_pixels, 0U);
+  EXPECT_EQ(result.labels_by_input[candidate], kGroundLabel);
+  EXPECT_EQ(result.classes_by_input[candidate], InputPointClass::kGround);
+}
+
+TEST(RangeImageSegmenterTest,
+     NgrirObservedRecoveryProductionOutputIgnoresDebugCollection) {
+  auto debug_config = recoveryConfig();
+  debug_config.collect_debug_images = true;
+  const auto fixture = twoCandidateRecoveryFixture(debug_config);
+  const auto debug = RangeImageSegmenter(debug_config).segment(fixture.points);
+
+  auto compact_config = debug_config;
+  compact_config.collect_debug_images = false;
+  const auto compact =
+      RangeImageSegmenter(compact_config).segment(fixture.points);
+
+  EXPECT_EQ(compact.labels_by_input, debug.labels_by_input);
+  EXPECT_EQ(compact.classes_by_input, debug.classes_by_input);
+  ASSERT_EQ(compact.clusters.size(), debug.clusters.size());
+  for (std::size_t label = 0U; label < compact.clusters.size(); ++label) {
+    EXPECT_EQ(compact.clusters[label].input_offsets,
+              (std::vector<std::size_t>{}));
+    EXPECT_EQ(compact.clusters[label].input_indices,
+              (std::vector<std::size_t>{}));
+    EXPECT_FALSE(debug.clusters[label].input_offsets.empty());
+  }
+  EXPECT_TRUE(compact.debug.observed.empty());
+  EXPECT_EQ(compact.stats.ngrir_repaired_observed_pixels,
+            debug.stats.ngrir_repaired_observed_pixels);
+  EXPECT_EQ(compact.stats.ngrir_recovered_observed_pixels,
+            debug.stats.ngrir_recovered_observed_pixels);
+  EXPECT_EQ(compact.stats.clustered_input_points,
+            debug.stats.clustered_input_points);
+  EXPECT_EQ(compact.stats.ground_input_points, debug.stats.ground_input_points);
+  expectValidPointAccounting(compact);
+}
+
+TEST(RangeImageSegmenterTest,
+     NgrirObservedRecoveryDoesNotRelabelDiscardedCollisionReturn) {
+  const auto config = recoveryConfig();
+  auto fixture = twoCandidateRecoveryFixture(config);
+  PointXYZIR weaker_collision = fixture.points[fixture.first_candidate];
+  weaker_collision.intensity =
+      fixture.points[fixture.first_candidate].intensity - 1.0;
+  weaker_collision.input_index = fixture.points.size();
+  const std::size_t collision_offset = fixture.points.size();
+  fixture.points.push_back(weaker_collision);
+
+  const auto result = RangeImageSegmenter(config).segment(fixture.points);
+
+  ASSERT_EQ(result.stats.pixel_collisions, 1U);
+  ASSERT_EQ(result.stats.discarded_collision_input_points, 1U);
+  EXPECT_EQ(result.stats.ngrir_recovered_observed_pixels, 1U);
+  EXPECT_EQ(result.classes_by_input[fixture.first_candidate],
+            InputPointClass::kNgrirRecovered);
+  EXPECT_GE(result.labels_by_input[fixture.first_candidate], 0);
+  EXPECT_EQ(result.classes_by_input[collision_offset],
+            InputPointClass::kInvalid);
+  EXPECT_EQ(result.labels_by_input[collision_offset], kInvalidLabel);
+  expectValidPointAccounting(result);
+}
+
+TEST(RangeImageSegmenterTest,
+     NgrirObservedRecoveryUsesResolvedRangeFallbackAndStillAppliesGate) {
+  const auto config = recoveryConfig();
+
+  for (const double invalid_raw_range :
+       {std::numeric_limits<double>::quiet_NaN(), 0.0}) {
+    auto fixture = twoCandidateRecoveryFixture(config);
+    fixture.points[0U].x = 19.5;
+    fixture.points[1U].x = 19.5;
+    fixture.points[fixture.first_candidate].x = 20.0;
+    fixture.points[fixture.first_candidate].range = invalid_raw_range;
+
+    const auto result = RangeImageSegmenter(config).segment(fixture.points);
+
+    EXPECT_EQ(result.classes_by_input[fixture.first_candidate],
+              InputPointClass::kNgrirRecovered);
+    EXPECT_EQ(result.stats.ngrir_recovered_observed_pixels, 1U);
+    EXPECT_EQ(result.stats.ngrir_observed_recovery_range_rejected_pixels, 0U);
+  }
+
+  auto beyond_limit = twoCandidateRecoveryFixture(config);
+  beyond_limit.points[0U].x = 22.5;
+  beyond_limit.points[1U].x = 22.5;
+  beyond_limit.points[beyond_limit.first_candidate].x = 23.0;
+  beyond_limit.points[beyond_limit.first_candidate].range =
+      std::numeric_limits<double>::quiet_NaN();
+
+  const auto rejected =
+      RangeImageSegmenter(config).segment(beyond_limit.points);
+
+  EXPECT_EQ(rejected.classes_by_input[beyond_limit.first_candidate],
+            InputPointClass::kGround);
+  EXPECT_EQ(rejected.stats.ngrir_recovered_observed_pixels, 0U);
+  EXPECT_GE(rejected.stats.ngrir_observed_recovery_range_rejected_pixels, 1U);
+}
+
+TEST(RangeImageSegmenterTest, RejectsInvalidNgrirObservedRecoveryConfig) {
+  auto negative_range = recoveryConfig();
+  negative_range.ngrir_observed_recovery.enabled = false;
+  negative_range.ngrir_observed_recovery.max_range_delta_m = -0.01;
+  EXPECT_THROW(static_cast<void>(RangeImageSegmenter{negative_range}),
+               std::invalid_argument);
+
+  auto non_finite_range = recoveryConfig();
+  non_finite_range.ngrir_observed_recovery.max_range_delta_m =
+      std::numeric_limits<double>::infinity();
+  EXPECT_THROW(static_cast<void>(RangeImageSegmenter{non_finite_range}),
+               std::invalid_argument);
+
+  auto zero_distance = recoveryConfig();
+  zero_distance.ngrir_observed_recovery.max_same_label_3d_distance_m = 0.0;
+  EXPECT_THROW(static_cast<void>(RangeImageSegmenter{zero_distance}),
+               std::invalid_argument);
+
+  auto non_finite_distance = recoveryConfig();
+  non_finite_distance.ngrir_observed_recovery.max_same_label_3d_distance_m =
+      std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(static_cast<void>(RangeImageSegmenter{non_finite_distance}),
+               std::invalid_argument);
 }
 
 TEST(RangeImageSegmenterTest, ContinuousSurfaceClustersAndDepthStepSplits) {

@@ -91,6 +91,7 @@ def _parse_triplet(value: str | None) -> tuple[float, float, float]:
 
 
 def audit_urdf(path: Path, tolerance: float = 1e-7) -> dict[str, Any]:
+    path = path.resolve()
     root = ET.parse(path).getroot()
     joints = {joint.attrib.get("name"): joint for joint in root.findall("joint")}
     observed: dict[str, Any] = {}
@@ -117,7 +118,12 @@ def audit_urdf(path: Path, tolerance: float = 1e-7) -> dict[str, Any]:
             failures.append(f"{name} xyz changed: {xyz} != {expected_xyz}")
         if any(abs(a - b) > tolerance for a, b in zip(rpy, expected_rpy)):
             failures.append(f"{name} rpy changed: {rpy} != {expected_rpy}")
-    return {"path": str(path), "joints": observed, "failures": failures}
+    return {
+        "path": str(path),
+        "sha256": _sha256(path),
+        "joints": observed,
+        "failures": failures,
+    }
 
 
 def _read_numeric(data: bytes, base: int, datatype: int) -> float:
@@ -401,7 +407,10 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def audit_perception_ws(repository: Path) -> dict[str, Any]:
+def audit_perception_ws(
+    repository: Path,
+    decode_config: Path | None = None,
+) -> dict[str, Any]:
     decoder = repository / "src/pcap/src/decoders/luminar_iris_decoder.cpp"
     sdk_codec = (
         repository
@@ -409,7 +418,11 @@ def audit_perception_ws(repository: Path) -> dict[str, Any]:
         "lum_drivers_lidar_iris_codecs/include/"
         "lum_drivers_lidar_iris_codecs/combined_layer_codec.h"
     )
-    decode_config = repository / "config/laguna/decode_ls_jul_26_lidar.yaml"
+    decode_config = (
+        decode_config.resolve()
+        if decode_config is not None
+        else repository / "config/laguna/decode_ls_jul_26_lidar.yaml"
+    )
     failures: list[str] = []
     for path in (decoder, sdk_codec, decode_config):
         if not path.is_file():
@@ -542,7 +555,9 @@ def apply_stage_gates(report: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
-def parse_arguments() -> argparse.Namespace:
+def parse_arguments(
+    argv: list[str] | None = None,
+) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--bag",
@@ -563,6 +578,14 @@ def parse_arguments() -> argparse.Namespace:
         default=Path("/home/roar/Documents/perception-ws"),
     )
     parser.add_argument(
+        "--decode-config",
+        type=Path,
+        help=(
+            "exact existing decoder YAML used for this decoded bag; "
+            "defaults to perception-ws' Jul26 Laguna config"
+        ),
+    )
+    parser.add_argument(
         "--map",
         type=Path,
         default=Path(
@@ -580,7 +603,7 @@ def parse_arguments() -> argparse.Namespace:
     )
     parser.add_argument("--sample-frames", type=int, default=4)
     parser.add_argument("--json-out", type=Path)
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> int:
@@ -588,7 +611,9 @@ def main() -> int:
     report = {
         "contract": "Laguna Jul26 Stage A three-LiDAR",
         "race_common": git_state(arguments.race_common),
-        "perception_ws": audit_perception_ws(arguments.perception_ws),
+        "perception_ws": audit_perception_ws(
+            arguments.perception_ws, arguments.decode_config
+        ),
         "map": audit_map(arguments.map),
         "urdf": audit_urdf(arguments.urdf),
         "bag": audit_bag(arguments.bag, arguments.sample_frames),

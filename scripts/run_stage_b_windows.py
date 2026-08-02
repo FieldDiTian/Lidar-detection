@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import signal
 import subprocess
@@ -136,6 +137,9 @@ COMPONENT_PLUGINS = {
     "vehicle_detection_component": "lidar_detection::VehicleDetectionNode",
     "target_tracking_component": "lidar_detection::TargetTrackingNode",
 }
+GROUND_PAIR_DISTANCE_PARAMETER = (
+    "segmentation.minimum_ground_pair_distance_m"
+)
 
 
 @dataclass(frozen=True)
@@ -217,6 +221,22 @@ def parse_window(value: str) -> Window:
             "window offset must be non-negative and duration positive"
         )
     return Window(offset, duration)
+
+
+def parse_non_negative_finite_float(value: str) -> float:
+    """Parse one explicit finite, non-negative ROS double override."""
+
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as error:
+        raise argparse.ArgumentTypeError(
+            "value must be a finite, non-negative number"
+        ) from error
+    if not math.isfinite(parsed) or parsed < 0.0:
+        raise argparse.ArgumentTypeError(
+            "value must be a finite, non-negative number"
+        )
+    return parsed
 
 
 def _bag_summary_from_metadata(uri: Path, metadata: object) -> BagSummary:
@@ -982,6 +1002,7 @@ def _runtime_package_provenance(
 def _stage_b_launch_command(
     segmentation_config: Mapping[str, Any],
     vehicle_detection_config: Mapping[str, Any] | None = None,
+    minimum_ground_pair_distance_m_override: float | None = None,
 ) -> tuple[str, ...]:
     """Build the exact integrated Stage-A/Stage-B launch invocation."""
 
@@ -1004,6 +1025,11 @@ def _stage_b_launch_command(
             "stage_b_params_file:="
             + str(vehicle_detection_config["resolved_path"])
         )
+    if minimum_ground_pair_distance_m_override is not None:
+        command.append(
+            "minimum_ground_pair_distance_m_override:="
+            + repr(minimum_ground_pair_distance_m_override)
+        )
     return tuple(command)
 
 
@@ -1013,6 +1039,7 @@ def _pipeline_launch_command(
     vehicle_detection_config: Mapping[str, Any],
     target_tracking_config: Mapping[str, Any],
     execution_mode: str = "standalone",
+    minimum_ground_pair_distance_m_override: float | None = None,
 ) -> tuple[str, ...]:
     """Build the exact A/B or A/B/C launch invocation."""
 
@@ -1022,10 +1049,17 @@ def _pipeline_launch_command(
         if execution_mode != "standalone":
             raise ValueError("composed execution requires --pipeline stage-c")
         return _stage_b_launch_command(
-            segmentation_config, vehicle_detection_config
+            segmentation_config,
+            vehicle_detection_config,
+            minimum_ground_pair_distance_m_override,
         )
     if pipeline != "stage-c":
         raise ValueError(f"unsupported pipeline: {pipeline}")
+    if minimum_ground_pair_distance_m_override is not None:
+        raise ValueError(
+            "minimum ground-pair distance override is available only for "
+            "the standalone Stage-A/Stage-B replay"
+        )
     command = [
         "ros2",
         "launch",
@@ -1125,6 +1159,18 @@ def _capture_report(
     raw_topics = list(RAW_TOPICS)
     if bool(getattr(arguments, "include_review_topics", False)):
         raw_topics.extend(REVIEW_RAW_TOPICS)
+    minimum_ground_pair_distance_m_override = getattr(
+        arguments, "minimum_ground_pair_distance_m_override", None
+    )
+    stage_a_parameter_overrides = (
+        {}
+        if minimum_ground_pair_distance_m_override is None
+        else {
+            GROUND_PAIR_DISTANCE_PARAMETER: (
+                minimum_ground_pair_distance_m_override
+            )
+        }
+    )
     report = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "artifact_kind": (
@@ -1152,6 +1198,7 @@ def _capture_report(
             "segmentation_config": dict(segmentation_config),
             "vehicle_detection_config": dict(vehicle_detection_config),
             "target_tracking_config": dict(target_tracking_config),
+            "stage_a_parameter_overrides": stage_a_parameter_overrides,
             "runtime_package": dict(runtime_package),
             "launch_command": list(
                 _pipeline_launch_command(
@@ -1160,6 +1207,7 @@ def _capture_report(
                     vehicle_detection_config,
                     target_tracking_config,
                     execution_mode,
+                    minimum_ground_pair_distance_m_override,
                 )
             ),
             "parameter_transport": (
@@ -1402,6 +1450,15 @@ def argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--minimum-ground-pair-distance-m-override",
+        type=parse_non_negative_finite_float,
+        help=(
+            "optional standalone Stage-A/Stage-B audit override for "
+            "segmentation.minimum_ground_pair_distance_m; the canonical "
+            "Stage-A parameter file remains unchanged"
+        ),
+    )
+    parser.add_argument(
         "--stage-b-config",
         type=Path,
         help=(
@@ -1570,6 +1627,11 @@ def run(
                 vehicle_detection_config,
                 target_tracking_config,
                 execution_mode,
+                getattr(
+                    arguments,
+                    "minimum_ground_pair_distance_m_override",
+                    None,
+                ),
             ),
             launch_log,
             environment,
@@ -1740,6 +1802,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError(
                 "--stage-b-config is required for an accepted capture so the "
                 "exact detector parameters can be hashed"
+            )
+        if (
+            arguments.minimum_ground_pair_distance_m_override is not None
+            and arguments.segmentation_config is None
+        ):
+            raise ValueError(
+                "--segmentation-config is required with "
+                "--minimum-ground-pair-distance-m-override so the canonical "
+                "Stage-A parameters can be hashed"
+            )
+        if (
+            arguments.minimum_ground_pair_distance_m_override is not None
+            and (
+                arguments.pipeline != "stage-b"
+                or arguments.execution_mode != "standalone"
+            )
+        ):
+            raise ValueError(
+                "--minimum-ground-pair-distance-m-override is available "
+                "only with --pipeline stage-b --execution-mode standalone"
             )
         vehicle_detection_config = _vehicle_detection_config_provenance(
             arguments.stage_b_config

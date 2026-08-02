@@ -400,6 +400,8 @@ install(
 )
 install(
   FILES
+    docs/stage_a_acceptance.json
+    docs/stage_a_acceptance_manifest.json
     docs/stage_b_acceptance.json
     docs/stage_b_bias_guard_acceptance_addendum.json
     docs/stage_b_bias_guard_center_policy.json
@@ -409,6 +411,7 @@ install(
 install(
   PROGRAMS
     scripts/assess_stage_a_acceptance.py
+    scripts/build_stage_a_acceptance_manifest.py
     scripts/assess_stage_b_acceptance.py
     scripts/assess_stage_c_acceptance.py
     scripts/build_stage_b_result_manifest.py
@@ -567,6 +570,10 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_a_acceptance
     test/test_stage_a_acceptance.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_a_manifest_builder
+    test/test_stage_a_manifest_builder.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   ament_add_pytest_test(test_stage_a_summary

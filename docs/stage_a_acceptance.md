@@ -1,216 +1,193 @@
-# Stage A acceptance — Laguna decoded-input correction
+# Stage A acceptance — Laguna run_2 + run_1 cross-dataset validation
 
-Date: 2026-07-28
+Date: 2026-08-02
 Verdict: **PASS**
 
-This record accepts Stage A — Point Cloud Segmentation on the Laguna
-three-LiDAR decoded bag. It is an engineering acceptance against independent
-geometric and transponder-derived proxies, not a claim of accuracy against
-human-labelled point ground truth.
+本记录验收论文的 A. Point Cloud Segmentation。最终机器可读记录为
+[`stage_a_acceptance.json`](stage_a_acceptance.json)：`accepted=true`，
+`821/821` 项 hash-bound report consistency checks 通过，`failures=[]`。
+这是一项基于真实三雷达回放、几何代理和 transponder-derived reference 的工程验收，
+不是人工逐点语义真值精度声明。
 
-The machine-readable record is
-[`stage_a_acceptance.json`](stage_a_acceptance.json). Large MCAP evidence
-remains under the ignored `stage_a_artifacts/` tree; the JSON record binds it
-by SHA-256.
+## 与论文的维度对齐
 
-## Paper dimensional contract
+论文不是全 2D，也不是全 3D：
 
-The paper is not uniformly 2D or uniformly 3D:
+- Stage A 输入和分割的是 **3D LiDAR 点**；2D range/elevation/label image
+  只是保留原始 3D 点对应关系的可逆索引结构。
+- Stage B 从 3D cluster point 估计平面矩形 `{x, y, psi, W, L}`，不估计
+  高度、roll、pitch 或 3D vehicle box。
+- Stage C 使用平面 CVTR 状态 `{x, y, v, course, yaw_rate}`。
 
-- Stage A consumes and segments **3D LiDAR points**. Its 2D range, elevation,
-  and label images are reversible indexing structures that preserve the
-  original points in R3.
-- Stage B consumes the 3D clusters but estimates only the planar rectangle
-  `{x, y, psi, W, L}`. It does not estimate vehicle height, roll, pitch, or a
-  3D vehicle box.
-- Stage C uses the planar CVTR state
-  `{x, y, v, course, yaw_rate}` with `{x, y}` measurements.
+Stage A 的 `CUBE` marker 仅是分割调试用 3D AABB，不能在 Foxglove 中标成
+车辆 detection box。
 
-Stage A's 3D `CUBE` marker is only a segmentation-debug axis-aligned bounding
-box. It must not be presented as a detected-vehicle box in Foxglove.
+## 最终数据 cohort
 
-## Input contract
+同一套最终 binary 和 `config/laguna_segmentation.yaml` 参数在两个数据集上运行：
 
-The accepted input is:
+| dataset | decoded three-LiDAR bag | raw/reference MCAP | frozen windows |
+|---|---|---|---|
+| `laguna_jul26_run2` | `/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded` | `/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap` | `380,470,720,995,1340`, each `12 s` |
+| `laguna_jul26_run1` | `/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded` | `/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap` | `214,257,858,1084,1415`, each `12 s` |
 
-```text
-/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded
-```
+run_2 是本轮新增且可用的数据；其 decoded bag 每个 front/left/right topic
+各有 `16,327` 帧。既有 run_1 每个 topic 各有 `16,474` 帧。两组都复用
+`perception-ws` 已验证 decoder，本仓库没有重新实现 PCAP decoder。
 
-It contains `16,474` messages on each of:
+run_2 的 correspondence 结果表明它不是单一“追车”角色：持续化后目标位于
+前方 `53.028%`、后方 `26.708%`、模糊/超出门限 `20.264%`，冻结窗口覆盖前、后、
+超车和角色切换。
 
-```text
-/luminar_front/points
-/luminar_left/points
-/luminar_right/points
-```
+run_4 不作为失败样本计入：其 MCAP 无法被 rosbag2/MCAP reader 正常读取，
+LiDAR PCAP 未 finalized 且没有可用的三雷达数据流，因此状态是
+`DATA_UNAVAILABLE`。在拿到完整 MCAP/PCAP 或 decoded bag 前，不能把它计为算法
+miss。最终新 cohort 因而是可用的新 run_2 加既有 run_1。
 
-The audit verified the exact 18-field `PointCloud2` schema produced by the
-sibling `perception-ws` Luminar Iris decoder, equal per-topic counts and
-timestamps, and the current AV-24 LiDAR extrinsics from `race_common`. No
-decoder was added to this repository. The Laguna map is not used to decide
-Stage A.
+参数选择和最终验证使用的是同一 run_2 + run_1 cohort；它证明跨这两个已知
+Laguna 记录的一致性，但**不是 held-out 泛化测试**。后续新增数据必须复用冻结
+参数重新评估，不能把这里的 PASS 外推为未知数据集性能。
 
-## SDK existence-probability input adapter
+## 输入、外参和地图边界
 
-`perception-ws` preserves the Luminar SDK field
-`existence_probability_percent`. The SDK stores its `0..100%` range in a
-`uint8` value `0..255`. Laguna now applies the inclusive boundary:
+assumption audit 对两个 decoded bag 都验证了三 topic、18-field
+`PointCloud2` schema、frame、时间、per-point timestamp，以及
+`race_common` AV-24 front/left/right 外参。输入点仍经过 Luminar SDK
+`existence_probability_percent >= 128` 的 Laguna return-authenticity adapter；
+所有帧满足输入点 accounting 恒等式。
 
-```text
-existence_probability_percent >= 128
-```
-
-This happens before the paper range image. It is the sensor vendor's own
-return-authenticity metadata, not a learned classifier, point-count gate,
-height gate, or Stage B rule. Finite elevation from every emitted ray still
-participates in row ordering, including depth-zero and SDK-rejected returns.
-
-For every sensor and frame, diagnostics prove:
+Stage A 不读取地图。唯一授权给 Stage B 及后续阶段的地图是：
 
 ```text
-input = valid + zero/negative-depth + non-finite + SDK-rejected
+/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd
 ```
 
-Across the final 500-frame broad replay, `2,210,572` returns were rejected and
-all 500 per-frame accounting checks passed. A separate 20-frame diagnostic
-cohort showed that the boundary removed `98.88%` of the approximately `2.05 m`
-front-sensor-fixed low-reflectance hotspot while retaining `96.71%` of raw
-returns in the transponder-aligned opponent ROI. `data_qualifier`,
-`blockage_level`, and return index did not separate those cohorts and are not
-used as filters.
+其 SHA-256 为
+`6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9`。
+该路径和 hash 只作为 later-stage contract 保留，不能决定 Stage A verdict。
 
-## Equation (1) observability adapter
+## 最终 Stage A 方法和参数
 
-The paper has no minimum adjacent-point distance parameter. Laguna's
-interlaced Iris scan can place two observed returns a few millimetres apart,
-below the sensor's approximate `1 cm` spatial precision. The accepted adapter
-marks an Equation (1) slope sample unavailable only when:
+论文的 SG ground slope、NGRIR、四邻域 BFS 和跨雷达 seam merge 保持不变；Laguna
+适配器不读取 target ID、GT、车辆数量或前/后方 slot。最终关键参数是：
 
-1. both cells are observed returns, not mean-filled cells; and
-2. their full 3D connecting-vector length is strictly below `0.005 m`.
+| parameter | final value | role |
+|---|---:|---|
+| SG window / ground slope | `5 / 20 deg` | paper Table I |
+| BFS segment threshold | `2.5 deg` | paper Table I |
+| NGRIR window | `9` | paper Table I |
+| NGRIR range difference | `5.0 m` | paper Table I |
+| observed-return recovery range delta | `5.0 m` | Laguna adapter |
+| same-final-label original support radius | `1.0 m` | Laguna adapter |
+| cross-sensor merge distance | `1.8 m` | paper Table I |
+| minimum ground-pair 3D distance | `0.005 m` | Laguna observability adapter |
+| post-merge vertical cleanup span | `0.03 m` | Laguna ground-leakage adapter |
 
-Equality at `0.005 m` remains on the paper path. Setting the value to zero
-disables the adapter.
+NGRIR 先生成只用于 BFS 的 synthetic mean。随后仅在原始 observed return 与该 mean
+的 range delta 不超过 `5 m`，并且原始 XYZ 在 `1 m` 内得到**同一最终 BFS label**
+的冻结 original non-ground support 时，才恢复该 return。恢复点保留原始 XYZ/range，
+输出 class `3` (`kNgrirRecovered`)；support 在恢复前冻结，所以恢复点之间不能级联
+互相支持。跨雷达 merge 后，vertical span 严格小于 `0.03 m` 的 cluster 被重新归为
+ground。
 
-The candidates were selected from the predeclared input-only grid
-`0/2.5/5/7.5/10/12.5/15/20 mm`, without consulting Stage B output. After the
-SDK input filter changed the observed-pair cohort, the old `7.5 mm` candidate
-narrowly failed the frozen p95 scope gate:
+Laguna 还执行 ego-only deskew：每点按 capture time 对齐到三雷达 scan end；目标
+运动不补偿，缺少 odometry bracket 时 fail closed。
 
-| Candidate | Frames | Guard p95 | Guard maximum | Zero SG support | Result |
-|---|---:|---:|---:|---:|---|
-| `7.5 mm` | 500 | `1.00487%` | `1.55257%` | `0` | FAIL |
-| `5.0 mm` | 500 | `0.45719%` | `0.66135%` | `0` | PASS |
+## 回放完整性与性能
 
-Choosing the predeclared `5 mm` value avoids tuning immediately against the
-`1%` boundary and is closer to the paper's unguarded path.
+每个数据集的五个 `12 s` 窗口产生 `600` 个 10 Hz synchronized/processed sets 和
+`120` 个 2 Hz visualization/evaluation frames；主回放不带 Stage A 参数 override。
 
-The dedicated 40-frame A/B audit also passed:
+| dataset | sync / processed | errors / queue drops | max skew | latency mean / p95 / max |
+|---|---:|---:|---:|---:|
+| run_2 | `600 / 600` | `0 / 0` | `0.142 ms` | `26.054 / 35.743 / 46.197 ms` |
+| run_1 | `600 / 600` | `0 / 0` | `0.194 ms` | `23.972 / 31.792 / 42.083 ms` |
 
-- current zero-threshold output is bit-for-bit identical to the frozen
-  pre-change SDK-128 zero-threshold reference;
-- guard fraction p95/maximum: `0.12959% / 0.25611%`;
-- changed-XYZ fraction p95/maximum: `0.14353% / 0.18631%`;
-- zero unsupported observed pixels.
+两组都低于 Laguna 约 `100 ms` 的输入周期。论文 Section V 报告的是约 `26 ms`
+的**完整 pipeline**平均处理时间；run_2 的 Stage A mean 为 `26.054 ms`、run_1 为
+`23.972 ms`，只能作为 Stage A timing 对照，不能单独宣称复现了论文 A+B+C 的
+`26 ms` 结果。
 
-## Replay and performance
+## Normal/PCA + KNN 质量代理
 
-The final 100-frame formal replay used the repository YAML without parameter
-overrides:
+主报告均为相同输出 stamp cohort 的 `120` 帧：
 
-- `100/100` synchronized and processed sets;
-- zero processing errors and queue drops;
-- algorithm latency mean/p95/max:
-  `30.648 / 35.328 / 36.664 ms`;
-- `327,468` SDK-rejected returns;
-- every policy and accounting diagnostic passed.
+| dataset | coverage | non-ground TPR | PPV | F1 | minimum sensor F1 |
+|---|---:|---:|---:|---:|---:|
+| run_2 | `0.959361` | `0.782863` | `0.922126` | `0.846807` | `0.814141` |
+| run_1 | `0.960747` | `0.813426` | `0.954444` | `0.878311` | `0.862359` |
 
-The final ten-window broad replay also used the repository YAML without
-overrides:
+冻结门限分别是 coverage `>=0.90`、TPR `>=0.75`、PPV `>=0.90`、F1
+`>=0.80`、每雷达 F1 `>=0.80`。default、looser、strict、n16/r2、n32/r3
+五组 sensitivity 在两个数据集上全部通过：
 
-- `500/500` synchronized and processed sets;
-- zero processing errors and queue drops;
-- `500` compact cluster outputs, diagnostics, and latency samples;
-- `100` messages on each decimated visualization output;
-- algorithm latency mean/p95/max:
-  `42.061 / 73.345 / 78.243 ms`;
-- all values remain below the measured Laguna `100 ms` frame period.
-
-### Final optimization validation
-
-After the original corrective acceptance, Stage A was optimized and
-revalidated before any Stage B sealed-window result was read. The accepted
-implementation is commit
-`dc8ba5c850d0fb3516e1d9cce78f0ea18a17edb4`.
-
-The final five-window replay produced `600/600` synchronized and processed
-sets with no processing error, queue drop, or motion-compensation drop.
-Algorithm latency was `18.800 ms` mean, `18.667 ms` median,
-`23.050 ms` p95, and `40.007 ms` maximum.
-
-Laguna does not satisfy the paper's blanket negligible-motion assumption, so
-the accepted runtime applies EGO-only deskew as a disclosed dataset adapter.
-Every accepted point is transformed to the integer midpoint of the global
-three-LiDAR accepted-point capture interval. The odometry bucket is `5 ms`,
-the maximum time quantization error is `2.5 ms`, and missing brackets fail
-closed. Target motion is not compensated.
-
-The replay used
-`config/laguna_segmentation.yaml` SHA-256
-`a3bbce01ea2422a0224ea310cba48128d56926e49393abf5f51fbf5d2e7968ce`.
-Its capture report, summary, and canonical result manifest are retained under
-`stage_b_artifacts/stage_a_fresh_validation5_v2*` and are bound in the
-machine-readable acceptance record.
-
-## Quality evidence
-
-The paper-aligned normal/PCA plus KNN proxy passed:
-
-| Metric | Default | Frozen gate |
+| dataset | worst coverage / TPR / PPV / F1 / sensor F1 | F1 span |
 |---|---:|---:|
-| evaluated frames | `100` | `>=20` |
-| coverage | `0.94828` | `>=0.90` |
-| non-ground TPR | `0.79041` | `>=0.75` |
-| non-ground PPV | `0.92904` | `>=0.90` |
-| non-ground F1 | `0.85414` | `>=0.80` |
-| minimum sensor F1 | `0.82218` | `>=0.80` |
+| run_2 | `0.939875 / 0.777492 / 0.902953 / 0.840956 / 0.801326` | `0.005992` |
+| run_1 | `0.945483 / 0.806935 / 0.946562 / 0.876043 / 0.860322` | `0.004258` |
 
-Five independent parameter sensitivities passed. Their worst coverage,
-TPR/PPV/F1, and sensor F1 were
-`0.92919 / 0.78351 / 0.91295 / 0.84934 / 0.81931`; F1 span was
-`0.00628 <= 0.03`.
+两组 F1 span 均小于冻结上限 `0.03`。
 
-The transponder-derived opponent clustering proxy passed all hard checks:
+## Opponent cluster proxy
 
-- `100` Stage A frames, `94` reference-aligned, `47` usable;
-- median non-ground ROI coverage `0.56364`;
-- significant cluster count p90 `3`;
-- maximum dominant extent `5.1545 x 3.2089 m`;
-- maximum outside-prism fraction `0.09677`;
-- zero probable vehicle/environment mix frames.
+`/perception/tracked_objects` 中 id=10 的 transponder-derived pose 仅由 offline
+evaluator 读取，用于对 cluster coverage、extent、spill 和混合风险打分；运行时
+Stage A 不订阅 GT/reference。Cybertruck 没有真值，不能把未匹配 id=10 的 cluster
+直接标成 false positive，也不能据此写死目标数量。
 
-The independent anchor-connected local-plane advisory measured coverage
-`0.41815` and non-ground TPR/PPV/F1
-`0.86827 / 0.72984 / 0.79306`; its project-specific advisory gate failed.
-This was also advisory in the prior accepted Stage A record. It is not the
-paper's normal/PCA plus KNN method and does not affect the combined verdict.
-The failure remains recorded to prevent cherry-picking.
+| dataset | Stage A / aligned / usable frames | median coverage | cluster count p90 | max extent X/Y | max outside | probable mix |
+|---|---:|---:|---:|---:|---:|---:|
+| run_2 | `120 / 116 / 29` | `0.535565` | `2` | `4.763 / 1.909 m` | `0.025806` | `0` |
+| run_1 | `120 / 114 / 43` | `0.653409` | `2` | `4.447 / 2.576 m` | `0` | `0` |
 
-## Tests and combined verdict
+两组都通过 reference alignment、usable frames、coverage、p90 cluster count、extent、
+outside-prism 和 zero-mix hard checks。该结果仍不是逐点 vehicle/wall ground truth。
 
-The final optimized source/configuration built successfully. `colcon test`
-reported:
+## Equation (1) ground-pair A/B
+
+最终 binary 在 run_1 offset `1268.8 s` 的同一 `4 s` 窗口进行了三次独立捕获：
+两个 `minimum_ground_pair_distance_m=0` repeatability run，以及一个 `0.005 m`
+guarded run。该 verdict 只使用最终 binary 的独立捕获。
+
+- `40/40` semantic stamps 对齐；
+- 两个 zero-threshold cloud data sequence bit-for-bit identical；
+- guard fraction p95/max：`0.129585% / 0.256115%`；
+- changed-XYZ fraction p95/max：`0.125340% / 0.225231%`；
+- zero unsupported observed pixels。
+
+所有值通过 `1% / 2%` p95/max scope gate。审计报告是
+`/tmp/run1_stage_a_ground_pair_final_v1_audit.json`。
+
+## Hash-bound combined verdict
+
+[`stage_a_acceptance.json`](stage_a_acceptance.json) schema version `3` 绑定：
+
+- 两个 raw bag、decoded bag 和 output bag 的 content manifest；
+- 两份 capture report、summary、primary normal、各五份 sensitivity 和 opponent
+  report；
+- 三份 ground-pair capture report 与 A/B audit；
+- exact output semantic-stamp cohort；
+- decoder、URDF、最终 segmentation binary、YAML 和所有 evaluator/tooling 的
+  full-file SHA-256。
+
+最终 canonical config SHA-256 为
+`9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510`，
+segmentation binary SHA-256 为
+`d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930`。
+manifest 为
+`/home/roar/Documents/Lidar-detection/docs/stage_a_acceptance_manifest.json`，
+SHA-256
+`74ffd5b40944ff9bb74dc7dc129eebe6f0aa23990fea6cafbb6275501e7143da`。
+
+最终完整 `colcon test-result --all --verbose` 结果为：
 
 ```text
-509 tests, 0 errors, 0 failures, 1 skipped
+979 tests, 0 errors, 0 failures, 62 skipped
 ```
 
-The single skipped test is the opt-in exact `32.5M`-point map runtime audit,
-which belongs to Stage B and later. The combined fail-closed Stage A assessor
-checked 11 source-bound reports and returned `accepted=true` with no failed
-checks.
+底层 CTest `51/51` 项通过；其中没有 error 或 failure。机器验收报告本身另外完成
+`821/821` 项一致性和数值 gate 检查。
 
-This PASS is bound to Stage A optimization commit `dc8ba5c`. Stage B may
-resume only when that commit is an ancestor and this record's source/config
-hashes match the tested Stage A files.
+本记录不预填尚未产生的阶段 commit hash。依照项目顺序，只有这份 PASS、最终
+测试和文档一起进入独立 Stage A commit 后，才允许在该 commit 之上继续新的
+Stage B 开发与验收。

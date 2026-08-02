@@ -57,6 +57,18 @@ struct RangeImageSegmentationConfig {
   std::size_t ngrir_window{9U};
   double ngrir_max_range_difference_m{5.0};
 
+  /// Laguna adapter for mapping a repaired *observed* NGRIR cell back to its
+  /// original measured return. The paper's repaired range remains a
+  /// synthetic BFS aid; recovery is allowed only when the original range is
+  /// close to that repair and the original XYZ is locally supported by an
+  /// original-non-ground representative in the same final BFS component.
+  /// Disabled by default so the generic/paper baseline is unchanged.
+  struct NgrirObservedRecoveryConfig {
+    bool enabled{false};
+    double max_range_delta_m{2.0};
+    double max_same_label_3d_distance_m{0.5};
+  } ngrir_observed_recovery;
+
   /// Set for a 360-degree scan whose first and last columns are neighbors.
   bool wrap_azimuth{false};
 
@@ -71,9 +83,9 @@ enum class InputPointClass : std::uint8_t {
   kInvalid = 0U,
   kGround = 1U,
   kNonGround = 2U,
-  /// Reserved for a future policy that maps repaired observed returns back to
-  /// points. Current NGRIR cells are synthetic traversal aids, so Stage A does
-  /// not emit class 3.
+  /// Original measured return recovered from an observed NGRIR-repaired cell
+  /// by the optional same-final-BFS-label spatial-support policy. Its XYZ and
+  /// range are measured values; the repaired cell remains only a BFS aid.
   kNgrirRecovered = 3U,
 };
 
@@ -128,7 +140,15 @@ struct SegmentationStats {
 
   std::size_t ngrir_bridge_pairs{0U};
   std::size_t ngrir_filled_pixels{0U};
+  /// Observed cells whose range was replaced by an NGRIR synthetic repair.
+  std::size_t ngrir_repaired_observed_pixels{0U};
+  std::size_t ngrir_observed_recovery_range_rejected_pixels{0U};
+  std::size_t ngrir_observed_recovery_no_same_label_support_pixels{0U};
+  std::size_t ngrir_observed_recovery_distance_rejected_pixels{0U};
+  /// Observed repaired returns actually mapped back to original XYZ/range.
   std::size_t ngrir_recovered_observed_pixels{0U};
+  std::size_t ngrir_observed_recovery_hash_voxels{0U};
+  std::size_t ngrir_observed_recovery_exact_distance_checks{0U};
 
   std::size_t clusters{0U};
   std::size_t clustered_pixels{0U};
@@ -157,6 +177,8 @@ struct SegmentationDebugImages {
   std::vector<double> smoothed_slope_rad;
 
   std::vector<std::uint8_t> observed;
+  /// Pre-NGRIR slope-threshold mask (`Cell::original_non_ground`). Consult
+  /// classes_by_input for the final class, including kNgrirRecovered.
   std::vector<std::uint8_t> non_ground;
   std::vector<std::uint8_t> ngrir_repaired;
   std::vector<std::int32_t> pixel_labels;

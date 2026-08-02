@@ -1,9 +1,11 @@
 # Paper methodology and Laguna contract
 
-Status: **Stages A, B, and C accepted at their separate engineering
-checkpoints.** Values marked “measured” below were read from the current local
-artifacts and must be re-audited if the bag, `perception-ws`, `race_common`,
-map, tested binary, or configuration changes. See
+Status: **the current run_2 + run_1 Stage A cycle is accepted and awaits its
+required phase commit.** Existing Stage B/C records are historical checkpoints
+bound to the earlier Stage A and must be rerun after this commit. Values marked
+“measured” below were read from the current local artifacts and must be
+re-audited if the bag, `perception-ws`, `race_common`, map, tested binary, or
+configuration changes. See
 `docs/stage_a_acceptance.md`, `docs/stage_b_acceptance.md`, and
 `docs/stage_c_acceptance.md` for the exact evidence and claim boundaries. The
 final Section V verdict remains `COMPARISON_SHORTFALL`; this is not renamed a
@@ -46,9 +48,9 @@ paper.
 | Precise EGO localization and a track map | The synchronized Laguna vehicle bag contains map-frame localization and track paths. Stage B must interpolate the EGO pose at the LiDAR header timestamp; using callback/processing time is forbidden. |
 | Motion distortion is negligible because relative speed is small | Not accepted without measurement. Before Stage B acceptance, relative speed and one-frame distortion must be reported from the Laguna target/EGO pose references, with their provenance and gaps. |
 
-## Measured decoded-bag contract
+## Measured decoded-bag contracts
 
-Bag:
+Existing run_1 bag:
 
 ```text
 /media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded
@@ -85,10 +87,10 @@ span is approximately `0..0.099 s`, which exposes the full scan duration.
 Unlike the paper, the Laguna runtime applies ego-motion deskew because the
 paper's small-relative-motion assumption is not supported by this dataset.
 This is a disclosed Laguna input-domain adaptation: each accepted point is
-transformed to the synchronized three-LiDAR capture midpoint using only EGO
-odometry. Target motion is not compensated, and a missing odometry bracket
-fails closed. The `sensor_id` field is zero in all three topics and is not a
-valid source identifier; topic/frame is the source authority.
+transformed to the synchronized three-LiDAR scan end using only EGO odometry.
+Target motion is not compensated, and a missing odometry bracket fails closed.
+The `sensor_id` field is zero in all three topics and is not a valid source
+identifier; topic/frame is the source authority.
 
 Measured point fields:
 
@@ -111,6 +113,26 @@ SDK `CombinedData` raw-buffer layout while reading that one post-decode field
 as `double`. It neither re-decodes PCAP nor links the SDK's old,
 toolchain-incompatible static libraries.
 
+The new usable Jul26 chasing run_2 contract is:
+
+```text
+decoded: /media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded
+raw:     /media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap
+```
+
+Its finalized decoded bag has `16,327` equal-count, monotonic messages on each
+front/left/right topic, the same 18-field schema and decoder implementation,
+and sampled three-LiDAR skew below the `1 ms` Stage A gate. The final Stage A
+cohort uses run_2 plus the existing run_1 with one shared binary and parameter
+set. Parameter selection and final scoring used this same two-bag cohort, so it
+is cross-record consistency evidence, **not held-out generalization**.
+
+Jul26 chasing run_4 is excluded as `DATA_UNAVAILABLE`: its MCAP cannot be read
+as a finalized rosbag and its LiDAR PCAP is not finalized/does not contain a
+usable three-LiDAR data flow. This is missing input evidence, not an algorithm
+miss. A complete MCAP/PCAP or decoded bag is required before run_4 can enter
+the cohort.
+
 The sibling SDK's structured-cloud row reordering helper cannot be called on
 this bag because the decoder intentionally publishes an unstructured
 `height=1` cloud. The local all-ray per-layer median aggregation above is the
@@ -132,8 +154,10 @@ return surface while retaining `96.71%` of returns in the independently
 transponder-aligned opponent ROI. `data_qualifier`, `blockage_level`, and
 return index did not separate those cohorts and are therefore not used as
 filters. These figures justify testing the input adapter; only a fresh full
-Stage A acceptance replay can accept it, and the final 100/500-frame evidence
-documented in `stage_a_acceptance.md` does so. The current `metadata.yaml` also
+Stage A acceptance replay can accept it. The final run_2 and run_1 evidence
+contains `600` synchronized/processed sets and `120` scored visualization
+frames per dataset, as documented in `stage_a_acceptance.md`. The current
+run_1 `metadata.yaml` also
 contains a known per-file count anomaly (`98,844` versus the
 MCAP/topic-summary total `49,422`); acceptance uses the MCAP summary and equal
 per-topic counts.
@@ -199,9 +223,9 @@ Per sensor, in parallel:
    length strictly below `0.005 m` is therefore recorded as an unavailable
    Equation (1) sample. Mean-filled cells retain the paper path. This is a
    Laguna input-observability adapter, not a paper threshold. Setting it to
-   zero disables the adapter; on the audited 40-frame cohort, the clustered
-   `PointCloud2.data` sequence then matches the frozen pre-change reference
-   bit-for-bit.
+   zero disables the adapter. On the audited 40-frame cohort, two independent
+   zero-threshold captures from the final binary have bit-for-bit identical
+   clustered `PointCloud2.data` sequences.
 6. Mark slopes above `thgnd` as non-ground; the final row is ground by default.
 7. Apply Non-Ground Range Image Reparation (NGRIR) horizontally. For every
    candidate cell and every equal offset `k` in the half-window, accept only an
@@ -210,16 +234,23 @@ Per sensor, in parallel:
    accepted pair endpoints. Repaired cells never support later repairs, so
    reparation is non-cascading.
 8. Run four-neighbor angle-based BFS clustering.
-9. Transform results into `base_link`.
-10. Merge clusters across all three neighboring sensor seams using `thmrg`.
+9. Recover an original observed return overwritten by the synthetic NGRIR
+   mean only when its original resolved range differs from that mean by no
+   more than `5.0 m` and its original XYZ lies within `1.0 m` of an
+   **original** non-ground point in the same final single-sensor BFS label.
+   Freeze this support set before recovery, so recovered points cannot support
+   one another. Retain the original XYZ/range and publish class `3`
+   (`kNgrirRecovered`), never the synthetic mean geometry.
+10. Transform results into `base_link`.
+11. Merge clusters across all three neighboring sensor seams using `thmrg`.
     This includes the left-right rear seam: the side FOVs have a narrow angular
     gap, but a nearby object can still occupy both edge columns and satisfy the
     paper's Euclidean merge test after both clouds are in `base_link`.
-11. Apply the Laguna truth-free ground-semantic adapter to each already-merged
+12. Apply the Laguna truth-free ground-semantic adapter to each already-merged
     non-ground cluster, before constructing Stage B's compact cloud. A cluster
-    whose `max(z)-min(z)` is **strictly below `0.05 m`** is vertically
+    whose `max(z)-min(z)` is **strictly below `0.03 m`** is vertically
     degenerate at Laguna's chosen observability scale and its points are
-    reclassified as ground. `0.05 m` is five times the Luminar Iris `0.01 m`
+    reclassified as ground. `0.03 m` is three times the Luminar Iris `0.01 m`
     range precision. This policy is disabled by default for generic
     configurations and is applied on every synchronized set, including sets
     where full visualization data is not retained. It uses no transponder/GT,
@@ -237,33 +268,33 @@ ground threshold:      20 deg
 cluster threshold:      2.5 deg
 NGRIR window:           9
 NGRIR depth threshold:  5.0 m
+Laguna observed-return
+recovery range delta:    5.0 m      (adapter, not paper)
+Laguna same-label
+support radius:           1.0 m      (adapter, not paper)
 cross-sensor merge:      1.80 m
 Laguna SDK existence
 probability minimum:      128/255  (input adapter, not paper)
 Laguna observed-pair
 minimum 3D baseline:      0.005 m   (input adapter, not paper)
 Laguna merged-cluster
-minimum vertical span:     0.05 m    (ground adapter, not paper)
+minimum vertical span:     0.03 m    (ground adapter, not paper)
 ```
 
 For NGRIR, window `9` means offsets `k=1..4`, not a radius of nine.
 At exactly `5.0 m` range difference the pair is rejected. A repaired cell is a
-virtual BFS bridge only: an observed ground return at that pixel remains ground
-and does not inherit the virtual label. Output point class `3`
-(`kNgrirRecovered`) is reserved for schema compatibility and is not emitted by
-the current bridge-only implementation.
+virtual BFS bridge. An observed return can inherit that final label only via
+the frozen original-support policy above; when accepted it is emitted as class
+`3` with its untouched measured geometry.
 
-Candidate values came from the frozen
-`0/2.5/5/7.5/10/12.5/15/20 mm` grid without using point class, target ROI, or
-Stage B output. The frozen scope gates require the affected observed-pair
-fraction to remain at or below `1%` p95 and `2%` maximum, with zero observed
-pixels losing all local SG support. After the SDK existence-probability input
-gate was introduced, the same 500-frame cohort made the old `7.5 mm`
-candidate narrowly fail at `1.00487%` p95. The predeclared, more conservative
-`5 mm` candidate passed at `0.45719%` p95 and `0.66135%` maximum, with zero
-unsupported observed pixels. A separate 40-frame A/B report requires the
-threshold-zero output to match the frozen threshold-zero PointCloud2 stream
-bit-for-bit before any guarded delta can be accepted.
+The frozen scope gates require the affected observed-pair fraction to remain
+at or below `1%` p95 and `2%` maximum, with zero observed pixels losing all
+local SG support. The final 40-frame run_1 A/B uses three independent captures
+from the final binary: two zero-threshold repeatability runs and one `5 mm`
+guarded run. The two zero runs are bit-for-bit identical. Guard fraction
+p95/maximum is `0.129585% / 0.256115%`, changed-XYZ fraction p95/maximum is
+`0.125340% / 0.225231%`, and unsupported observed pixels remain zero. Only
+final-binary captures participate in this verdict.
 
 ### Stage A evaluation evidence and limits
 
@@ -281,6 +312,34 @@ following evidence as such:
    only to measure cluster compactness, dominance, extent, and spill around an
    inflated vehicle prism. It cannot produce point-level vehicle/wall labels,
    detection recall, or semantic proof of a mixed cluster.
+
+The target reference is an **offline scoring input only** and is never
+subscribed by the runtime segmentation node. It covers the instrumented id=10
+racer; the Tesla Cybertruck has no ground truth/reference pose in these bags.
+An unmatched cluster therefore cannot be called a false positive solely from
+the transponder stream, and target count/direction must not be hard-coded.
+
+The final shared-parameter run_2/run_1 primary results are:
+
+| dataset | frames | coverage | TPR | PPV | F1 | minimum sensor F1 |
+|---|---:|---:|---:|---:|---:|---:|
+| run_2 | `120` | `0.959361` | `0.782863` | `0.922126` | `0.846807` | `0.814141` |
+| run_1 | `120` | `0.960747` | `0.813426` | `0.954444` | `0.878311` | `0.862359` |
+
+All five frozen normal/PCA+KNN sensitivities pass on both datasets. Their F1
+spans are `0.005992` for run_2 and `0.004258` for run_1, below the `0.03`
+gate. The opponent proxy also passes: run_2 has `29` usable frames,
+`0.535565` median coverage, p90 `2` significant clusters, maximum dominant
+extent `4.763 x 1.909 m`, maximum outside fraction `0.025806`, and zero
+probable-mix frames; run_1 has `43`, `0.653409`, p90 `2`,
+`4.447 x 2.576 m`, `0`, and zero respectively.
+
+Each dataset's five 12-second windows produces `600/600` synchronized and
+processed sets with zero error/drop. Stage A algorithm latency is
+`26.054 / 35.743 ms` mean/p95 on run_2 and `23.972 / 31.792 ms` on run_1.
+The paper Section V value of about `26 ms` is for the complete pipeline, so
+these Stage A-only numbers are timing context rather than a claim that A+B+C
+Section V latency has already been reproduced.
 
 The paper does not publish the normal-component, PCA-quality, or KNN thresholds
 used by its offline labeller. The normal+KNN report must therefore include all
@@ -315,8 +374,12 @@ Stage A cannot pass until:
 - `scripts/assess_stage_a_acceptance.py` accepts the final assumption, replay,
   paired observability, primary normal+KNN, five frozen sensitivity, and broad
   opponent reports.
-  Its `accepted=true` is the required combined engineering gate, while still
-  not constituting evaluation against human ground truth.
+  Its schema-v3 hash-bound report consistency gate must bind both raw/decoded/
+  output bag manifests, capture reports, output semantic-stamp cohorts,
+  config/binary/tool hashes, and every numeric report aggregate. The final
+  record has `accepted=true`, `821/821` checks passed, and no failures. This is
+  the required combined engineering gate, while still not constituting
+  evaluation against human ground truth.
 
 Only then is the Stage A commit allowed.
 
@@ -570,7 +633,7 @@ the Stage A verdict.
 The synchronized raw vehicle bag is:
 
 ```text
-/media/roar/data1/rosbags/Laguna/jul_26/run_1/
+/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/
 rosbag2_2026_07_26-09_29_12_0.mcap
 ```
 

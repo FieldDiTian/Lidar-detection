@@ -1,10 +1,18 @@
 """Launch Stage A segmentation with the race_common AV-24 LiDAR transforms."""
 
+import math
+
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+
+
+GROUND_PAIR_DISTANCE_PARAMETER = (
+    "segmentation.minimum_ground_pair_distance_m"
+)
 
 
 def _static_lidar_transform(name, child_frame, xyz, yaw):
@@ -34,9 +42,70 @@ def _static_lidar_transform(name, child_frame, xyz, yaw):
     )
 
 
+def _ground_pair_override_parameters(value_text):
+    """Return an opt-in, typed parameter mapping applied after the YAML."""
+
+    stripped = str(value_text).strip()
+    if not stripped:
+        return []
+    try:
+        value = float(stripped)
+    except ValueError as error:
+        raise ValueError(
+            "minimum_ground_pair_distance_m_override must be a finite, "
+            "non-negative number"
+        ) from error
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(
+            "minimum_ground_pair_distance_m_override must be a finite, "
+            "non-negative number"
+        )
+    return [
+        {
+            GROUND_PAIR_DISTANCE_PARAMETER: ParameterValue(
+                value, value_type=float
+            )
+        }
+    ]
+
+
+def _segmentation_parameters(
+    context, params_file, use_sim_time, ground_pair_distance_override
+):
+    parameters = [params_file, {"use_sim_time": use_sim_time}]
+    parameters.extend(
+        _ground_pair_override_parameters(
+            ground_pair_distance_override.perform(context)
+        )
+    )
+    return parameters
+
+
+def _launch_segmentation_node(
+    context, params_file, use_sim_time, ground_pair_distance_override
+):
+    return [
+        Node(
+            package="lidar_detection",
+            executable="segmentation_node",
+            name="laguna_segmentation",
+            output="screen",
+            parameters=_segmentation_parameters(
+                context,
+                params_file,
+                use_sim_time,
+                ground_pair_distance_override,
+            ),
+        )
+    ]
+
+
 def generate_launch_description():
     params_file = LaunchConfiguration("params_file")
     use_sim_time = LaunchConfiguration("use_sim_time")
+    ground_pair_distance_override = LaunchConfiguration(
+        "minimum_ground_pair_distance_m_override"
+    )
 
     return LaunchDescription(
         [
@@ -56,6 +125,14 @@ def generate_launch_description():
                 default_value="true",
                 description="Use /clock while replaying the decoded Laguna rosbag",
             ),
+            DeclareLaunchArgument(
+                "minimum_ground_pair_distance_m_override",
+                default_value="",
+                description=(
+                    "Optional finite non-negative Stage-A ground-pair "
+                    "distance override; empty preserves params_file"
+                ),
+            ),
             _static_lidar_transform(
                 "base_to_luminar_front",
                 "luminar_front",
@@ -74,14 +151,12 @@ def generate_launch_description():
                 (1.574, -0.153, 0.535),
                 -1.9634954084936207,
             ),
-            Node(
-                package="lidar_detection",
-                executable="segmentation_node",
-                name="laguna_segmentation",
-                output="screen",
-                parameters=[
+            OpaqueFunction(
+                function=_launch_segmentation_node,
+                args=[
                     params_file,
-                    {"use_sim_time": use_sim_time},
+                    use_sim_time,
+                    ground_pair_distance_override,
                 ],
             ),
         ]

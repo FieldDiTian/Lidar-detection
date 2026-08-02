@@ -67,6 +67,25 @@ def make_diagnostic(
                     "ground_guard_zero_support_observed_pixels"
                 ): "0",
                 f"{sensor}.smoothed_slope_samples": "1000",
+                f"{sensor}.ngrir_repaired_observed_pixels": "10",
+                (
+                    f"{sensor}."
+                    "ngrir_observed_recovery_range_rejected_pixels"
+                ): "2",
+                (
+                    f"{sensor}."
+                    "ngrir_observed_recovery_no_same_label_support_pixels"
+                ): "1",
+                (
+                    f"{sensor}."
+                    "ngrir_observed_recovery_distance_rejected_pixels"
+                ): "3",
+                f"{sensor}.ngrir_recovered_observed_pixels": "4",
+                f"{sensor}.ngrir_observed_recovery_hash_voxels": "50",
+                (
+                    f"{sensor}."
+                    "ngrir_observed_recovery_exact_distance_checks"
+                ): "12",
             }
         )
     return stage_a_summary.DiagnosticObservation(
@@ -88,6 +107,15 @@ def make_diagnostic(
                 stage_a_summary.GROUND_PAIR_OBSERVABILITY_POLICY
             ),
             "minimum_ground_pair_distance_m": "0.005000",
+            "ngrir_observed_recovery_policy": (
+                stage_a_summary.NGRIR_OBSERVED_RECOVERY_POLICY
+            ),
+            "ngrir_observed_recovery_enabled": "true",
+            "ngrir_observed_recovery_max_range_delta_m": "5.000000",
+            (
+                "ngrir_observed_recovery_"
+                "max_same_label_3d_distance_m"
+            ): "1.000000",
             "front.received_messages": str(received),
             "left.received_messages": str(received),
             "right.received_messages": str(received),
@@ -101,11 +129,20 @@ def make_diagnostic(
                 stage_a_summary.VERTICAL_GROUND_CLEANUP_POLICY
             ),
             "merged_vertical_ground_cleanup_enabled": "true",
-            "merged_minimum_vertical_span_m": "0.050000",
+            "merged_minimum_vertical_span_m": "0.030000",
             "merged_clusters": "8",
             "merged_vertical_ground_cleanup_candidate_clusters": "10",
             "merged_vertical_ground_cleanup_reclassified_clusters": "2",
             "merged_vertical_ground_cleanup_reclassified_points": "24",
+            "merged_ngrir_recovered_input_points": "12",
+            (
+                "merged_vertical_ground_cleanup_"
+                "retained_ngrir_recovered_points"
+            ): "10",
+            (
+                "merged_vertical_ground_cleanup_"
+                "reclassified_ngrir_recovered_points"
+            ): "2",
             **sensor_values,
         },
     )
@@ -198,6 +235,24 @@ def test_performance_and_data_flow_acceptance_is_not_quality_claim():
     )
     assert summary["paper_semantics"]["all_verified"] is True
     assert summary["paper_semantics"]["pixel_collisions_total"] == 3
+    recovery = summary["ngrir_observed_recovery"]
+    assert recovery["all_verified"] is True
+    assert recovery["policy_verified_frames"] == 1
+    assert recovery["sensor_accounting_verified_frames"] == 1
+    assert recovery["merge_accounting_verified_frames"] == 1
+    assert recovery["recovered_observed_pixels_total"] == 12
+    assert recovery["hash_voxels_total"] == 150
+    assert recovery["hash_voxels_maximum"] == 50
+    assert recovery["exact_distance_checks_total"] == 36
+    assert recovery["exact_distance_checks_maximum"] == 12
+    assert recovery["merged_recovered_input_points_total"] == 12
+    assert recovery["cleanup_retained_recovered_points_total"] == 10
+    assert recovery["cleanup_reclassified_recovered_points_total"] == 2
+    assert recovery["activated"] is True
+    assert (
+        summary["checks"]["laguna_ngrir_observed_recovery"]["passed"]
+        is True
+    )
     assert summary["vertical_ground_cleanup"]["all_verified"] is True
     assert (
         summary["vertical_ground_cleanup"]["policy_verified_frames"]
@@ -319,6 +374,163 @@ def test_input_adapter_must_reject_at_least_one_sdk_return():
 
 
 @pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("ngrir_observed_recovery_policy", None),
+        ("ngrir_observed_recovery_policy", "different_policy"),
+        ("ngrir_observed_recovery_enabled", "false"),
+        ("ngrir_observed_recovery_max_range_delta_m", "1.999"),
+        (
+            "ngrir_observed_recovery_max_same_label_3d_distance_m",
+            "0.501",
+        ),
+    ],
+)
+def test_ngrir_observed_recovery_policy_fails_closed(key, value):
+    diagnostic = make_diagnostic()
+    if value is None:
+        del diagnostic.values[key]
+    else:
+        diagnostic.values[key] = value
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    recovery = summary["ngrir_observed_recovery"]
+    assert summary["accepted"] is False
+    assert recovery["policy_verified_frames"] == 0
+    assert recovery["sensor_accounting_verified_frames"] == 1
+    assert recovery["merge_accounting_verified_frames"] == 1
+    assert recovery["all_verified"] is False
+    assert (
+        summary["checks"]["laguna_ngrir_observed_recovery"]["passed"]
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("left.ngrir_repaired_observed_pixels", None),
+        ("right.ngrir_repaired_observed_pixels", "11"),
+        ("front.ngrir_observed_recovery_hash_voxels", "-1"),
+        ("left.ngrir_observed_recovery_exact_distance_checks", None),
+    ],
+)
+def test_ngrir_observed_recovery_sensor_accounting_fails_closed(key, value):
+    diagnostic = make_diagnostic()
+    if value is None:
+        del diagnostic.values[key]
+    else:
+        diagnostic.values[key] = value
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    recovery = summary["ngrir_observed_recovery"]
+    assert summary["accepted"] is False
+    assert recovery["policy_verified_frames"] == 1
+    assert recovery["sensor_accounting_verified_frames"] == 0
+    assert recovery["merge_accounting_verified_frames"] == 0
+    assert recovery["all_verified"] is False
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("merged_ngrir_recovered_input_points", None),
+        ("merged_ngrir_recovered_input_points", "13"),
+        (
+            "merged_vertical_ground_cleanup_"
+            "retained_ngrir_recovered_points",
+            "9",
+        ),
+        (
+            "merged_vertical_ground_cleanup_"
+            "reclassified_ngrir_recovered_points",
+            "-1",
+        ),
+    ],
+)
+def test_ngrir_observed_recovery_merge_accounting_fails_closed(key, value):
+    diagnostic = make_diagnostic()
+    if value is None:
+        del diagnostic.values[key]
+    else:
+        diagnostic.values[key] = value
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    recovery = summary["ngrir_observed_recovery"]
+    assert summary["accepted"] is False
+    assert recovery["sensor_accounting_verified_frames"] == 1
+    assert recovery["merge_accounting_verified_frames"] == 0
+    assert recovery["all_verified"] is False
+
+
+def test_ngrir_observed_recovery_must_activate_without_count_cap():
+    diagnostic = make_diagnostic()
+    for sensor in ("front", "left", "right"):
+        diagnostic.values[f"{sensor}.ngrir_repaired_observed_pixels"] = "10"
+        diagnostic.values[
+            f"{sensor}.ngrir_observed_recovery_range_rejected_pixels"
+        ] = "10"
+        diagnostic.values[
+            f"{sensor}.ngrir_observed_recovery_no_same_label_support_pixels"
+        ] = "0"
+        diagnostic.values[
+            f"{sensor}.ngrir_observed_recovery_distance_rejected_pixels"
+        ] = "0"
+        diagnostic.values[
+            f"{sensor}.ngrir_recovered_observed_pixels"
+        ] = "0"
+    diagnostic.values["merged_ngrir_recovered_input_points"] = "0"
+    diagnostic.values[
+        "merged_vertical_ground_cleanup_retained_ngrir_recovered_points"
+    ] = "0"
+    diagnostic.values[
+        "merged_vertical_ground_cleanup_reclassified_ngrir_recovered_points"
+    ] = "0"
+
+    summary = stage_a_summary.build_summary(
+        make_metadata(passing_topic_counts()),
+        stage_a_summary.BagObservations(
+            latencies_ms=[25.0] * 99,
+            diagnostics=[diagnostic],
+        ),
+        stage_a_summary.Thresholds(),
+    )
+
+    recovery = summary["ngrir_observed_recovery"]
+    assert summary["accepted"] is False
+    assert recovery["policy_verified_frames"] == 1
+    assert recovery["sensor_accounting_verified_frames"] == 1
+    assert recovery["merge_accounting_verified_frames"] == 1
+    assert recovery["recovered_observed_pixels_total"] == 0
+    assert recovery["activated"] is False
+    assert recovery["all_verified"] is False
+
+
+@pytest.mark.parametrize(
     "failure_kind",
     ("missing", "disabled", "threshold", "accounting"),
 )
@@ -397,6 +609,35 @@ def test_vertical_ground_cleanup_must_activate_without_count_cap():
         summary["checks"]["laguna_vertical_ground_cleanup"]["passed"]
         is False
     )
+
+
+def test_candidate_adapter_parameters_are_explicit_threshold_inputs():
+    diagnostic = make_diagnostic()
+    diagnostic.values["merged_minimum_vertical_span_m"] = "0.040000"
+    diagnostic.values[
+        "ngrir_observed_recovery_max_range_delta_m"
+    ] = "4.000000"
+    diagnostic.values[
+        "ngrir_observed_recovery_max_same_label_3d_distance_m"
+    ] = "0.750000"
+    thresholds = stage_a_summary.Thresholds(
+        expected_minimum_vertical_span_m=0.04,
+        expected_ngrir_observed_recovery_max_range_delta_m=4.0,
+        expected_ngrir_observed_recovery_max_same_label_3d_distance_m=0.75,
+    )
+
+    cleanup = stage_a_summary._vertical_ground_cleanup(
+        [diagnostic], thresholds
+    )
+    recovery = stage_a_summary._ngrir_observed_recovery(
+        [diagnostic], thresholds
+    )
+
+    assert cleanup["all_verified"] is True
+    assert cleanup["minimum_vertical_span_m"] == 0.04
+    assert recovery["all_verified"] is True
+    assert recovery["max_range_delta_m"] == 4.0
+    assert recovery["max_same_label_3d_distance_m"] == 0.75
 
 
 def test_rejects_latency_loss_queue_drop_and_output_loss():

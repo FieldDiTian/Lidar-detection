@@ -1,6 +1,8 @@
 import importlib.util
+import json
 from collections import Counter
 from pathlib import Path
+import hashlib
 import struct
 import sys
 from types import SimpleNamespace
@@ -125,7 +127,7 @@ def test_pairwise_guard_audit_accepts_targeted_supported_change():
     assert report["accepted"] is True
     assert report["paired_frames"] == 40
     assert (
-        report["zero_threshold_compatibility"][
+        report["zero_threshold_repeatability"][
             "bit_for_bit_cloud_data_identical"
         ]
         is True
@@ -185,11 +187,11 @@ def test_pairwise_guard_audit_rejects_threshold_zero_output_drift():
 
     assert report["accepted"] is False
     assert (
-        report["checks"]["zero_threshold_bit_for_bit_compatibility"]
+        report["checks"]["zero_threshold_bit_for_bit_repeatability"]
         is False
     )
     assert (
-        report["zero_threshold_compatibility"][
+        report["zero_threshold_repeatability"][
             "bit_for_bit_cloud_data_identical"
         ]
         is False
@@ -273,6 +275,12 @@ def test_ground_pair_cli_defaults_legacy_and_accepts_scan_end() -> None:
         "guarded",
         "--zero-threshold-reference",
         "reference",
+        "--zero-threshold-reference-capture-report",
+        "reference-capture.json",
+        "--baseline-capture-report",
+        "baseline-capture.json",
+        "--guarded-capture-report",
+        "guarded-capture.json",
         "--source-bag",
         "source",
         "--source-start-offset-s",
@@ -281,6 +289,10 @@ def test_ground_pair_cli_defaults_legacy_and_accepts_scan_end() -> None:
         "1",
         "--qos-profile",
         "qos.yaml",
+        "--segmentation-executable",
+        "segmentation_node",
+        "--canonical-config",
+        "laguna_segmentation.yaml",
     ]
     legacy = guard_audit.create_argument_parser().parse_args(required)
     scan_end = guard_audit.create_argument_parser().parse_args(
@@ -299,3 +311,415 @@ def test_ground_pair_cli_defaults_legacy_and_accepts_scan_end() -> None:
         scan_end.temporal_contract
         == guard_audit.SCAN_END_TEMPORAL_CONTRACT
     )
+
+
+def _write_finalized_test_bag(root: Path, payload: bytes) -> Path:
+    root.mkdir()
+    (root / "metadata.yaml").write_text("rosbag2_bagfile_information: {}\n")
+    (root / "data_0.mcap").write_bytes(payload)
+    return root
+
+
+def _write_capture_report(
+    path: Path,
+    *,
+    output_bag: Path,
+    raw_bag: Path,
+    decoded_bag: Path,
+    executable: Path,
+    config: Path,
+    override: float,
+    offset_s: float = 214.0,
+    duration_s: float = 4.0,
+) -> Path:
+    timing_contract, window = (
+        guard_audit._recompute_capture_timing_contract(
+            raw_bag,
+            decoded_bag,
+            offset_s,
+            duration_s,
+        )
+    )
+    report = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_window_replay_capture_report",
+        "pipeline": "stage-b",
+        "execution_mode": "standalone",
+        "capture_completed": True,
+        "execution_status": "CAPTURE_COMPLETE",
+        "accepted": True,
+        "output_bag": str(output_bag.resolve()),
+        "inputs": {
+            "raw_bag": str(raw_bag.resolve()),
+            "decoded_bag": str(decoded_bag.resolve()),
+            "timing_contract": timing_contract,
+        },
+        "windows": [window],
+        "runtime_binding": {
+            "segmentation_config": {
+                "selection": "explicit_override",
+                "resolved_path": str(config.resolve()),
+                "sha256": hashlib.sha256(config.read_bytes()).hexdigest(),
+            },
+            "vehicle_detection_config": {
+                "selection": "installed_launch_default",
+                "resolved_path": None,
+            },
+            "stage_a_parameter_overrides": {
+                guard_audit.GROUND_PAIR_DISTANCE_PARAMETER: override,
+            },
+            "runtime_package": {
+                "executables": {
+                    "segmentation_node": {
+                        "resolved_path": str(executable.resolve()),
+                        "sha256": hashlib.sha256(
+                            executable.read_bytes()
+                        ).hexdigest(),
+                    }
+                }
+            },
+            "launch_command": [
+                "ros2",
+                "launch",
+                "lidar_detection",
+                "laguna_detection.launch.py",
+                "use_sim_time:=true",
+                f"stage_a_params_file:={config.resolve()}",
+                f"minimum_ground_pair_distance_m_override:={override!r}",
+            ],
+        },
+    }
+    path.write_text(json.dumps(report) + "\n", encoding="utf-8")
+    return path
+
+
+def _install_capture_metadata(monkeypatch) -> None:
+    def summary(path: Path):
+        resolved = path.resolve()
+        if resolved.name == "raw.mcap":
+            return guard_audit.BagTimingSummary(
+                uri=str(resolved),
+                storage_identifier="mcap",
+                start_ns=0,
+                duration_ns=1_000_000_000_000,
+                message_count=40_000,
+                topics={
+                    topic: guard_audit.BagTopicTimingSummary(
+                        message_type=message_type,
+                        message_count=10_000,
+                        serialization_format="cdr",
+                    )
+                    for topic, message_type in (
+                        guard_audit.RAW_TOPIC_TYPES.items()
+                    )
+                },
+            )
+        if resolved.name == "decoded":
+            return guard_audit.BagTimingSummary(
+                uri=str(resolved),
+                storage_identifier="mcap",
+                start_ns=20_000_000_000,
+                duration_ns=500_000_000_000,
+                message_count=15_003,
+                topics={
+                    topic: guard_audit.BagTopicTimingSummary(
+                        message_type=guard_audit.POINTCLOUD2_TYPE,
+                        message_count=5_001,
+                        serialization_format="cdr",
+                    )
+                    for topic in guard_audit.DECODED_TOPICS
+                },
+            )
+        raise AssertionError(f"unexpected replay metadata path: {resolved}")
+
+    monkeypatch.setattr(guard_audit, "_read_bag_timing_summary", summary)
+
+
+def _capture_contract_fixture(tmp_path: Path, monkeypatch):
+    _install_capture_metadata(monkeypatch)
+    executable = tmp_path / "segmentation_node"
+    executable.write_bytes(b"binary")
+    config = tmp_path / "laguna_segmentation.yaml"
+    config.write_text("laguna_segmentation: {}\n", encoding="utf-8")
+    raw = tmp_path / "raw.mcap"
+    raw.write_bytes(b"raw")
+    decoded = _write_finalized_test_bag(tmp_path / "decoded", b"decoded")
+    artifacts = {
+        "zero_threshold_reference": _write_finalized_test_bag(
+            tmp_path / "reference", b"reference"
+        ),
+        "baseline": _write_finalized_test_bag(
+            tmp_path / "baseline", b"baseline"
+        ),
+        "guarded": _write_finalized_test_bag(
+            tmp_path / "guarded", b"guarded"
+        ),
+    }
+    captures = {
+        role: _write_capture_report(
+            tmp_path / f"{role}.json",
+            output_bag=artifact,
+            raw_bag=raw,
+            decoded_bag=decoded,
+            executable=executable,
+            config=config,
+            override=0.005 if role == "guarded" else 0.0,
+        )
+        for role, artifact in artifacts.items()
+    }
+    return executable, config, decoded, artifacts, captures
+
+
+def test_capture_reports_bind_each_ground_pair_artifact_and_override(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    executable, config, decoded, artifacts, captures = (
+        _capture_contract_fixture(tmp_path, monkeypatch)
+    )
+
+    provenance = guard_audit.capture_report_provenance_contract(
+        captures["zero_threshold_reference"],
+        captures["baseline"],
+        captures["guarded"],
+        artifacts["zero_threshold_reference"],
+        artifacts["baseline"],
+        artifacts["guarded"],
+        decoded,
+        214.0,
+        4.0,
+        executable,
+        config,
+    )
+
+    assert len(provenance["cohort_sha256"]) == 64
+    assert provenance["decoded_bag"] == str(decoded.resolve())
+    assert provenance["reports"]["baseline"][
+        "ground_pair_distance_m_override"
+    ] == 0.0
+    assert provenance["reports"]["guarded"][
+        "ground_pair_distance_m_override"
+    ] == pytest.approx(0.005)
+
+    baseline_report = json.loads(
+        captures["baseline"].read_text(encoding="utf-8")
+    )
+    assert baseline_report["windows"] == [
+        {
+            "decoded_offset_s": 214.0,
+            "duration_s": 4.0,
+            "raw_offset_s": pytest.approx(221.199588),
+            "decoded_nominal_start_ns": 234_000_000_000,
+            "pause_clock_ns": 234_125_000_000,
+            "raw_duration_s": pytest.approx(19.0),
+            "expected_frames": 40,
+        }
+    ]
+    timing = baseline_report["inputs"]["timing_contract"]
+    assert timing["source"] == "rosbag2 MCAP metadata"
+    assert timing["raw"]["uri"].endswith("/raw.mcap")
+    assert timing["decoded"]["uri"].endswith("/decoded")
+    assert timing["overlap_fraction"] == pytest.approx(1.0)
+    assert timing["decoded_frame_period_ns"] == pytest.approx(100_000_000.0)
+    assert timing["expected_frames"] == 40
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (
+            lambda report: report["inputs"]["timing_contract"]["raw"].__setitem__(
+                "uri", "/tmp/forged-raw.mcap"
+            ),
+            "timing contract",
+        ),
+        (
+            lambda report: report["inputs"]["timing_contract"].__setitem__(
+                "raw_prefill_s", 999.0
+            ),
+            "timing contract",
+        ),
+        (
+            lambda report: report["windows"][0].__setitem__(
+                "raw_offset_s", 999.0
+            ),
+            "metadata-derived window",
+        ),
+        (
+            lambda report: report["windows"][0].__setitem__(
+                "decoded_nominal_start_ns", -1
+            ),
+            "metadata-derived window",
+        ),
+        (
+            lambda report: report["windows"][0].__setitem__(
+                "pause_clock_ns", -1
+            ),
+            "metadata-derived window",
+        ),
+        (
+            lambda report: report["windows"][0].__setitem__(
+                "raw_duration_s", 999.0
+            ),
+            "metadata-derived window",
+        ),
+    ],
+)
+def test_capture_report_provenance_rejects_joint_timing_forgery(
+    tmp_path: Path, monkeypatch, mutation, message
+) -> None:
+    executable, config, decoded, artifacts, captures = (
+        _capture_contract_fixture(tmp_path, monkeypatch)
+    )
+    for capture_path in captures.values():
+        report = json.loads(capture_path.read_text(encoding="utf-8"))
+        mutation(report)
+        capture_path.write_text(
+            json.dumps(report) + "\n", encoding="utf-8"
+        )
+
+    with pytest.raises(ValueError, match=message):
+        guard_audit.capture_report_provenance_contract(
+            captures["zero_threshold_reference"],
+            captures["baseline"],
+            captures["guarded"],
+            artifacts["zero_threshold_reference"],
+            artifacts["baseline"],
+            artifacts["guarded"],
+            decoded,
+            214.0,
+            4.0,
+            executable,
+            config,
+        )
+
+
+@pytest.mark.parametrize(
+    ("role", "mutation", "message"),
+    [
+        (
+            "baseline",
+            lambda report: report["runtime_binding"][
+                "stage_a_parameter_overrides"
+            ].__setitem__(guard_audit.GROUND_PAIR_DISTANCE_PARAMETER, 0.005),
+            "override",
+        ),
+        (
+            "guarded",
+            lambda report: report["windows"][0].__setitem__(
+                "decoded_offset_s", 215.0
+            ),
+            "window",
+        ),
+        (
+            "zero_threshold_reference",
+            lambda report: report.__setitem__("capture_completed", False),
+            "accepted capture",
+        ),
+        (
+            "baseline",
+            lambda report: report["runtime_binding"][
+                "launch_command"
+            ].append("stage_a_params_file:=/tmp/evil.yaml"),
+            "launch command",
+        ),
+        (
+            "guarded",
+            lambda report: report["windows"][0].__setitem__(
+                "expected_frames", 1
+            ),
+            "window",
+        ),
+    ],
+)
+def test_capture_report_provenance_rejects_tampering(
+    tmp_path: Path, monkeypatch, role, mutation, message
+) -> None:
+    executable, config, decoded, artifacts, captures = (
+        _capture_contract_fixture(tmp_path, monkeypatch)
+    )
+    report = json.loads(captures[role].read_text(encoding="utf-8"))
+    mutation(report)
+    captures[role].write_text(json.dumps(report) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        guard_audit.capture_report_provenance_contract(
+            captures["zero_threshold_reference"],
+            captures["baseline"],
+            captures["guarded"],
+            artifacts["zero_threshold_reference"],
+            artifacts["baseline"],
+            artifacts["guarded"],
+            decoded,
+            214.0,
+            4.0,
+            executable,
+            config,
+        )
+
+
+def test_runtime_provenance_binds_binary_config_and_artifact_contents(
+    tmp_path: Path,
+) -> None:
+    executable = tmp_path / "segmentation_node"
+    executable.write_bytes(b"binary")
+    config = tmp_path / "laguna_segmentation.yaml"
+    config.write_text("laguna_segmentation: {}\n")
+    reference = _write_finalized_test_bag(tmp_path / "reference", b"r")
+    baseline = _write_finalized_test_bag(tmp_path / "baseline", b"b")
+    guarded = _write_finalized_test_bag(tmp_path / "guarded", b"g")
+
+    report = guard_audit.runtime_provenance_contract(
+        executable, config, reference, baseline, guarded
+    )
+
+    assert report["segmentation_executable"]["sha256"] == hashlib.sha256(
+        b"binary"
+    ).hexdigest()
+    assert report["canonical_config"]["sha256"] == hashlib.sha256(
+        b"laguna_segmentation: {}\n"
+    ).hexdigest()
+    assert set(report["artifacts"]) == {
+        "zero_threshold_reference",
+        "baseline",
+        "guarded",
+    }
+    assert all(
+        len(reference["manifest_sha256"]) == 64
+        for reference in report["artifacts"].values()
+    )
+    assert report["artifacts"]["zero_threshold_reference"][
+        "ground_pair_distance_m_override"
+    ] == 0.0
+    assert report["artifacts"]["baseline"][
+        "ground_pair_distance_m_override"
+    ] == 0.0
+    assert report["artifacts"]["guarded"][
+        "ground_pair_distance_m_override"
+    ] == pytest.approx(0.005)
+
+
+def test_artifact_manifest_digest_changes_with_mcap_payload(
+    tmp_path: Path,
+) -> None:
+    bag = _write_finalized_test_bag(tmp_path / "bag", b"before")
+    before = guard_audit._artifact_directory_reference(bag, 0.0)
+    (bag / "data_0.mcap").write_bytes(b"after")
+    after = guard_audit._artifact_directory_reference(bag, 0.0)
+
+    assert before["path"] == after["path"]
+    assert before["manifest_sha256"] != after["manifest_sha256"]
+
+
+def test_runtime_provenance_rejects_reused_artifact_directory(
+    tmp_path: Path,
+) -> None:
+    executable = tmp_path / "segmentation_node"
+    executable.write_bytes(b"binary")
+    config = tmp_path / "laguna_segmentation.yaml"
+    config.write_text("laguna_segmentation: {}\n")
+    bag = _write_finalized_test_bag(tmp_path / "bag", b"payload")
+
+    with pytest.raises(ValueError, match="distinct"):
+        guard_audit.runtime_provenance_contract(
+            executable, config, bag, bag, bag
+        )

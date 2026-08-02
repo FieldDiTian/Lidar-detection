@@ -84,6 +84,9 @@ struct MultiSensorMergeStats {
   std::size_t input_clusters{0U};
   std::size_t valid_input_points{0U};
   std::size_t retained_points{0U};
+  std::size_t recovered_input_points{0U};
+  std::size_t vertical_ground_cleanup_retained_recovered_points{0U};
+  std::size_t vertical_ground_cleanup_reclassified_recovered_points{0U};
   std::size_t seam_candidate_points{0U};
   std::size_t seam_distance_matches{0U};
   std::size_t cluster_unions{0U};

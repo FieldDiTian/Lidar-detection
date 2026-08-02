@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -473,6 +474,7 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
     assert arguments.segmentation_config is None
     assert arguments.stage_b_config is None
     assert arguments.stage_c_config is None
+    assert arguments.minimum_ground_pair_distance_m_override is None
     assert arguments.pipeline == "stage-b"
     assert arguments.execution_mode == "standalone"
     assert arguments.output_report is None
@@ -488,6 +490,146 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
         "laguna_detection.launch.py",
         "use_sim_time:=true",
     )
+
+
+@pytest.mark.parametrize("value", ("-0.001", "nan", "inf", "-inf", "bad"))
+def test_ground_pair_override_cli_rejects_non_finite_or_negative(
+    value: str,
+) -> None:
+    with pytest.raises(SystemExit):
+        argument_parser().parse_args(
+            [
+                "--raw-bag",
+                "raw",
+                "--decoded-bag",
+                "decoded",
+                "--output",
+                "output",
+                "--window",
+                "214:12",
+                "--minimum-ground-pair-distance-m-override",
+                value,
+            ]
+        )
+
+
+@pytest.mark.parametrize("value", ("0", "0.005", "5"))
+def test_ground_pair_override_cli_accepts_finite_non_negative(
+    value: str,
+) -> None:
+    arguments = argument_parser().parse_args(
+        [
+            "--raw-bag",
+            "raw",
+            "--decoded-bag",
+            "decoded",
+            "--output",
+            "output",
+            "--window",
+            "214:12",
+            "--minimum-ground-pair-distance-m-override",
+            value,
+        ]
+    )
+
+    assert arguments.minimum_ground_pair_distance_m_override == pytest.approx(
+        float(value)
+    )
+
+
+def test_ground_pair_override_is_launched_and_bound_in_capture_report(
+    tmp_path: Path,
+) -> None:
+    stage_a_config = tmp_path / "stage_a.yaml"
+    stage_b_config = tmp_path / "stage_b.yaml"
+    stage_a_config.write_text("stage_a\n", encoding="utf-8")
+    stage_b_config.write_text("stage_b\n", encoding="utf-8")
+    stage_a = _segmentation_config_provenance(stage_a_config)
+    stage_b = _vehicle_detection_config_provenance(stage_b_config)
+    arguments = SimpleNamespace(
+        repository=tmp_path / "repo",
+        output=tmp_path / "capture",
+        raw_bag=tmp_path / "raw",
+        decoded_bag=tmp_path / "decoded",
+        window=[parse_window("214:12")],
+        minimum_ground_pair_distance_m_override=0.005,
+    )
+
+    report = _capture_report(
+        arguments,
+        stage_a,
+        stage_b,
+        runtime_package=_runtime_package_fixture(tmp_path),
+    )
+
+    assert report["runtime_binding"]["segmentation_config"] == stage_a
+    assert report["runtime_binding"]["stage_a_parameter_overrides"] == {
+        runner.GROUND_PAIR_DISTANCE_PARAMETER: pytest.approx(0.005)
+    }
+    assert report["runtime_binding"]["launch_command"][-1] == (
+        "minimum_ground_pair_distance_m_override:=0.005"
+    )
+    assert _stage_b_launch_command(stage_a, stage_b, 0.0)[-1] == (
+        "minimum_ground_pair_distance_m_override:=0.0"
+    )
+
+
+def _load_segmentation_launch_module():
+    path = ROOT / "launch" / "laguna_segmentation.launch.py"
+    specification = importlib.util.spec_from_file_location(
+        "laguna_segmentation_override_launch", path
+    )
+    assert specification is not None and specification.loader is not None
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    return module
+
+
+class _LaunchValue:
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+    def perform(self, context) -> str:
+        del context
+        return self.value
+
+
+def test_segmentation_launch_appends_typed_override_after_canonical_yaml() -> None:
+    launch_module = _load_segmentation_launch_module()
+
+    default_parameters = launch_module._segmentation_parameters(
+        object(), "canonical.yaml", "true", _LaunchValue("")
+    )
+    guarded_parameters = launch_module._segmentation_parameters(
+        object(), "canonical.yaml", "true", _LaunchValue("0.005")
+    )
+
+    assert default_parameters == [
+        "canonical.yaml",
+        {"use_sim_time": "true"},
+    ]
+    assert guarded_parameters[:2] == default_parameters
+    override = guarded_parameters[2]
+    assert set(override) == {launch_module.GROUND_PAIR_DISTANCE_PARAMETER}
+    parameter_value = override[launch_module.GROUND_PAIR_DISTANCE_PARAMETER]
+    assert parameter_value.value_type is float
+    assert parameter_value.value == pytest.approx(0.005)
+    declared_arguments = {
+        action.name
+        for action in launch_module.generate_launch_description().entities
+        if action.__class__.__name__ == "DeclareLaunchArgument"
+    }
+    assert "minimum_ground_pair_distance_m_override" in declared_arguments
+
+
+@pytest.mark.parametrize("value", ("-0.001", "nan", "inf", "bad"))
+def test_segmentation_launch_rejects_invalid_direct_override(value: str) -> None:
+    launch_module = _load_segmentation_launch_module()
+
+    with pytest.raises(ValueError, match="finite, non-negative"):
+        launch_module._segmentation_parameters(
+            object(), "canonical.yaml", "true", _LaunchValue(value)
+        )
 
 
 def test_live_only_cli_needs_no_result_bag_path() -> None:
@@ -895,6 +1037,7 @@ def test_capture_report_records_exact_config_command_and_windows(
         "selection"
     ] == "installed_launch_default"
     assert report["runtime_binding"]["runtime_package"] == runtime_package
+    assert report["runtime_binding"]["stage_a_parameter_overrides"] == {}
     assert report["runtime_binding"]["launch_command"][-1] == (
         f"stage_a_params_file:={config.resolve()}"
     )
@@ -1161,6 +1304,44 @@ def test_main_requires_hashed_stage_a_config_for_stage_c(
 
     assert code == 1
     report = json.loads(output_report.read_text(encoding="utf-8"))
+    assert "--segmentation-config is required" in report["failure"]["message"]
+
+
+def test_main_requires_hashed_canonical_config_for_ground_pair_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage_b_config = tmp_path / "stage_b.yaml"
+    stage_b_config.write_text("parameters\n", encoding="utf-8")
+    output_report = tmp_path / "missing_stage_a_config.json"
+    monkeypatch.setattr(
+        runner,
+        "run",
+        lambda *args, **kwargs: pytest.fail("run must not start"),
+    )
+
+    code = main(
+        [
+            "--raw-bag",
+            str(tmp_path / "raw"),
+            "--decoded-bag",
+            str(tmp_path / "decoded"),
+            "--output",
+            str(tmp_path / "output"),
+            "--window",
+            "214:12",
+            "--stage-b-config",
+            str(stage_b_config),
+            "--minimum-ground-pair-distance-m-override",
+            "0",
+            "--output-report",
+            str(output_report),
+        ]
+    )
+
+    assert code == 1
+    report = json.loads(output_report.read_text(encoding="utf-8"))
+    assert report["execution_status"] == "PREFLIGHT_FAILED"
     assert "--segmentation-config is required" in report["failure"]["message"]
 
 

@@ -475,6 +475,14 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
         // returns and must not reappear in the merged segmented Point Cloud.
         continue;
       }
+      if (sensor.segmentation.classes_by_input[input_offset] ==
+          InputPointClass::kNgrirRecovered) {
+        if (merged_label < 0) {
+          throw std::runtime_error(
+              "NGRIR-recovered input must have a nonnegative label");
+        }
+        ++output.stats.recovered_input_points;
+      }
       ++output.stats.valid_input_points;
       if (!retain_visualization_data && merged_label < 0) {
         // The production output consumed by Stage B contains only labelled
@@ -557,6 +565,9 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
       const auto retained_label =
           retained_labels[static_cast<std::size_t>(point.label)];
       if (retained_label == kGroundLabel) {
+        if (point.point_class == InputPointClass::kNgrirRecovered) {
+          ++output.stats.vertical_ground_cleanup_reclassified_recovered_points;
+        }
         if (retain_visualization_data) {
           point.label = kGroundLabel;
           point.point_class = InputPointClass::kGround;
@@ -564,11 +575,23 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
         }
         continue;
       }
+      if (point.point_class == InputPointClass::kNgrirRecovered) {
+        ++output.stats.vertical_ground_cleanup_retained_recovered_points;
+      }
       point.label = retained_label;
       cleaned_points.push_back(std::move(point));
     }
     output.points = std::move(cleaned_points);
     output_cluster_count = retained_cluster_count;
+  } else {
+    output.stats.vertical_ground_cleanup_retained_recovered_points =
+        output.stats.recovered_input_points;
+  }
+  if (output.stats.recovered_input_points !=
+      output.stats.vertical_ground_cleanup_retained_recovered_points +
+          output.stats.vertical_ground_cleanup_reclassified_recovered_points) {
+    throw std::logic_error(
+        "NGRIR recovered merge accounting invariant violated");
   }
 
   if (retain_visualization_data) {

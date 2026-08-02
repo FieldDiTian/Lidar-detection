@@ -1045,6 +1045,10 @@ def frame_to_dict(frame: FrameEvaluation) -> dict[str, Any]:
         "stamp_ns": frame.stamp_ns,
         "total_points": frame.total_points,
         "overall": score_to_dict(frame.overall),
+        "by_sensor": {
+            str(sensor): score_to_dict(score)
+            for sensor, score in sorted(frame.by_sensor.items())
+        },
         "reference_construction": _reference_accounting(
             frame.reference
         ),
