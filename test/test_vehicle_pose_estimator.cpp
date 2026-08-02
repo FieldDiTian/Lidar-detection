@@ -206,6 +206,27 @@ TrackSurfaceModel straight_track() {
   return track;
 }
 
+TrackSurfaceModel broad_operating_range_track() {
+  TrackSurfaceModel track;
+  track.set_boundaries(
+      {Point2d{-150.0, 150.0}, Point2d{-50.0, 150.0},
+       Point2d{50.0, 150.0}, Point2d{150.0, 150.0}},
+      {Point2d{-150.0, -150.0}, Point2d{-50.0, -150.0},
+       Point2d{50.0, -150.0}, Point2d{150.0, -150.0}});
+  return track;
+}
+
+ClusterObservation rectangular_cluster(std::int32_t label, double center_x,
+                                       double center_y) {
+  ClusterObservation cluster;
+  cluster.label = label;
+  for (const auto &point :
+       rectangle_perimeter(4.0, 1.8, 0.0, center_x, center_y)) {
+    cluster.points.push_back(Point3d{point.x, point.y, 0.5});
+  }
+  return cluster;
+}
+
 TEST(TrackSurfaceModel, ProjectsToDirectedCenterlineAndAppliesWidth) {
   const auto track = straight_track();
   ASSERT_TRUE(track.ready());
@@ -802,6 +823,67 @@ TEST(VehiclePoseEstimator, UsesDisclosedXyLongestDimensionAndTrackFilters) {
   EXPECT_EQ(result.stats.variance_selected, 0U);
 }
 
+TEST(VehiclePoseEstimator,
+     OperatingRangeIsRadialSymmetricAndDoesNotCapTargets) {
+  auto track = broad_operating_range_track();
+  VehiclePoseEstimationConfig config;
+  config.vehicle_length_m = 4.8;
+  config.vehicle_width_m = 2.0;
+  config.maximum_operating_range_m = 100.0;
+  config.ego_rear_to_cg_x_m = 1.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  const std::vector<ClusterObservation> clusters{
+      rectangular_cluster(1, 99.9, 0.0),
+      rectangular_cluster(2, -99.9, 0.0),
+      rectangular_cluster(3, 0.0, 99.9),
+      rectangular_cluster(4, 0.0, -99.9),
+      rectangular_cluster(5, 100.1, 0.0),
+      rectangular_cluster(6, -100.1, 0.0),
+      rectangular_cluster(7, 0.0, 100.1),
+      rectangular_cluster(8, 0.0, -100.1),
+  };
+
+  // EGO map->cg x=1 and rear->cg x=1 makes base and map coordinates equal.
+  const auto result = estimator.estimate(clusters, Pose2d{1.0, 0.0, 0.0});
+  ASSERT_EQ(result.detections.size(), 4U);
+  for (std::size_t index = 0U; index < result.detections.size(); ++index) {
+    EXPECT_EQ(result.detections[index].cluster_label,
+              static_cast<std::int32_t>(index + 1U));
+  }
+  EXPECT_EQ(result.stats.rejected_operating_range, 4U);
+  EXPECT_EQ(result.stats.rejected_track, 0U);
+  EXPECT_EQ(result.stats.rejected_size, 0U);
+}
+
+TEST(VehiclePoseEstimator, OperatingRangeAndTrackGatesPrecedeMbrFit) {
+  auto track = broad_operating_range_track();
+  VehiclePoseEstimationConfig config;
+  config.maximum_operating_range_m = 300.0;
+  config.ego_rear_to_cg_x_m = 1.0;
+  VehiclePoseEstimator estimator(config, &track,
+                                 [](double, double) { return 0.0; });
+
+  ClusterObservation beyond_range;
+  beyond_range.label = 31;
+  beyond_range.points = {Point3d{399.0, 0.0, 0.0},
+                         Point3d{400.0, 0.0, 0.0},
+                         Point3d{401.0, 0.0, 0.0}};
+  ClusterObservation outside_track;
+  outside_track.label = 32;
+  outside_track.points = {Point3d{-1.0, 200.0, 0.0},
+                          Point3d{0.0, 200.0, 0.0},
+                          Point3d{1.0, 200.0, 0.0}};
+
+  const auto result = estimator.estimate(
+      {beyond_range, outside_track}, Pose2d{1.0, 0.0, 0.0});
+  EXPECT_TRUE(result.detections.empty());
+  EXPECT_EQ(result.stats.rejected_operating_range, 1U);
+  EXPECT_EQ(result.stats.rejected_track, 1U);
+  EXPECT_EQ(result.stats.rejected_pose_fit, 0U);
+}
+
 TEST(VehiclePoseEstimator, RejectsNonFiniteClusterMeasurementTime) {
   auto track = straight_track();
   VehiclePoseEstimationConfig config;
@@ -1223,6 +1305,29 @@ TEST(VehiclePoseEstimator, RejectsInvalidOfflineBiasDomain) {
   EXPECT_THROW(
       VehiclePoseEstimator(config, &track,
                            [](double, double) { return 0.0; }),
+      std::invalid_argument);
+}
+
+TEST(VehiclePoseEstimator, RejectsInvalidMaximumOperatingRange) {
+  auto track = straight_track();
+  VehiclePoseEstimationConfig config;
+  config.maximum_operating_range_m = 0.0;
+  EXPECT_THROW(
+      VehiclePoseEstimator(config, &track, [](double, double) { return 0.0; }),
+      std::invalid_argument);
+
+  config = VehiclePoseEstimationConfig{};
+  config.maximum_operating_range_m =
+      std::numeric_limits<double>::infinity();
+  EXPECT_THROW(
+      VehiclePoseEstimator(config, &track, [](double, double) { return 0.0; }),
+      std::invalid_argument);
+
+  config = VehiclePoseEstimationConfig{};
+  config.maximum_operating_range_m =
+      std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(
+      VehiclePoseEstimator(config, &track, [](double, double) { return 0.0; }),
       std::invalid_argument);
 }
 

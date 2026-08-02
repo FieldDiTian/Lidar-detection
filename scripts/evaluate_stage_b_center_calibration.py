@@ -33,7 +33,7 @@ import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -49,6 +49,44 @@ DEFAULT_NEAR_ABSOLUTE_X_M = 40.0
 DEFAULT_MINIMUM_BIAS_RANGE_M = 12.0
 DEFAULT_MAXIMUM_BIAS_RANGE_M = 100.0
 K_EPSILON = 1.0e-12
+
+# The current cross-dataset cohort is identified by ROS semantic time, not by
+# a result filename or a frozen result/evaluation/manifest artifact hash.  The
+# intervals are the finalized raw-bag bounds audited for the two Jul-26 runs;
+# they do not overlap, so an explicit dataset declaration can be checked from
+# the complete S_all semantic-stamp sequence carried by the accepted manifest
+# and evaluation.
+CURRENT_DATASET_CONTRACTS = {
+    "laguna_jul26_run1": {
+        "raw_semantic_start_ns": 1_785_083_352_701_183_774,
+        "raw_semantic_end_ns": 1_785_085_015_853_185_016,
+        "expected_windows": 5,
+        "expected_frames_per_window": 120,
+        "minimum_window_span_ns": 11_800_000_000,
+        "maximum_window_span_ns": 12_000_000_000,
+        "pre_nms_input": False,
+    },
+    "laguna_jul26_run2": {
+        "raw_semantic_start_ns": 1_785_088_977_420_039_891,
+        "raw_semantic_end_ns": 1_785_090_527_459_116_821,
+        "expected_windows": 5,
+        "expected_frames_per_window": 120,
+        "minimum_window_span_ns": 11_800_000_000,
+        "maximum_window_span_ns": 12_000_000_000,
+        "pre_nms_input": False,
+    },
+}
+CURRENT_DATASET_PAIR = frozenset(CURRENT_DATASET_CONTRACTS)
+DATASET_ID_ALIASES = {
+    "laguna_jul26_run1": "laguna_jul26_run1",
+    "run1": "laguna_jul26_run1",
+    "run_1": "laguna_jul26_run1",
+    "laguna_jul26_run2": "laguna_jul26_run2",
+    "run2": "laguna_jul26_run2",
+    "run_2": "laguna_jul26_run2",
+}
+LEGACY_EXPECTED_WINDOWS = {"formal": 8, "fresh": 5}
+DEFAULT_EXPECTED_FRAMES_PER_WINDOW = 120
 DEVELOPMENT_RESULT_BINDING_WHITELIST = {
     "formal": {
         "pipeline_contract": (
@@ -922,6 +960,46 @@ def _development_identity_is_whitelist_verified(
     return True
 
 
+def _development_identity_is_verified(
+    identity: dict[str, Any] | None,
+) -> bool:
+    """Accept either the legacy whitelist or the current manifest contract."""
+
+    if _development_identity_is_whitelist_verified(identity):
+        return True
+    if not identity or identity.get("development_inputs_verified") is not True:
+        return False
+    scenarios = identity.get("scenarios")
+    if not isinstance(scenarios, dict) or len(scenarios) != 2:
+        return False
+    dataset_ids = {
+        observed.get("dataset_id")
+        for observed in scenarios.values()
+        if isinstance(observed, dict)
+    }
+    if dataset_ids != CURRENT_DATASET_PAIR:
+        return False
+    for name, observed in scenarios.items():
+        if not isinstance(observed, dict):
+            return False
+        window_contract = observed.get("window_contract")
+        binding = observed.get("result_binding")
+        if (
+            observed.get("input_contract_verified") is not True
+            or observed.get("verification_mode")
+            != "canonical_manifest_dataset_time_contract"
+            or observed.get("dataset_id") != name
+            or observed.get("fixed_artifact_sha_required") is not False
+            or not isinstance(window_contract, dict)
+            or window_contract.get("verified") is not True
+            or not isinstance(binding, dict)
+            or not isinstance(binding.get("aggregate_sha256"), str)
+            or not isinstance(binding.get("semantic_stamp_sha256"), str)
+        ):
+            return False
+    return True
+
+
 def build_cross_validation_report(
     scenarios: Sequence[ScenarioData],
     *,
@@ -936,6 +1014,15 @@ def build_cross_validation_report(
 ) -> dict[str, Any]:
     if len(scenarios) != 2:
         raise ValueError("exactly two development scenarios are required")
+    if (
+        isinstance(input_identity, dict)
+        and input_identity.get("verification_mode")
+        == "canonical_manifest_dataset_time_contract"
+    ):
+        # The formal/fresh CLI slots are transport roles only. Canonicalize the
+        # current dataset order so fitting and fold output do not acquire tiny
+        # floating-point differences when run1/run2 are supplied in reverse.
+        scenarios = tuple(sorted(scenarios, key=lambda item: item.scenario))
     names = [scenario.scenario for scenario in scenarios]
     if len(set(names)) != len(names):
         raise ValueError("scenario names must be unique")
@@ -950,8 +1037,8 @@ def build_cross_validation_report(
     window_keys = [window.key for window in windows]
     if len(window_keys) != len(set(window_keys)):
         raise ValueError("window keys must be unique")
-    development_binding_verified = (
-        _development_identity_is_whitelist_verified(input_identity)
+    development_binding_verified = _development_identity_is_verified(
+        input_identity
     )
     scenario_identities = (
         input_identity.get("scenarios", {})
@@ -1199,6 +1286,7 @@ def build_cross_validation_report(
                     [] if development_binding_verified else None
                 ),
                 "sealed_offsets_claim_requires_whitelist_binding": True,
+                "sealed_offsets_claim_requires_verified_input_binding": True,
             },
         },
         "inputs": input_identity or {
@@ -1319,65 +1407,407 @@ def bag_identity(path: Path) -> dict[str, Any]:
     }
 
 
+def _load_json_object(path: Path, label: str) -> dict[str, Any]:
+    try:
+        value = json.loads(
+            path.resolve(strict=True).read_text(encoding="utf-8")
+        )
+    except (json.JSONDecodeError, OSError) as error:
+        raise ValueError(f"cannot read {label} {path}: {error}") from error
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} root must be an object")
+    return value
+
+
+def _evaluation_semantic_stamps(
+    evaluation: dict[str, Any],
+    *,
+    scenario: str,
+    require_current_contract: bool,
+) -> list[int]:
+    if evaluation.get("schema_version") != 2:
+        raise ValueError(f"{scenario} evaluation schema_version must be 2")
+    frames = evaluation.get("frames")
+    if not isinstance(frames, list) or not frames:
+        raise ValueError(f"{scenario} evaluation has no frames")
+    stamps: list[int] = []
+    for index, frame in enumerate(frames):
+        if not isinstance(frame, dict):
+            raise ValueError(
+                f"{scenario} evaluation frame {index} is not an object"
+            )
+        stamp = frame.get("stamp_ns")
+        if isinstance(stamp, bool) or not isinstance(stamp, int):
+            raise ValueError(
+                f"{scenario} evaluation frame {index} has invalid stamp_ns"
+            )
+        if require_current_contract and frame.get("all_scan") is not True:
+            raise ValueError(
+                f"{scenario} evaluation frame {index} is not in S_all"
+            )
+        stamps.append(stamp)
+    if any(
+        second <= first for first, second in zip(stamps, stamps[1:])
+    ):
+        raise ValueError(
+            f"{scenario} evaluation stamps are not strictly ascending"
+        )
+    if require_current_contract:
+        scan_sets = evaluation.get("scan_sets")
+        if not isinstance(scan_sets, dict):
+            raise ValueError(f"{scenario} evaluation has no scan_sets")
+        all_scans = scan_sets.get("S_all")
+        if (
+            not isinstance(all_scans, dict)
+            or all_scans.get("scans") != len(stamps)
+        ):
+            raise ValueError(
+                f"{scenario} evaluation S_all count differs from frames"
+            )
+        temporal = evaluation.get("temporal_contract")
+        if (
+            not isinstance(temporal, dict)
+            or temporal.get("name") != "scan-end-offset-v1"
+        ):
+            raise ValueError(
+                f"{scenario} current cohort requires scan-end-offset-v1"
+            )
+    return stamps
+
+
+def _validated_window_contract(
+    *,
+    scenario: str,
+    manifest: dict[str, Any],
+    stamps: Sequence[int],
+    expected_windows: int,
+    expected_frames_per_window: int,
+    window_gap_ns: int,
+    dataset_contract: dict[str, Any] | None,
+) -> dict[str, Any]:
+    semantic = manifest.get("semantic_contract")
+    if not isinstance(semantic, dict):
+        raise ValueError(f"{scenario} manifest has no semantic_contract")
+    expected_frames = expected_windows * expected_frames_per_window
+    exact_counts = {
+        "expected_frame_count": expected_frames,
+        "frame_count": expected_frames,
+        "expected_window_count": expected_windows,
+        "expected_frames_per_window": expected_frames_per_window,
+    }
+    for field, expected in exact_counts.items():
+        if semantic.get(field) != expected:
+            raise ValueError(
+                f"{scenario} manifest {field}={semantic.get(field)!r}, "
+                f"expected {expected}"
+            )
+    if len(stamps) != expected_frames:
+        raise ValueError(
+            f"{scenario} evaluation has {len(stamps)} frames, "
+            f"expected {expected_frames}"
+        )
+    manifest_windows = semantic.get("windows")
+    if (
+        not isinstance(manifest_windows, list)
+        or len(manifest_windows) != expected_windows
+    ):
+        raise ValueError(
+            f"{scenario} manifest window list does not contain "
+            f"{expected_windows} windows"
+        )
+    window_indices = split_window_indices(stamps, window_gap_ns)
+    observed_windows = max(window_indices) + 1
+    if observed_windows != expected_windows:
+        raise ValueError(
+            f"{scenario} evaluation stamps form {observed_windows} windows, "
+            f"expected {expected_windows}"
+        )
+    grouped = [
+        [stamp for stamp, index in zip(stamps, window_indices) if index == window]
+        for window in range(expected_windows)
+    ]
+    normalized_windows: list[dict[str, int]] = []
+    for index, (observed, group) in enumerate(
+        zip(manifest_windows, grouped)
+    ):
+        if not isinstance(observed, dict):
+            raise ValueError(
+                f"{scenario} manifest window {index} is not an object"
+            )
+        expected_window = {
+            "index": index,
+            "start_stamp_ns": group[0],
+            "end_stamp_ns": group[-1],
+            "frame_count": expected_frames_per_window,
+        }
+        for field, expected in expected_window.items():
+            if observed.get(field) != expected:
+                raise ValueError(
+                    f"{scenario} manifest window {index} {field}="
+                    f"{observed.get(field)!r}, expected {expected}"
+                )
+        if len(group) != expected_frames_per_window:
+            raise ValueError(
+                f"{scenario} evaluation window {index} has {len(group)} "
+                f"frames, expected {expected_frames_per_window}"
+            )
+        span_ns = group[-1] - group[0]
+        if dataset_contract is not None:
+            start_ns = int(dataset_contract["raw_semantic_start_ns"])
+            end_ns = int(dataset_contract["raw_semantic_end_ns"])
+            if group[0] < start_ns or group[-1] > end_ns:
+                raise ValueError(
+                    f"{scenario} window {index} lies outside declared "
+                    "dataset semantic interval"
+                )
+            if not (
+                int(dataset_contract["minimum_window_span_ns"])
+                <= span_ns
+                <= int(dataset_contract["maximum_window_span_ns"])
+            ):
+                raise ValueError(
+                    f"{scenario} window {index} span {span_ns} ns is not "
+                    "a 12-second/120-frame cohort window"
+                )
+        normalized_windows.append({**expected_window, "span_ns": span_ns})
+    return {
+        "verified": True,
+        "expected_frame_count": expected_frames,
+        "expected_window_count": expected_windows,
+        "expected_frames_per_window": expected_frames_per_window,
+        "split_gap_ns": window_gap_ns,
+        "manifest_window_gap_threshold_ns": semantic.get(
+            "window_gap_threshold_ns"
+        ),
+        "windows": normalized_windows,
+    }
+
+
 def validated_development_input_identity(
     *,
     scenario: str,
     bag: Path,
     evaluation_path: Path,
     manifest_path: Path,
+    dataset_id: str | None = None,
+    expected_windows: int | None = None,
+    expected_frames_per_window: int = DEFAULT_EXPECTED_FRAMES_PER_WINDOW,
+    window_gap_ns: int = DEFAULT_WINDOW_GAP_NS,
 ) -> dict[str, Any]:
-    """Fail closed unless bag, evaluation, and manifest match the dev set."""
+    """Bind one development input without trusting its filename.
 
-    whitelist_entry = DEVELOPMENT_RESULT_BINDING_WHITELIST.get(scenario)
-    if whitelist_entry is None:
-        raise ValueError(f"no development binding whitelist for {scenario!r}")
-    expected = whitelist_entry["binding"]
-    evaluation = json.loads(
-        evaluation_path.resolve(strict=True).read_text(encoding="utf-8")
+    The current run1/run2 path accepts any newly produced result artifact when
+    its canonical manifest is accepted and independently proves the live bag,
+    complete evaluation stamps, five-window layout, and declared dataset time
+    domain.  Omitting ``dataset_id`` preserves the historical exact-whitelist
+    mode for the old formal/fresh artifacts.
+    """
+
+    current_mode = dataset_id is not None
+    dataset_contract: dict[str, Any] | None = None
+    whitelist_entry: dict[str, Any] | None = None
+    if current_mode:
+        dataset_contract = CURRENT_DATASET_CONTRACTS.get(str(dataset_id))
+        if dataset_contract is None:
+            raise ValueError(f"unknown current dataset identity {dataset_id!r}")
+        expected_from_dataset = int(dataset_contract["expected_windows"])
+        if expected_windows is None:
+            expected_windows = expected_from_dataset
+        elif expected_windows != expected_from_dataset:
+            raise ValueError(
+                f"{scenario} expected window count {expected_windows} "
+                f"conflicts with {dataset_id} contract {expected_from_dataset}"
+            )
+        expected_frames_from_dataset = int(
+            dataset_contract["expected_frames_per_window"]
+        )
+        if expected_frames_per_window != expected_frames_from_dataset:
+            raise ValueError(
+                f"{scenario} frames/window {expected_frames_per_window} "
+                f"conflicts with {dataset_id} contract "
+                f"{expected_frames_from_dataset}"
+            )
+    else:
+        whitelist_entry = DEVELOPMENT_RESULT_BINDING_WHITELIST.get(scenario)
+        if whitelist_entry is None:
+            raise ValueError(
+                f"no legacy development binding whitelist for {scenario!r}"
+            )
+        if expected_windows is None:
+            expected_windows = LEGACY_EXPECTED_WINDOWS[scenario]
+
+    evaluation = _load_json_object(evaluation_path, f"{scenario} evaluation")
+    manifest = _load_json_object(manifest_path, f"{scenario} manifest")
+    stamps = _evaluation_semantic_stamps(
+        evaluation,
+        scenario=scenario,
+        require_current_contract=current_mode,
     )
-    if not isinstance(evaluation, dict):
-        raise ValueError(f"{scenario} evaluation root must be an object")
-    frames = evaluation.get("frames")
-    if not isinstance(frames, list) or not frames:
-        raise ValueError(f"{scenario} evaluation has no frames")
 
     from build_stage_b_result_manifest import load_canonical_result_binding
 
     binding = load_canonical_result_binding(
         manifest_path,
         result_bag=bag,
-        semantic_stamps=[int(frame["stamp_ns"]) for frame in frames],
+        semantic_stamps=stamps,
         upstream_reports=(("evaluation", evaluation),),
     )
-    if binding != expected:
-        raise ValueError(
-            f"{scenario} result binding is not the frozen development input: "
-            f"{binding!r}"
-        )
     observed_bag = bag_identity(bag)
     if observed_bag["aggregate_sha256"] != binding["aggregate_sha256"]:
         raise ValueError(
             f"{scenario} bag content hash differs from its canonical manifest"
         )
+    window_contract = _validated_window_contract(
+        scenario=scenario,
+        manifest=manifest,
+        stamps=stamps,
+        expected_windows=int(expected_windows),
+        expected_frames_per_window=expected_frames_per_window,
+        window_gap_ns=window_gap_ns,
+        dataset_contract=dataset_contract,
+    )
     observed_evaluation = file_identity(evaluation_path)
     observed_manifest = file_identity(manifest_path)
-    if observed_evaluation["sha256"] != whitelist_entry["evaluation_sha256"]:
-        raise ValueError(
-            f"{scenario} evaluation hash is not the frozen development input"
+
+    if whitelist_entry is not None:
+        expected = whitelist_entry["binding"]
+        if binding != expected:
+            raise ValueError(
+                f"{scenario} result binding is not the frozen legacy "
+                f"development input: {binding!r}"
+            )
+        if (
+            observed_evaluation["sha256"]
+            != whitelist_entry["evaluation_sha256"]
+        ):
+            raise ValueError(
+                f"{scenario} evaluation hash is not the frozen legacy input"
+            )
+        if (
+            observed_manifest["sha256"]
+            != whitelist_entry["manifest_sha256"]
+        ):
+            raise ValueError(
+                f"{scenario} manifest hash is not the frozen legacy input"
+            )
+        pipeline_contract = whitelist_entry["pipeline_contract"]
+        pre_nms_input = bool(whitelist_entry["pre_nms_input"])
+        verification_mode = "legacy_exact_artifact_whitelist"
+    else:
+        pipeline_contract = (
+            "accepted_canonical_post_nms_stage_b_result_5x120_v1"
         )
-    if observed_manifest["sha256"] != whitelist_entry["manifest_sha256"]:
-        raise ValueError(
-            f"{scenario} manifest hash is not the frozen development input"
-        )
+        pre_nms_input = bool(dataset_contract["pre_nms_input"])
+        verification_mode = "canonical_manifest_dataset_time_contract"
+
     return {
-        "development_whitelist_verified": True,
-        "pipeline_contract": whitelist_entry["pipeline_contract"],
-        "pre_nms_input": whitelist_entry["pre_nms_input"],
+        "input_contract_verified": True,
+        "development_whitelist_verified": whitelist_entry is not None,
+        "verification_mode": verification_mode,
+        "dataset_id": dataset_id,
+        "dataset_identity_evidence": (
+            None
+            if dataset_contract is None
+            else {
+                "method": (
+                    "explicit declaration verified against non-overlapping "
+                    "finalized raw-bag semantic interval"
+                ),
+                "raw_semantic_start_ns": dataset_contract[
+                    "raw_semantic_start_ns"
+                ],
+                "raw_semantic_end_ns": dataset_contract[
+                    "raw_semantic_end_ns"
+                ],
+            }
+        ),
+        "pipeline_contract": pipeline_contract,
+        "pre_nms_input": pre_nms_input,
         "result_binding": binding,
         "bag": observed_bag,
-        "evaluation": observed_evaluation,
-        "manifest": observed_manifest,
+        "evaluation": {
+            **observed_evaluation,
+            "schema_version": evaluation.get("schema_version"),
+            "engineering_gate_accepted": evaluation.get("accepted"),
+            "frame_count": len(stamps),
+        },
+        "manifest": {
+            **observed_manifest,
+            "schema_version": manifest.get("schema_version"),
+            "accepted": manifest.get("accepted"),
+        },
+        "window_contract": window_contract,
+        "temporal_contract": (
+            evaluation.get("temporal_contract", {}).get(
+                "name", "legacy-header"
+            )
+            if isinstance(evaluation.get("temporal_contract", {}), dict)
+            else "legacy-header"
+        ),
+        "fixed_artifact_sha_required": whitelist_entry is not None,
     }
+
+
+def _read_calibration_bag_inputs(
+    bag: Path,
+    temporal_contract: str,
+) -> tuple[dict[int, Any], dict[int, tuple[Any, ...]]]:
+    """Read post-NMS inputs with an explicit detection wire contract."""
+
+    if temporal_contract == "legacy-header":
+        # Preserve the historical path byte-for-byte for the frozen inputs.
+        from evaluate_stage_b_dimension_sensitivity import _read_bag_inputs
+
+        return _read_bag_inputs(bag)
+    if temporal_contract != "scan-end-offset-v1":
+        raise RuntimeError(
+            f"unsupported Stage-B temporal contract {temporal_contract!r}"
+        )
+
+    from evaluate_stage_a_opponent_proxy import (
+        _cloud_points_from_message,
+        _open_reader,
+        _ros_imports,
+        ros_stamp_ns,
+    )
+    from evaluate_stage_b_pose import detections_from_cloud
+
+    cluster_topic = "/lidar_detection/clustered_non_ground_points"
+    detection_topic = "/lidar_detection/vehicle_detections"
+    reader, topic_types, deserialize_message, get_message = _open_reader(bag)
+    required_type = "sensor_msgs/msg/PointCloud2"
+    for topic in (cluster_topic, detection_topic):
+        if topic_types.get(topic) != required_type:
+            raise RuntimeError(
+                f"{topic} has type {topic_types.get(topic)!r}, expected "
+                f"{required_type!r}"
+            )
+    message_class = get_message(required_type)
+    rosbag2_py, _, _ = _ros_imports()
+    reader.set_filter(
+        rosbag2_py.StorageFilter(
+            topics=[cluster_topic, detection_topic]
+        )
+    )
+    clouds: dict[int, Any] = {}
+    detections: dict[int, tuple[Any, ...]] = {}
+    while reader.has_next():
+        topic, serialized, _ = reader.read_next()
+        message = deserialize_message(serialized, message_class)
+        stamp_ns = ros_stamp_ns(message.header.stamp)
+        destination = clouds if topic == cluster_topic else detections
+        if stamp_ns in destination:
+            raise RuntimeError(f"duplicate {topic} header stamp {stamp_ns}")
+        if topic == cluster_topic:
+            destination[stamp_ns] = _cloud_points_from_message(message)
+        else:
+            destination[stamp_ns] = detections_from_cloud(
+                message,
+                temporal_contract,
+            )
+    if not clouds or not detections:
+        raise RuntimeError("Stage-B bag contains no required output frames")
+    return clouds, detections
 
 
 def read_scenario(
@@ -1392,10 +1822,9 @@ def read_scenario(
     nms_iou_threshold: float,
     window_gap_ns: int,
     near_absolute_x_m: float,
+    temporal_contract: str = "legacy-header",
 ) -> ScenarioData:
     """Load result-only inputs; no raw/decoded bag path exists here."""
-
-    from evaluate_stage_b_dimension_sensitivity import _read_bag_inputs
 
     evaluation = json.loads(
         evaluation_path.resolve(strict=True).read_text(encoding="utf-8")
@@ -1411,7 +1840,10 @@ def read_scenario(
             f"{scenario} has {actual_windows} windows, expected "
             f"{expected_windows}"
         )
-    clouds, detections = _read_bag_inputs(bag)
+    clouds, detections = _read_calibration_bag_inputs(
+        bag,
+        temporal_contract,
+    )
     window_rows: list[list[dict[str, Any]]] = [
         [] for _ in range(actual_windows)
     ]
@@ -1535,20 +1967,49 @@ def read_scenario(
     )
 
 
+def _parse_dataset_id(value: str) -> str:
+    normalized = DATASET_ID_ALIASES.get(value.strip().lower())
+    if normalized is None:
+        choices = ", ".join(sorted(CURRENT_DATASET_CONTRACTS))
+        raise argparse.ArgumentTypeError(
+            f"unknown dataset id {value!r}; expected one of {choices}"
+        )
+    return normalized
+
+
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--formal-bag", type=Path, required=True)
     parser.add_argument("--formal-evaluation", type=Path, required=True)
     parser.add_argument("--formal-manifest", type=Path, required=True)
+    parser.add_argument(
+        "--formal-dataset-id",
+        type=_parse_dataset_id,
+        help=(
+            "explicit current-cohort identity; omit together with "
+            "--fresh-dataset-id only for legacy whitelist compatibility"
+        ),
+    )
     parser.add_argument("--fresh-bag", type=Path, required=True)
     parser.add_argument("--fresh-evaluation", type=Path, required=True)
     parser.add_argument("--fresh-manifest", type=Path, required=True)
+    parser.add_argument(
+        "--fresh-dataset-id",
+        type=_parse_dataset_id,
+        help=(
+            "explicit current-cohort identity; run1/run2 may occupy either "
+            "formal/fresh slot"
+        ),
+    )
     parser.add_argument("--output", default="-")
     parser.add_argument(
-        "--expected-formal-windows", type=int, default=8
+        "--expected-formal-windows", type=int
     )
     parser.add_argument(
-        "--expected-fresh-windows", type=int, default=5
+        "--expected-fresh-windows", type=int
+    )
+    parser.add_argument(
+        "--expected-frames-per-window", type=int
     )
     parser.add_argument(
         "--formal-pre-nms",
@@ -1619,21 +2080,70 @@ def _validate_cli(arguments: argparse.Namespace) -> int:
         or not 0.0 < arguments.nms_iou_threshold <= 1.0
     ):
         raise ValueError("NMS IoU threshold must be in (0,1]")
-    if (
-        arguments.expected_formal_windows <= 0
-        or arguments.expected_fresh_windows <= 0
-    ):
-        raise ValueError("expected window counts must be positive")
-    for scenario in ("formal", "fresh"):
-        observed = bool(getattr(arguments, f"{scenario}_pre_nms"))
-        expected = bool(
-            DEVELOPMENT_RESULT_BINDING_WHITELIST[scenario]["pre_nms_input"]
+    declared_ids = (
+        arguments.formal_dataset_id,
+        arguments.fresh_dataset_id,
+    )
+    current_mode = all(value is not None for value in declared_ids)
+    if any(value is not None for value in declared_ids) and not current_mode:
+        raise ValueError(
+            "formal/fresh dataset identities must be declared together"
         )
-        if observed != expected:
-            raise ValueError(
-                f"{scenario} pre-NMS declaration {observed} conflicts with "
-                f"the frozen development pipeline contract {expected}"
+    if current_mode and set(declared_ids) != CURRENT_DATASET_PAIR:
+        raise ValueError(
+            "current calibration requires one run1 and one run2 dataset; "
+            "duplicates or other pairs are rejected"
+        )
+    for slot in ("formal", "fresh"):
+        if current_mode:
+            dataset_id = getattr(arguments, f"{slot}_dataset_id")
+            contract = CURRENT_DATASET_CONTRACTS[dataset_id]
+            expected_windows = int(contract["expected_windows"])
+            expected_pre_nms = bool(contract["pre_nms_input"])
+        else:
+            expected_windows = LEGACY_EXPECTED_WINDOWS[slot]
+            expected_pre_nms = bool(
+                DEVELOPMENT_RESULT_BINDING_WHITELIST[slot]["pre_nms_input"]
             )
+        supplied_windows = getattr(arguments, f"expected_{slot}_windows")
+        if supplied_windows is None:
+            setattr(
+                arguments,
+                f"expected_{slot}_windows",
+                expected_windows,
+            )
+        elif supplied_windows != expected_windows:
+            raise ValueError(
+                f"{slot} expected window count {supplied_windows} conflicts "
+                f"with input contract {expected_windows}"
+            )
+        observed_pre_nms = bool(getattr(arguments, f"{slot}_pre_nms"))
+        if observed_pre_nms != expected_pre_nms:
+            qualifier = (
+                "current dataset" if current_mode else "frozen development"
+            )
+            raise ValueError(
+                f"{slot} pre-NMS declaration {observed_pre_nms} conflicts "
+                f"with the {qualifier} pipeline contract {expected_pre_nms}"
+            )
+    if arguments.expected_frames_per_window is None:
+        arguments.expected_frames_per_window = (
+            DEFAULT_EXPECTED_FRAMES_PER_WINDOW
+        )
+    if arguments.expected_frames_per_window <= 0:
+        raise ValueError("expected frames per window must be positive")
+    if current_mode:
+        for dataset_id in declared_ids:
+            expected = int(
+                CURRENT_DATASET_CONTRACTS[dataset_id][
+                    "expected_frames_per_window"
+                ]
+            )
+            if arguments.expected_frames_per_window != expected:
+                raise ValueError(
+                    "expected frames per window conflicts with current "
+                    f"dataset contract {expected}"
+                )
     return int(round(arguments.window_gap_s * 1.0e9))
 
 
@@ -1641,29 +2151,54 @@ def main() -> int:
     arguments = parse_arguments()
     try:
         window_gap_ns = _validate_cli(arguments)
+        current_mode = arguments.formal_dataset_id is not None
+        formal_name = arguments.formal_dataset_id or "formal"
+        fresh_name = arguments.fresh_dataset_id or "fresh"
         scenario_identities = {
-            "formal": validated_development_input_identity(
-                scenario="formal",
+            formal_name: validated_development_input_identity(
+                scenario=formal_name,
                 bag=arguments.formal_bag,
                 evaluation_path=arguments.formal_evaluation,
                 manifest_path=arguments.formal_manifest,
+                dataset_id=arguments.formal_dataset_id,
+                expected_windows=arguments.expected_formal_windows,
+                expected_frames_per_window=(
+                    arguments.expected_frames_per_window
+                ),
+                window_gap_ns=window_gap_ns,
             ),
-            "fresh": validated_development_input_identity(
-                scenario="fresh",
+            fresh_name: validated_development_input_identity(
+                scenario=fresh_name,
                 bag=arguments.fresh_bag,
                 evaluation_path=arguments.fresh_evaluation,
                 manifest_path=arguments.fresh_manifest,
+                dataset_id=arguments.fresh_dataset_id,
+                expected_windows=arguments.expected_fresh_windows,
+                expected_frames_per_window=(
+                    arguments.expected_frames_per_window
+                ),
+                window_gap_ns=window_gap_ns,
             ),
         }
         identity = {
+            "development_inputs_verified": all(
+                item["input_contract_verified"]
+                for item in scenario_identities.values()
+            ),
             "development_whitelist_verified": all(
                 item["development_whitelist_verified"]
                 for item in scenario_identities.values()
             ),
+            "verification_mode": (
+                "canonical_manifest_dataset_time_contract"
+                if current_mode
+                else "legacy_exact_artifact_whitelist"
+            ),
+            "scenario_order": [formal_name, fresh_name],
             "scenarios": scenario_identities,
         }
         formal = read_scenario(
-            scenario="formal",
+            scenario=formal_name,
             bag=arguments.formal_bag,
             evaluation_path=arguments.formal_evaluation,
             expected_windows=arguments.expected_formal_windows,
@@ -1673,9 +2208,12 @@ def main() -> int:
             nms_iou_threshold=arguments.nms_iou_threshold,
             window_gap_ns=window_gap_ns,
             near_absolute_x_m=arguments.near_absolute_x_m,
+            temporal_contract=scenario_identities[formal_name][
+                "temporal_contract"
+            ],
         )
         fresh = read_scenario(
-            scenario="fresh",
+            scenario=fresh_name,
             bag=arguments.fresh_bag,
             evaluation_path=arguments.fresh_evaluation,
             expected_windows=arguments.expected_fresh_windows,
@@ -1685,6 +2223,9 @@ def main() -> int:
             nms_iou_threshold=arguments.nms_iou_threshold,
             window_gap_ns=window_gap_ns,
             near_absolute_x_m=arguments.near_absolute_x_m,
+            temporal_contract=scenario_identities[fresh_name][
+                "temporal_contract"
+            ],
         )
         report = build_cross_validation_report(
             (formal, fresh),

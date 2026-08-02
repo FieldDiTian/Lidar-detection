@@ -186,6 +186,7 @@ struct DetectionCounters {
   std::uint64_t final_pose_duplicate_suppressed{0U};
   std::uint64_t ego_footprint_candidates{0U};
   std::uint64_t ego_footprint_filtered{0U};
+  std::uint64_t operating_range_rejected{0U};
   std::uint64_t robust_size_accepted{0U};
   std::uint64_t soft_boundary_centers_applied{0U};
   std::uint64_t offline_reference_bias_corrections_applied{0U};
@@ -305,6 +306,8 @@ private:
         declare_parameter<double>("estimator.vehicle_length_m", 4.8666334);
     config.vehicle_width_m =
         declare_parameter<double>("estimator.vehicle_width_m", 2.0241857);
+    config.maximum_operating_range_m = declare_parameter<double>(
+        "estimator.maximum_operating_range_m", 100.0);
     config.track_margin_m =
         declare_parameter<double>("estimator.track_margin_m", 0.0);
     config.fixed_rectangle_inlier_margin_m = declare_parameter<double>(
@@ -391,7 +394,7 @@ private:
         "outputs.total_latency_topic",
         "/lidar_detection/vehicle_detection_total_latency_ms");
 
-    const std::array<double, 11U> finite_positive{
+    const std::array<double, 12U> finite_positive{
         map_voxel_size_m_,
         map_bounds_tolerance_m_,
         map_conformance_median_max_m_,
@@ -402,12 +405,14 @@ private:
         odometry_buffer_s_,
         odometry_wait_timeout_s_,
         estimator_config_.vehicle_length_m,
-        estimator_config_.vehicle_width_m};
+        estimator_config_.vehicle_width_m,
+        estimator_config_.maximum_operating_range_m};
     if (!std::all_of(
             finite_positive.begin(), finite_positive.end(),
             [](double value) { return std::isfinite(value) && value > 0.0; })) {
       throw std::invalid_argument(
-          "Stage B map/timing/dimension parameters must be positive");
+          "Stage B map/timing/dimension/operating-range parameters must be "
+          "positive");
     }
     if (base_frame_.empty() || map_frame_.empty() || ego_child_frame_.empty()) {
       throw std::invalid_argument("Stage B frame parameters must not be empty");
@@ -965,6 +970,8 @@ private:
                     estimation.stats.ego_footprint_candidates;
                 counters_.ego_footprint_filtered +=
                     estimation.stats.ego_footprint_filtered;
+                counters_.operating_range_rejected +=
+                    estimation.stats.rejected_operating_range;
                 counters_.robust_size_accepted +=
                     estimation.stats.accepted_robust_size;
                 counters_.soft_boundary_centers_applied +=
@@ -1371,6 +1378,16 @@ private:
               value_string(estimation.rejected_too_few_points));
     add_value(status, "rejected_non_finite",
               value_string(estimation.rejected_non_finite));
+    add_value(status, "operating_range_gate_origin",
+              "laguna_adapter_not_paper_native");
+    add_value(status, "operating_range_gate_policy",
+              "raw_cluster_xy_centroid_radial_symmetric");
+    add_value(status, "maximum_operating_range_m",
+              value_string(estimator_config_.maximum_operating_range_m));
+    add_value(status, "rejected_operating_range_frame",
+              value_string(estimation.rejected_operating_range));
+    add_value(status, "rejected_operating_range_total",
+              value_string(counters_.operating_range_rejected));
     add_value(status, "rejected_size", value_string(estimation.rejected_size));
     add_value(status, "robust_size_gate_enabled",
               estimator_config_.robust_size_gate_enabled ? "true" : "false");

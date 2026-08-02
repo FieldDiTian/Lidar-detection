@@ -120,7 +120,73 @@ FROZEN_CONFIG_PARAMETER_NAMES = (
     "tangential_bias_slope",
 )
 REQUIRED_STAGE_A_COMMIT = (
-    "bcb152a630e9d3bf5cf933238960a7e5e7650adf"
+    "31b0019cbbb79d45a8c537d541f0698b7feb7db8"
+)
+
+CURRENT_RESULT_LAYOUT = (600, 5, 120)
+CURRENT_TEMPORAL_CONTRACT = "scan-end-offset-v1"
+CURRENT_DETECTION_POINT_STEP = 84
+CURRENT_RAW_GE3_CONDITIONAL_RECALL_THRESHOLD = 0.80
+CURRENT_MOTION_STAGE_A_TEMPORAL_CONTRACT = "scan_end"
+CURRENT_FINITE_EMITTED_RAY_INTERVAL_SOURCE = (
+    "ALL_FINITE_EMITTED_RAY_TIMESTAMPS_BEFORE_RETURN_FILTERING"
+)
+CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_ARRAYS = 10
+CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S = 1.0
+CURRENT_DATASET_CONTRACTS = {
+    "laguna_jul26_run1": {
+        "cli_prefix": "run1",
+        "capture_decoded_offsets_s": (
+            214.0,
+            257.0,
+            858.0,
+            1084.0,
+            1415.0,
+        ),
+    },
+    "laguna_jul26_run2": {
+        "cli_prefix": "run2",
+        "capture_decoded_offsets_s": (
+            380.0,
+            470.0,
+            720.0,
+            995.0,
+            1340.0,
+        ),
+    },
+}
+CURRENT_DATASET_IDS = tuple(CURRENT_DATASET_CONTRACTS)
+CURRENT_REQUIRED_EVALUATOR_ENGINEERING_CHECKS = frozenset(
+    {
+        "eligible_scans",
+        "associated_scans",
+        "stage_a_runtime_failures",
+        "stage_a_to_b_delivery",
+        "stage_b_output_completeness",
+        "stage_b_pending_cloud_depth",
+        "stage_b_pending_clouds_discarded_on_epoch_reset",
+        "stage_b_pending_clouds_finalized_on_epoch_reset",
+        "stage_b_pending_failures",
+        "stage_b_processed_frames",
+        "stage_b_ros_time_epoch_resets",
+        "stage_b_runtime_counters_monotonic",
+        "stage_b_runtime_rejections",
+        "latency_p95_ms",
+        "latency_maximum_ms",
+        "total_latency_p95_ms",
+        "total_latency_maximum_ms",
+        "absolute_x_bias_m",
+        "absolute_y_bias_m",
+        "map_absolute_x_bias_m",
+        "map_absolute_y_bias_m",
+        "median_position_error_m",
+        "map_median_position_error_m",
+        "median_directed_yaw_error_deg",
+        "p95_directed_yaw_error_deg",
+        "map_median_directed_yaw_error_deg",
+        "map_p95_directed_yaw_error_deg",
+        "directed_yaw_flip_rate",
+    }
 )
 STAGE_B_CORE_PATHS = (
     "CMakeLists.txt",
@@ -1014,6 +1080,74 @@ def audit_tested_source(repository: Path) -> dict[str, Any]:
         "files": files,
         "file_count": len(files),
         "manifest_sha256": manifest_sha,
+    }
+
+
+def audit_online_target_count_cap(repository: Path) -> dict[str, Any]:
+    """Fail closed on an online target/detection-count limiting policy.
+
+    This is intentionally distinct from per-frame evaluation bookkeeping such
+    as "at most one id=10 target event".  It checks live configuration keys and
+    executable C++ tokens for an online count cap; it does not use the Laguna
+    scene's observed vehicle cardinality as an algorithm constraint.
+    """
+
+    config_path = repository / "config/laguna_vehicle_detection.yaml"
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    parameters = _mapping(
+        _mapping(
+            config.get("laguna_vehicle_detection"),
+            "laguna_vehicle_detection config root",
+        ).get("ros__parameters"),
+        "laguna_vehicle_detection.ros__parameters",
+    )
+    forbidden = re.compile(
+        r"(?:^|\.)(?:max(?:imum)?_(?:target|detection)_count|"
+        r"(?:target|detection)_count_(?:cap|limit)|"
+        r"limit_(?:targets|detections))$",
+        re.IGNORECASE,
+    )
+
+    parameter_paths: list[str] = []
+
+    def visit(value: Any, prefix: str) -> None:
+        if not isinstance(value, dict):
+            return
+        for key, child in value.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if forbidden.search(path):
+                parameter_paths.append(path)
+            visit(child, path)
+
+    visit(parameters, "")
+
+    source_paths = (
+        "include/lidar_detection/vehicle_pose_estimator.hpp",
+        "src/vehicle_pose_estimator.cpp",
+        "src/vehicle_detection_node.cpp",
+    )
+    source_matches: list[dict[str, Any]] = []
+    token = re.compile(
+        r"\b(?:max(?:imum)?_(?:target|detection)_count|"
+        r"(?:target|detection)_count_(?:cap|limit)|"
+        r"limit_(?:targets|detections))\b",
+        re.IGNORECASE,
+    )
+    for relative in source_paths:
+        text = (repository / relative).read_text(encoding="utf-8")
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+        text = re.sub(r"//[^\n]*", "", text)
+        for match in token.finditer(text):
+            source_matches.append(
+                {"path": relative, "token": match.group(0)}
+            )
+
+    return {
+        "policy": "no online target/detection-count cap",
+        "scene_cardinality_used_as_algorithm_limit": False,
+        "forbidden_parameter_paths": sorted(parameter_paths),
+        "forbidden_source_tokens": source_matches,
+        "passed": not parameter_paths and not source_matches,
     }
 
 
@@ -5557,9 +5691,21 @@ def _evidence_checks(
     )
     _check(
         checks,
-        "default_only_expected_real_map_skip",
-        default_suite.get("only_expected_real_map_skip"),
+        "default_stage_b_skip_contract",
+        default_suite.get("stage_b_skip_contract_passed"),
         True,
+    )
+    _check(
+        checks,
+        "default_unexpected_skipped_tests",
+        default_suite.get("unexpected_skipped_test_names"),
+        [],
+    )
+    _check(
+        checks,
+        "default_invalid_stage_c_optional_skip_suites",
+        default_suite.get("invalid_stage_c_optional_skip_suites"),
+        [],
     )
     real_map_opt_in = _mapping(
         test_evidence.get("real_map_opt_in"),
@@ -5744,6 +5890,1178 @@ def _evidence_checks(
         ],
     )
     return checks
+
+
+def _current_result_binding(report: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    return _mapping(report.get("result_binding"), f"{name}.result_binding")
+
+
+def _current_stage_a_config_sha256(
+    stage_a_acceptance: Mapping[str, Any],
+) -> str | None:
+    inputs = _sequence(
+        stage_a_acceptance.get("inputs"), "stage_a_acceptance.inputs"
+    )
+    matches = [
+        item.get("sha256")
+        for item in inputs
+        if isinstance(item, dict) and item.get("role") == "canonical_config"
+    ]
+    if len(matches) != 1:
+        return None
+    return str(matches[0])
+
+
+def _current_runtime_binary_hashes(
+    test_evidence: Mapping[str, Any], executable_name: str
+) -> set[str]:
+    build = _mapping(
+        test_evidence.get("build_evidence"), "test_evidence.build_evidence"
+    )
+    binaries = _sequence(
+        build.get("binaries"), "test_evidence.build_evidence.binaries"
+    )
+    return {
+        str(item.get("sha256"))
+        for item in binaries
+        if isinstance(item, dict)
+        and Path(str(item.get("path", ""))).name == executable_name
+        and item.get("exists") is True
+        and item.get("fresh_vs_source") is True
+        and len(str(item.get("sha256", ""))) == 64
+    }
+
+
+def _current_dataset_assessment(
+    dataset_id: str,
+    evidence: Mapping[str, Mapping[str, Any]],
+    *,
+    tested_source_hashes: Mapping[str, Any],
+    stage_a_config_sha256: str | None,
+    external_dataset: Mapping[str, Any],
+    runtime_binary_hashes: Mapping[str, set[str]],
+) -> dict[str, Any]:
+    if dataset_id not in CURRENT_DATASET_CONTRACTS:
+        raise ValueError(f"unsupported current Stage B dataset {dataset_id!r}")
+    required_reports = {
+        "evaluation",
+        "raw_observability",
+        "false_positive_proxy",
+        "dimension_sensitivity",
+        "wire_audit",
+        "motion_distortion",
+        "track_reference",
+        "result_manifest",
+        "capture_report",
+    }
+    if set(evidence) != required_reports:
+        raise ValueError(
+            f"{dataset_id} report set differs: "
+            f"missing={sorted(required_reports - set(evidence))}, "
+            f"unexpected={sorted(set(evidence) - required_reports)}"
+        )
+
+    evaluation = evidence["evaluation"]
+    raw = evidence["raw_observability"]
+    proxy = evidence["false_positive_proxy"]
+    dimension = evidence["dimension_sensitivity"]
+    wire = evidence["wire_audit"]
+    motion = evidence["motion_distortion"]
+    track = evidence["track_reference"]
+    manifest = evidence["result_manifest"]
+    capture = evidence["capture_report"]
+    checks: dict[str, dict[str, Any]] = {}
+
+    _check(checks, "evaluation_schema", evaluation.get("schema_version"), 2)
+    _check(checks, "raw_observability_schema", raw.get("schema_version"), 2)
+    _check(
+        checks,
+        "evaluation_planar_state",
+        _mapping(evaluation.get("reference"), "evaluation.reference").get(
+            "planar_only"
+        ),
+        True,
+    )
+    _check(
+        checks,
+        "evaluation_reference_not_independent_ground_truth",
+        evaluation.get("independent_ground_truth"),
+        False,
+    )
+    _check(
+        checks,
+        "evaluation_frame_count",
+        len(
+            _sequence(
+                evaluation.get("frames"),
+                f"{dataset_id}.evaluation.frames",
+            )
+        ),
+        600,
+    )
+    cross_tab = build_observable_cross_tab(evaluation, raw)
+    primary = _mapping(
+        cross_tab.get("figure_11_primary"),
+        "cross_tab.figure_11_primary",
+    )
+    _check(
+        checks,
+        "figure_11_primary_denominator",
+        primary.get("denominator"),
+        "S_ref",
+    )
+    scan_sets = _mapping(evaluation.get("scan_sets"), "evaluation.scan_sets")
+    _check(
+        checks,
+        "evaluation_S_all",
+        _mapping(scan_sets.get("S_all"), "evaluation.scan_sets.S_all").get(
+            "scans"
+        ),
+        600,
+    )
+    _check(
+        checks,
+        "evaluation_S_ref",
+        _mapping(scan_sets.get("S_ref"), "evaluation.scan_sets.S_ref").get(
+            "scans"
+        ),
+        primary.get("eligible"),
+    )
+    _check(
+        checks,
+        "evaluation_S_pose",
+        _mapping(scan_sets.get("S_pose"), "evaluation.scan_sets.S_pose").get(
+            "scans"
+        ),
+        primary.get("matched"),
+    )
+    diagnostics = _mapping(
+        cross_tab.get("raw_return_capability_diagnostics"),
+        "cross_tab.raw_return_capability_diagnostics",
+    )
+    _check(
+        checks,
+        "raw_strata_do_not_replace_S_ref",
+        diagnostics.get("may_replace_figure_11_denominator"),
+        False,
+    )
+    _check(
+        checks,
+        "raw_threshold_not_online_classifier",
+        diagnostics.get("online_classifier_uses_return_threshold"),
+        False,
+    )
+    raw_methodology = _mapping(
+        raw.get("methodology_alignment"),
+        "raw_observability.methodology_alignment",
+    )
+    _check(
+        checks,
+        "raw_input_is_three_dimensional",
+        str(raw_methodology.get("input_dimensionality", "")).startswith(
+            "3D decoded XYZ"
+        ),
+        True,
+    )
+    _check(
+        checks,
+        "stage_b_state_is_planar",
+        raw_methodology.get("stage_b_state"),
+        "planar target {x,y,yaw}; signed-x/FOV analysis is 2D",
+    )
+    raw_configuration = _mapping(
+        raw.get("configuration"), "raw_observability.configuration"
+    )
+    raw_extrinsics = _mapping(
+        raw_configuration.get("race_common_extrinsics"),
+        "raw_observability.configuration.race_common_extrinsics",
+    )
+    _check(
+        checks,
+        "raw_three_race_common_extrinsics",
+        sorted(raw_extrinsics),
+        [
+            "/luminar_front/points",
+            "/luminar_left/points",
+            "/luminar_right/points",
+        ],
+    )
+    raw_roi = _mapping(
+        raw_configuration.get("roi"),
+        "raw_observability.configuration.roi",
+    )
+    _check(
+        checks,
+        "raw_report_does_not_filter_at_three_points",
+        raw_roi.get("minimum_raw_return_points"),
+        1,
+    )
+    raw_timestamp = _mapping(
+        raw_configuration.get("timestamp_alignment"),
+        "raw_observability.configuration.timestamp_alignment",
+    )
+    _check(
+        checks,
+        "raw_stage_a_stamp_mode",
+        raw_timestamp.get("stage_a_stamp_mode"),
+        "scan_end",
+    )
+    raw_inputs = _mapping(raw.get("inputs"), "raw_observability.inputs")
+    external_raw = _mapping(
+        external_dataset.get("raw_bag"), "external raw_bag"
+    )
+    external_decoded = _mapping(
+        external_dataset.get("decoded_bag"), "external decoded_bag"
+    )
+    _check(
+        checks,
+        "raw_reference_bag_binding",
+        raw_inputs.get("raw_reference_bag"),
+        external_raw.get("path"),
+    )
+    _check(
+        checks,
+        "raw_decoded_bag_binding",
+        raw_inputs.get("decoded_perception_ws_bag"),
+        external_decoded.get("path"),
+    )
+    _check(
+        checks,
+        "raw_target_topic",
+        raw_inputs.get("target_topic"),
+        "/perception/tracked_objects",
+    )
+    _check(checks, "raw_target_id", raw_inputs.get("target_id"), 10)
+    raw_ge3 = _mapping(
+        _mapping(
+            _mapping(diagnostics.get("strata"), "raw strata").get("3"),
+            "raw strata >=3",
+        ).get("observable"),
+        "raw strata >=3 observable",
+    )
+    _at_least(checks, "raw_ge3_eligible_frames", raw_ge3.get("eligible"), 1)
+    _at_least(
+        checks,
+        "raw_ge3_conditional_recall",
+        raw_ge3.get("recall"),
+        CURRENT_RAW_GE3_CONDITIONAL_RECALL_THRESHOLD,
+    )
+
+    acceptance = _mapping(evaluation.get("acceptance"), "evaluation.acceptance")
+    evaluator_checks = _mapping(acceptance.get("checks"), "evaluation.acceptance.checks")
+    missing_comparison_checks = sorted(
+        FIGURE_11_COMPARISON_CHECKS - set(evaluator_checks)
+    )
+    _check(
+        checks,
+        "figure_11_comparison_check_set_complete",
+        missing_comparison_checks,
+        [],
+    )
+    _check(
+        checks,
+        "required_engineering_check_set_present",
+        CURRENT_REQUIRED_EVALUATOR_ENGINEERING_CHECKS.issubset(evaluator_checks),
+        True,
+    )
+    engineering_evaluator_checks: dict[str, Any] = {}
+    comparison_checks: dict[str, Any] = {}
+    figure_12_project_checks: dict[str, Any] = {}
+    for name, raw_check in evaluator_checks.items():
+        check = dict(_mapping(raw_check, f"evaluator check {name}"))
+        if name in FIGURE_11_COMPARISON_CHECKS:
+            check["engineering_gated"] = False
+            check["status"] = (
+                "PASS" if check.get("passed") is True else "COMPARISON_SHORTFALL"
+            )
+            comparison_checks[name] = check
+            continue
+        if name in FIGURE_12_NO_PAPER_HARD_THRESHOLD_CHECKS:
+            check["engineering_gated"] = False
+            check["status"] = "REPORTED_NO_PAPER_HARD_THRESHOLD"
+            check["legacy_project_threshold_only"] = True
+            figure_12_project_checks[name] = check
+            continue
+        check["engineering_gated"] = True
+        check["status"] = "PASS" if check.get("passed") is True else "FAIL"
+        engineering_evaluator_checks[name] = check
+        _check(checks, f"evaluator_{name}", check.get("passed"), True)
+    declared_failures = _sequence(
+        acceptance.get("failures"), "evaluation.acceptance.failures"
+    )
+    actual_failed = sorted(
+        name for name, check in evaluator_checks.items()
+        if isinstance(check, dict) and check.get("passed") is not True
+    )
+    _check(
+        checks,
+        "evaluator_failure_list_complete",
+        sorted(declared_failures),
+        actual_failed,
+    )
+
+    _check(checks, "manifest_schema", manifest.get("schema_version"), 1)
+    _check(
+        checks,
+        "manifest_artifact_kind",
+        manifest.get("artifact_kind"),
+        "stage_b_canonical_result_manifest",
+    )
+    _check(checks, "manifest_accepted", manifest.get("accepted"), True)
+    _check(checks, "manifest_failures", manifest.get("failures"), [])
+    _check(
+        checks,
+        "manifest_matches_live_bag",
+        manifest.get("_live_recomputed_match"),
+        True,
+    )
+    _check(
+        checks,
+        "manifest_layout",
+        _result_manifest_layout(manifest),
+        CURRENT_RESULT_LAYOUT,
+    )
+    result_bag = _mapping(
+        manifest.get("result_bag"), "result_manifest.result_bag"
+    )
+    _check(
+        checks,
+        "raw_stamp_source_result_binding",
+        str(Path(str(raw_inputs.get("stamp_source", ""))).resolve()),
+        result_bag.get("path"),
+    )
+    _check(
+        checks,
+        "manifest_requested_bag",
+        result_bag.get("path"),
+        manifest.get("_requested_result_bag_path"),
+    )
+    semantic = _mapping(
+        manifest.get("semantic_contract"),
+        "result_manifest.semantic_contract",
+    )
+    _check(checks, "manifest_frame_count", semantic.get("frame_count"), 600)
+    semantic_windows = _sequence(
+        semantic.get("windows"), "manifest windows"
+    )
+    _check(
+        checks,
+        "manifest_window_frame_counts",
+        [
+            window.get("frame_count")
+            for window in semantic_windows
+            if isinstance(window, dict)
+        ],
+        [120] * 5,
+    )
+    topic_counts = _mapping(
+        semantic.get("topic_counts"), "manifest topic counts"
+    )
+    _check(
+        checks,
+        "manifest_nine_complete_topics",
+        (len(topic_counts), sorted(topic_counts.values())),
+        (9, [600] * 9),
+    )
+    canonical_binding = _current_result_binding(manifest, "result_manifest")
+    for name in (
+        "evaluation",
+        "raw_observability",
+        "false_positive_proxy",
+        "dimension_sensitivity",
+        "wire_audit",
+        "motion_distortion",
+    ):
+        _check(
+            checks,
+            f"{name}_result_binding",
+            dict(_current_result_binding(evidence[name], name)),
+            dict(canonical_binding),
+        )
+
+    _check(checks, "capture_schema", capture.get("schema_version"), 1)
+    _check(
+        checks,
+        "capture_artifact_kind",
+        capture.get("artifact_kind"),
+        "stage_b_window_replay_capture_report",
+    )
+    _check(checks, "capture_accepted", capture.get("accepted"), True)
+    _check(checks, "capture_completed", capture.get("capture_completed"), True)
+    _check(
+        checks,
+        "capture_status",
+        capture.get("execution_status"),
+        "CAPTURE_COMPLETE",
+    )
+    _check(checks, "capture_pipeline", capture.get("pipeline"), "stage-b")
+    _check(
+        checks,
+        "capture_result_bag",
+        str(Path(str(capture.get("output_bag", ""))).resolve()),
+        result_bag.get("path"),
+    )
+    capture_windows = _sequence(capture.get("windows"), "capture.windows")
+    _check(checks, "capture_window_count", len(capture_windows), 5)
+    _check(
+        checks,
+        "capture_window_durations",
+        [
+            item.get("duration_s")
+            for item in capture_windows
+            if isinstance(item, dict)
+        ],
+        [12.0] * 5,
+    )
+    _check(
+        checks,
+        "capture_window_frame_counts",
+        [
+            item.get("expected_frames")
+            for item in capture_windows
+            if isinstance(item, dict)
+        ],
+        [120] * 5,
+    )
+    _check(
+        checks,
+        "capture_frozen_dataset_offsets",
+        [
+            item.get("decoded_offset_s")
+            for item in capture_windows
+            if isinstance(item, dict)
+        ],
+        list(
+            CURRENT_DATASET_CONTRACTS[dataset_id][
+                "capture_decoded_offsets_s"
+            ]
+        ),
+    )
+    capture_topics = _mapping(
+        capture.get("topic_counts"), "capture.topic_counts"
+    )
+    _check(
+        checks,
+        "capture_manifest_topic_counts",
+        {topic: capture_topics.get(topic) for topic in topic_counts},
+        dict(topic_counts),
+    )
+    capture_inputs = _mapping(capture.get("inputs"), "capture.inputs")
+    _check(
+        checks,
+        "capture_raw_path",
+        capture_inputs.get("raw_bag"),
+        external_raw.get("path"),
+    )
+    _check(
+        checks,
+        "capture_decoded_path",
+        capture_inputs.get("decoded_bag"),
+        external_decoded.get("path"),
+    )
+    runtime = _mapping(capture.get("runtime_binding"), "capture.runtime_binding")
+    stage_a_config = _mapping(
+        runtime.get("segmentation_config"), "capture segmentation config"
+    )
+    stage_b_config = _mapping(
+        runtime.get("vehicle_detection_config"), "capture vehicle config"
+    )
+    _check(
+        checks,
+        "capture_stage_a_config_matches_acceptance",
+        stage_a_config.get("sha256"),
+        stage_a_config_sha256,
+    )
+    _check(
+        checks,
+        "capture_stage_a_config_matches_live_source",
+        stage_a_config.get("sha256"),
+        tested_source_hashes.get("config/laguna_segmentation.yaml"),
+    )
+    _check(
+        checks,
+        "capture_stage_b_config_matches_live_source",
+        stage_b_config.get("sha256"),
+        tested_source_hashes.get("config/laguna_vehicle_detection.yaml"),
+    )
+    executables = _mapping(
+        _mapping(
+            runtime.get("runtime_package"), "capture runtime package"
+        ).get("executables"),
+        "capture runtime executables",
+    )
+    for executable_name in ("segmentation_node", "vehicle_detection_node"):
+        executable = _mapping(
+            executables.get(executable_name),
+            f"capture {executable_name}",
+        )
+        _check(
+            checks,
+            f"capture_{executable_name}_matches_fresh_test_binary",
+            executable.get("sha256")
+            in runtime_binary_hashes.get(executable_name, set()),
+            True,
+        )
+
+    _check(checks, "fp_schema", proxy.get("schema_version"), 2)
+    _check(checks, "fp_artifact_kind", proxy.get("artifact_kind"), "stage_b_false_positive_proxy_audit")
+    _check(checks, "fp_accepted", proxy.get("accepted"), True)
+    _check(checks, "fp_failures", proxy.get("failures"), [])
+    _check(checks, "fp_scope", proxy.get("verdict_scope"), "OPEN_WORLD_TARGET_ASSOCIATION_AUDIT")
+    proxy_config = _mapping(proxy.get("configuration"), "false_positive_proxy.configuration")
+    _check(checks, "fp_not_closed_world", proxy_config.get("assume_single_opponent_no_other_on_track_obstacle"), False)
+    _check(checks, "fp_cybertruck_declared", proxy_config.get("known_untracked_observation_vehicle_present"), True)
+    _check(checks, "fp_outside_target_unresolved", proxy_config.get("outside_id10_classification"), "unresolved")
+    _check(
+        checks,
+        "fp_unresolved_reason_is_cybertruck",
+        proxy_config.get("unresolved_reason"),
+        "known_untracked_observation_vehicle_present",
+    )
+    proxy_contract = _mapping(proxy.get("contract"), "false_positive_proxy.contract")
+    _check(checks, "fp_temporal_contract", proxy_contract.get("temporal_contract"), CURRENT_TEMPORAL_CONTRACT)
+    _check(checks, "fp_no_minimum_return_online_gate", proxy_contract.get("minimum_return_gate_added"), False)
+    _check(
+        checks,
+        "fp_online_classifier_unchanged",
+        proxy_contract.get("online_classifier_changed"),
+        False,
+    )
+    _check(
+        checks,
+        "fp_no_pcd_distance_gate",
+        proxy_contract.get("pcd_distance_gate_added"),
+        False,
+    )
+    _check(
+        checks,
+        "fp_no_height_gate",
+        proxy_contract.get("height_gate_added"),
+        False,
+    )
+    boundary_contract = _mapping(
+        proxy_contract.get("recording_boundary_array_contract"),
+        "false_positive_proxy.contract.recording_boundary_array_contract",
+    )
+    _check(
+        checks,
+        "fp_boundary_contract_maximum_count",
+        boundary_contract.get("maximum_count"),
+        CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_ARRAYS,
+    )
+    _check(
+        checks,
+        "fp_boundary_contract_maximum_time_gap_s",
+        boundary_contract.get("maximum_time_gap_s"),
+        CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S,
+    )
+    _check(
+        checks,
+        "fp_boundary_contract_not_vehicle_count_prior",
+        boundary_contract.get("vehicle_or_detection_count_prior"),
+        False,
+    )
+    proxy_reference = _mapping(
+        proxy.get("reference_integrity"),
+        "false_positive_proxy.reference_integrity",
+    )
+    boundary_arrays = _mapping(
+        proxy_reference.get("tracked_recording_boundary_arrays"),
+        "false_positive_proxy tracked recording-boundary arrays",
+    )
+    _check(
+        checks,
+        "fp_boundary_contract_enforced",
+        boundary_arrays.get("contract_enforced"),
+        True,
+    )
+    _check(
+        checks,
+        "fp_boundary_only_outside_capture_interval",
+        boundary_arrays.get(
+            "allowed_only_outside_transponder_capture_interval"
+        ),
+        True,
+    )
+    _check(
+        checks,
+        "fp_boundary_excluded_from_target_reference",
+        boundary_arrays.get("excluded_from_target_reference"),
+        True,
+    )
+    _check(
+        checks,
+        "fp_boundary_integrity_maximum_count",
+        boundary_arrays.get("maximum_allowed_count"),
+        CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_ARRAYS,
+    )
+    _check(
+        checks,
+        "fp_boundary_integrity_maximum_time_gap_s",
+        boundary_arrays.get("maximum_allowed_time_gap_s"),
+        CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S,
+    )
+    _at_most(
+        checks,
+        "fp_boundary_observed_count",
+        boundary_arrays.get("count"),
+        CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_ARRAYS,
+    )
+    _at_least(
+        checks,
+        "fp_boundary_observed_count_nonnegative",
+        boundary_arrays.get("count"),
+        0,
+    )
+    _at_most(
+        checks,
+        "fp_boundary_observed_leading_gap_s",
+        boundary_arrays.get("maximum_leading_gap_s"),
+        CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S,
+    )
+    _at_least(
+        checks,
+        "fp_boundary_observed_leading_gap_nonnegative",
+        boundary_arrays.get("maximum_leading_gap_s"),
+        0.0,
+    )
+    _at_most(
+        checks,
+        "fp_boundary_observed_trailing_gap_s",
+        boundary_arrays.get("maximum_trailing_gap_s"),
+        CURRENT_FP_MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S,
+    )
+    _at_least(
+        checks,
+        "fp_boundary_observed_trailing_gap_nonnegative",
+        boundary_arrays.get("maximum_trailing_gap_s"),
+        0.0,
+    )
+    boundary_count = boundary_arrays.get("count")
+    leading_count = boundary_arrays.get("leading_count")
+    trailing_count = boundary_arrays.get("trailing_count")
+    _check(
+        checks,
+        "fp_boundary_partition_complete",
+        (
+            leading_count + trailing_count
+            if (
+                isinstance(leading_count, int)
+                and not isinstance(leading_count, bool)
+                and isinstance(trailing_count, int)
+                and not isinstance(trailing_count, bool)
+            )
+            else None
+        ),
+        boundary_count,
+    )
+    proxy_integrity = _mapping(proxy.get("result_integrity"), "false_positive_proxy.result_integrity")
+    _check(checks, "fp_detection_frames", proxy_integrity.get("detection_frames"), 600)
+    _check(checks, "fp_exact_stamp_join", proxy_integrity.get("exact_stamp_multiset_join"), True)
+    _check(
+        checks,
+        "fp_integrity_temporal_contract",
+        proxy_integrity.get("temporal_contract"),
+        CURRENT_TEMPORAL_CONTRACT,
+    )
+    _check(
+        checks,
+        "fp_point_step",
+        proxy_integrity.get("detection_point_step_bytes"),
+        CURRENT_DETECTION_POINT_STEP,
+    )
+    _check(checks, "fp_wire_schema", proxy_integrity.get("wire_schema_validation"), "exact_explicit_contract")
+    proxy_rate = _mapping(
+        _mapping(proxy.get("nominal"), "false_positive_proxy.nominal").get("false_positive_proxy"),
+        "false_positive_proxy.nominal.false_positive_proxy",
+    )
+    _check(checks, "fp_semantic_rate_unavailable", proxy_rate.get("semantic_false_positive_rate_available"), False)
+    _check(checks, "fp_definite_count_not_claimed", proxy_rate.get("definite_detection_count"), None)
+    _check(checks, "fp_all_frame_denominator", proxy_rate.get("normalization_denominator_all_output_frames"), 600)
+
+    _check(checks, "wire_schema", wire.get("schema_version"), 1)
+    _check(checks, "wire_accepted", wire.get("accepted"), True)
+    _check(checks, "wire_failures", wire.get("failures"), [])
+    wire_temporal = _mapping(wire.get("temporal_contract"), "wire.temporal_contract")
+    _check(checks, "wire_temporal_contract", wire_temporal.get("name"), CURRENT_TEMPORAL_CONTRACT)
+    wire_expected = _mapping(wire.get("expected"), "wire.expected")
+    _check(checks, "wire_expected_frames", wire_expected.get("frames_per_topic"), 600)
+    _check(
+        checks,
+        "wire_point_step",
+        wire_expected.get("detection_point_step"),
+        CURRENT_DETECTION_POINT_STEP,
+    )
+    wire_topics = _mapping(wire.get("topics"), "wire.topics")
+    wire_detections = _mapping(wire_topics.get("detections"), "wire detections")
+    _check(checks, "wire_detection_frames", wire_detections.get("frames"), 600)
+    _check(
+        checks,
+        "wire_observed_point_steps",
+        wire_detections.get("point_steps"),
+        [{"value": CURRENT_DETECTION_POINT_STEP, "count": 600}],
+    )
+    _check(checks, "wire_no_cubes", _mapping(wire_topics.get("markers"), "wire markers").get("cube_any_action"), 0)
+
+    _check(checks, "dimension_schema", dimension.get("schema_version"), 1)
+    dimension_inputs = _mapping(
+        dimension.get("inputs"), "dimension.inputs"
+    )
+    _check(
+        checks,
+        "dimension_temporal_contract",
+        dimension_inputs.get("temporal_contract"),
+        CURRENT_TEMPORAL_CONTRACT,
+    )
+    dimension_method = _mapping(dimension.get("method"), "dimension.method")
+    _check(checks, "dimension_planar", dimension_method.get("planar_only"), True)
+    _check(checks, "dimension_post_nms", dimension_method.get("post_nms_input"), True)
+    reproduction = _mapping(dimension.get("nominal_online_reproduction"), "dimension nominal reproduction")
+    reproduction_threshold = _finite(reproduction.get("threshold_m"))
+    _at_least(
+        checks,
+        "dimension_reproduction_threshold_nonnegative",
+        reproduction_threshold,
+        0.0,
+    )
+    _at_most(
+        checks,
+        "dimension_online_reproduction",
+        reproduction.get("maximum_center_error_m"),
+        reproduction_threshold
+        if reproduction_threshold is not None
+        else -1.0,
+    )
+    _check(checks, "dimension_reference_inliers_reproduced", reproduction.get("reference_inlier_exact_matches"), reproduction.get("reference_inlier_checks"))
+    _check(checks, "dimension_variance_inliers_reproduced", reproduction.get("variance_inlier_exact_matches"), reproduction.get("variance_inlier_checks"))
+    _check(checks, "dimension_variants", sorted(_mapping(dimension.get("variants"), "dimension.variants")), sorted(EXPECTED_DIMENSION_VARIANTS))
+
+    _check(checks, "motion_schema", motion.get("schema_version"), 1)
+    _check(checks, "motion_artifact", motion.get("artifact"), "stage_b_motion_distortion_evidence")
+    _check(checks, "motion_planar", motion.get("planar_only"), True)
+    _check(checks, "motion_remains_advisory", motion.get("acceptance_gated"), False)
+    motion_summary = _mapping(motion.get("summary"), "motion.summary")
+    motion_alignment = _mapping(
+        motion.get("paper_alignment"), "motion.paper_alignment"
+    )
+    motion_binding = _mapping(
+        motion.get("evidence_binding"), "motion.evidence_binding"
+    )
+    _check(checks, "motion_scan_count", motion_summary.get("scan_count"), 600)
+    _check(
+        checks,
+        "motion_scan_header_temporal_contract",
+        motion_alignment.get("scan_header_temporal_contract"),
+        CURRENT_MOTION_STAGE_A_TEMPORAL_CONTRACT,
+    )
+    _check(
+        checks,
+        "motion_evidence_temporal_contract",
+        motion_binding.get("timestamp_alignment_mode"),
+        CURRENT_MOTION_STAGE_A_TEMPORAL_CONTRACT,
+    )
+    _check(
+        checks,
+        "motion_raw_stage_a_stamp_mode",
+        motion_binding.get("raw_observability_stage_a_stamp_mode"),
+        CURRENT_MOTION_STAGE_A_TEMPORAL_CONTRACT,
+    )
+    _check(
+        checks,
+        "motion_capture_interval_source",
+        motion_binding.get("capture_interval_source"),
+        CURRENT_FINITE_EMITTED_RAY_INTERVAL_SOURCE,
+    )
+    _check(
+        checks,
+        "motion_semantic_reference_rule",
+        motion_binding.get("semantic_reference_rule"),
+        "global_finite_emitted_ray_maximum",
+    )
+    for field in (
+        "result_binding_matches_evaluation",
+        "semantic_stamps_match_evaluation",
+        "S_ref_stamps_match_evaluation",
+        "all_S_ref_capture_intervals_complete",
+        "all_S_ref_semantic_stamps_match_contract",
+        "all_S_ref_semantic_stamps_are_global_maximum",
+    ):
+        _check(
+            checks,
+            f"motion_{field}",
+            motion_binding.get(field),
+            True,
+        )
+    _check(
+        checks,
+        "motion_semantic_stamps_not_midpoint",
+        motion_binding.get("all_S_ref_semantic_stamps_are_integer_midpoints"),
+        False,
+    )
+    _check(
+        checks,
+        "motion_evidence_frame_count",
+        motion_binding.get("frame_count"),
+        600,
+    )
+    _check(
+        checks,
+        "motion_S_ref_count",
+        motion_binding.get("S_ref_count"),
+        primary.get("eligible"),
+    )
+    _check(
+        checks,
+        "motion_summary_S_ref_count",
+        motion_summary.get("S_ref_scans"),
+        primary.get("eligible"),
+    )
+    _check(
+        checks,
+        "motion_reference_resolved_count",
+        motion_summary.get("reference_resolved_scans"),
+        primary.get("eligible"),
+    )
+    _check(
+        checks,
+        "motion_distribution_count",
+        motion_summary.get("motion_distribution_scans"),
+        primary.get("eligible"),
+    )
+    _check(
+        checks,
+        "motion_all_capture_intervals_valid",
+        motion_summary.get("all_S_ref_capture_intervals_valid"),
+        True,
+    )
+    _check(
+        checks,
+        "motion_all_endpoints_resolved",
+        motion_summary.get("all_S_ref_endpoint_interpolations_resolved"),
+        True,
+    )
+    _check(
+        checks,
+        "motion_unresolved_endpoint_scans",
+        motion_summary.get("scans_with_any_unresolved_endpoint"),
+        0,
+    )
+    _check(
+        checks,
+        "motion_endpoint_rejection_counts",
+        motion_summary.get("endpoint_rejection_counts"),
+        {},
+    )
+    _check(
+        checks,
+        "motion_reference_resolved_fraction",
+        motion_summary.get("reference_resolved_fraction_per_S_ref"),
+        1.0,
+    )
+    maximum_from_semantic = _mapping(
+        motion_binding.get("global_maximum_from_semantic_s"),
+        "motion global maximum from semantic distribution",
+    )
+    _check(
+        checks,
+        "motion_semantic_equals_global_maximum_count",
+        maximum_from_semantic.get("n"),
+        primary.get("eligible"),
+    )
+    for field in ("minimum", "maximum", "mean", "median", "p95"):
+        _check(
+            checks,
+            f"motion_semantic_equals_global_maximum_{field}",
+            maximum_from_semantic.get(field),
+            0.0,
+        )
+
+    _check(checks, "track_schema", track.get("schema_version"), 1)
+    _check(checks, "track_artifact", track.get("artifact_kind"), "stage_b_track_reference_audit")
+    _check(checks, "track_accepted", track.get("accepted"), True)
+    _check(checks, "track_failures", track.get("failures"), [])
+    track_provenance = _mapping(track.get("provenance"), "track.provenance")
+    _check(checks, "track_raw_path", _mapping(track_provenance.get("raw_bag"), "track raw bag").get("path"), _mapping(external_dataset.get("raw_bag"), "external raw bag").get("path"))
+    fixed_map = _mapping(track_provenance.get("fixed_map"), "track fixed_map")
+    _check(checks, "track_map_path", fixed_map.get("path"), EXPECTED_MAP_PATH)
+    _check(checks, "track_map_sha256", fixed_map.get("sha256"), EXPECTED_MAP_SHA256)
+    _check(checks, "track_map_point_count", fixed_map.get("point_count"), EXPECTED_MAP_POINT_COUNT)
+
+    comparison_shortfalls = sorted(
+        [
+            name for name, check in comparison_checks.items()
+            if check.get("passed") is not True
+        ]
+        + [f"missing:{name}" for name in missing_comparison_checks]
+    )
+    for check in checks.values():
+        check["status"] = "PASS" if check["passed"] else "FAIL"
+        check["engineering_gated"] = True
+    blocking = [name for name, check in checks.items() if not check["passed"]]
+    return {
+        "dataset_id": dataset_id,
+        "engineering_passed": not blocking,
+        "blocking_failures": blocking,
+        "engineering_checks": checks,
+        "evaluator_engineering_checks": engineering_evaluator_checks,
+        "conditional_recall_engineering_gate": {
+            "denominator": "S_ref with raw_roi_points >= 3",
+            "online_classifier_gate": False,
+            "may_replace_S_ref_section_v_denominator": False,
+            "threshold": CURRENT_RAW_GE3_CONDITIONAL_RECALL_THRESHOLD,
+            **dict(raw_ge3),
+            "passed": checks["raw_ge3_conditional_recall"]["passed"],
+        },
+        "section_v": {
+            "primary_denominator": "S_ref",
+            "primary": dict(primary),
+            "near_abs_x_le_40_m": evaluation.get("near_abs_x_le_40_m"),
+            "comparison_checks": comparison_checks,
+            "comparison_shortfalls": comparison_shortfalls,
+            "figure_12_project_checks": figure_12_project_checks,
+            "status": (
+                "COMPARISON_SHORTFALL"
+                if comparison_shortfalls
+                else "COMPARISON_ONLY_NO_REPRODUCTION_VERDICT"
+            ),
+        },
+        "result_binding": dict(canonical_binding),
+        "runtime_binding": {
+            "stage_a_config_sha256": stage_a_config.get("sha256"),
+            "stage_b_config_sha256": stage_b_config.get("sha256"),
+            "segmentation_node_sha256": _mapping(executables.get("segmentation_node"), "segmentation executable").get("sha256"),
+            "vehicle_detection_node_sha256": _mapping(executables.get("vehicle_detection_node"), "vehicle executable").get("sha256"),
+        },
+        "reports": {name: evidence[name] for name in required_reports},
+    }
+
+
+def assess_current_dual_dataset(
+    datasets: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    *,
+    replay_time: Mapping[str, Any],
+    test_evidence: Mapping[str, Any],
+    external_provenance: Mapping[str, Any],
+    tested_source: Mapping[str, Any],
+    stage_a_acceptance: Mapping[str, Any],
+    center_calibration: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Assess the explicit Laguna run1/run2 current Stage B contract."""
+
+    if set(datasets) != set(CURRENT_DATASET_IDS):
+        raise ValueError(
+            "current Stage B requires exactly run1 and run2: "
+            f"observed={sorted(datasets)}"
+        )
+    shared_checks: dict[str, dict[str, Any]] = {}
+    _check(shared_checks, "stage_a_schema", stage_a_acceptance.get("schema_version"), 3)
+    _check(shared_checks, "stage_a_stage", stage_a_acceptance.get("stage"), "A - Point Cloud Segmentation")
+    _check(shared_checks, "stage_a_accepted", stage_a_acceptance.get("accepted"), True)
+    _check(shared_checks, "stage_a_failures", stage_a_acceptance.get("failures"), [])
+    stage_a_datasets = _mapping(stage_a_acceptance.get("datasets"), "stage_a_acceptance.datasets")
+    _check(shared_checks, "stage_a_dataset_pair", sorted(stage_a_datasets), sorted(CURRENT_DATASET_IDS))
+    for dataset_id in CURRENT_DATASET_IDS:
+        _check(shared_checks, f"stage_a_{dataset_id}_accepted", _mapping(stage_a_datasets.get(dataset_id), f"stage_a {dataset_id}").get("accepted"), True)
+    _check(shared_checks, "stage_a_required_commit", stage_a_acceptance.get("_required_commit"), REQUIRED_STAGE_A_COMMIT)
+    _check(shared_checks, "stage_a_commit_is_ancestor", stage_a_acceptance.get("_required_commit_is_ancestor"), True)
+    stage_a_thresholds = _mapping(stage_a_acceptance.get("thresholds"), "stage_a_acceptance.thresholds")
+    _check(shared_checks, "stage_a_replay_frames_per_dataset", stage_a_thresholds.get("replay_frames_per_dataset"), 600)
+    _check(shared_checks, "stage_a_windows_per_dataset", stage_a_thresholds.get("windows_per_dataset"), 5)
+    _check(shared_checks, "stage_a_frames_per_window", stage_a_thresholds.get("frames_per_window"), 120)
+    stage_a_config_sha = _current_stage_a_config_sha256(stage_a_acceptance)
+    _check(shared_checks, "stage_a_canonical_config_sha256", len(str(stage_a_config_sha or "")), 64)
+
+    _check(shared_checks, "tested_source_live_recomputed", tested_source.get("_live_recomputed_match"), True)
+    _check(shared_checks, "tested_source_repository_head", tested_source.get("repository_head"), stage_a_acceptance.get("_repository_head"))
+    source_entries = _sequence(tested_source.get("files"), "tested_source.files")
+    source_hashes = {
+        item.get("path"): item.get("sha256")
+        for item in source_entries if isinstance(item, dict)
+    }
+    _check(shared_checks, "tested_source_stage_a_config_present", len(str(source_hashes.get("config/laguna_segmentation.yaml", ""))), 64)
+    _check(shared_checks, "tested_source_stage_b_config_present", len(str(source_hashes.get("config/laguna_vehicle_detection.yaml", ""))), 64)
+    target_cap = _mapping(tested_source.get("_online_target_count_cap"), "tested_source online target-count cap")
+    _check(shared_checks, "no_online_target_count_cap", target_cap.get("passed"), True)
+    _check(shared_checks, "scene_cardinality_not_algorithm_limit", target_cap.get("scene_cardinality_used_as_algorithm_limit"), False)
+
+    _check(shared_checks, "test_evidence_schema", test_evidence.get("schema_version"), 1)
+    _check(shared_checks, "test_evidence_artifact", test_evidence.get("artifact_kind"), "stage_b_test_evidence")
+    _check(shared_checks, "test_evidence_accepted", test_evidence.get("accepted"), True)
+    _check(shared_checks, "test_evidence_failures", test_evidence.get("failures"), [])
+    test_source = _mapping(test_evidence.get("tested_source"), "test_evidence.tested_source")
+    _check(shared_checks, "test_evidence_manifest_matches_live_source", test_source.get("manifest_sha256"), tested_source.get("manifest_sha256"))
+    build = _mapping(test_evidence.get("build_evidence"), "test_evidence.build_evidence")
+    _check(shared_checks, "test_binaries_exist", build.get("all_binaries_exist"), True)
+    _check(shared_checks, "test_binaries_fresh", build.get("all_binaries_fresh_vs_source"), True)
+    binary_hashes = {
+        name: _current_runtime_binary_hashes(test_evidence, name)
+        for name in ("segmentation_node", "vehicle_detection_node")
+    }
+    for name, hashes in binary_hashes.items():
+        _at_least(shared_checks, f"fresh_{name}_binary_hashes", len(hashes), 1)
+
+    _check(shared_checks, "replay_time_schema", replay_time.get("schema_version"), 1)
+    _check(shared_checks, "replay_time_artifact", replay_time.get("artifact_kind"), "stage_b_replay_time_audit")
+    _check(shared_checks, "replay_time_accepted", replay_time.get("accepted"), True)
+    _check(shared_checks, "replay_time_failures", replay_time.get("failures"), [])
+
+    _check(shared_checks, "external_provenance_schema", external_provenance.get("schema_version"), 1)
+    _check(shared_checks, "external_provenance_artifact", external_provenance.get("artifact_kind"), "stage_b_dual_dataset_external_provenance")
+    _check(shared_checks, "external_provenance_accepted", external_provenance.get("accepted"), True)
+    _check(shared_checks, "external_provenance_failures", external_provenance.get("failures"), [])
+    external_datasets = _mapping(external_provenance.get("datasets"), "external_provenance.datasets")
+    _check(shared_checks, "external_provenance_dataset_pair", sorted(external_datasets), sorted(CURRENT_DATASET_IDS))
+    for dataset_id in CURRENT_DATASET_IDS:
+        dataset_external = _mapping(external_datasets.get(dataset_id), f"external {dataset_id}")
+        _check(shared_checks, f"external_{dataset_id}_available", dataset_external.get("availability"), "AVAILABLE")
+        for artifact_name in ("raw_bag", "decoded_bag"):
+            artifact = _mapping(dataset_external.get(artifact_name), f"external {dataset_id} {artifact_name}")
+            _check(shared_checks, f"external_{dataset_id}_{artifact_name}_path_absolute", Path(str(artifact.get("path", ""))).is_absolute(), True)
+            _check(shared_checks, f"external_{dataset_id}_{artifact_name}_sha256", len(str(artifact.get("sha256", ""))), 64)
+            _at_least(shared_checks, f"external_{dataset_id}_{artifact_name}_size", artifact.get("size_bytes"), 1)
+    external_map = _mapping(external_provenance.get("fixed_map"), "external fixed_map")
+    _check(shared_checks, "external_map_path", external_map.get("path"), EXPECTED_MAP_PATH)
+    _check(shared_checks, "external_map_sha256", external_map.get("sha256"), EXPECTED_MAP_SHA256)
+    _check(
+        shared_checks,
+        "external_map_point_count",
+        external_map.get("point_count"),
+        EXPECTED_MAP_POINT_COUNT,
+    )
+    availability = _mapping(external_provenance.get("data_availability"), "external data_availability")
+    run4 = _mapping(availability.get("laguna_jul26_run4"), "run4 data availability")
+    run4_checks: dict[str, dict[str, Any]] = {}
+    _check(run4_checks, "status", run4.get("status"), "DATA_UNAVAILABLE")
+    _check(
+        run4_checks,
+        "acceptance_role",
+        run4.get("acceptance_role"),
+        "INFORMATIONAL_ONLY",
+    )
+    _check(
+        run4_checks,
+        "algorithm_verdict_contribution",
+        run4.get("algorithm_verdict_contribution"),
+        False,
+    )
+    for check in run4_checks.values():
+        check["status"] = "CONSISTENT" if check["passed"] else "INCONSISTENT"
+        check["engineering_gated"] = False
+
+    _check(shared_checks, "center_schema", center_calibration.get("schema_version"), 1)
+    _check(shared_checks, "center_artifact", center_calibration.get("artifact_kind"), "stage_b_center_calibration_development_cv")
+    center_inputs = _mapping(center_calibration.get("inputs"), "center_calibration.inputs")
+    _check(shared_checks, "center_development_inputs_verified", center_inputs.get("development_inputs_verified"), True)
+    center_scenarios = _mapping(center_inputs.get("scenarios"), "center_calibration.inputs.scenarios")
+    _check(shared_checks, "center_dataset_pair", sorted(center_scenarios), sorted(CURRENT_DATASET_IDS))
+    center_windows = _sequence(_mapping(center_calibration.get("fold_definition"), "center fold_definition").get("windows"), "center windows")
+    _check(shared_checks, "center_ten_whole_windows", (len(center_windows), [item.get("all_frames") for item in center_windows if isinstance(item, dict)]), (10, [120] * 10))
+
+    dataset_reports = {}
+    for dataset_id in CURRENT_DATASET_IDS:
+        dataset_reports[dataset_id] = _current_dataset_assessment(
+            dataset_id,
+            datasets[dataset_id],
+            tested_source_hashes=source_hashes,
+            stage_a_config_sha256=stage_a_config_sha,
+            external_dataset=_mapping(external_datasets.get(dataset_id), f"external {dataset_id}"),
+            runtime_binary_hashes=binary_hashes,
+        )
+        scenario = _mapping(center_scenarios.get(dataset_id), f"center scenario {dataset_id}")
+        _check(shared_checks, f"center_{dataset_id}_input_verified", scenario.get("input_contract_verified"), True)
+        _check(
+            shared_checks,
+            f"center_{dataset_id}_verification_mode",
+            scenario.get("verification_mode"),
+            "canonical_manifest_dataset_time_contract",
+        )
+        _check(shared_checks, f"center_{dataset_id}_dataset_identity", scenario.get("dataset_id"), dataset_id)
+        _check(shared_checks, f"center_{dataset_id}_temporal_contract", scenario.get("temporal_contract"), CURRENT_TEMPORAL_CONTRACT)
+        _check(shared_checks, f"center_{dataset_id}_result_binding", scenario.get("result_binding"), dataset_reports[dataset_id]["result_binding"])
+
+    runtime_fields = (
+        "stage_a_config_sha256",
+        "stage_b_config_sha256",
+        "segmentation_node_sha256",
+        "vehicle_detection_node_sha256",
+    )
+    for field in runtime_fields:
+        _check(
+            shared_checks,
+            f"cross_dataset_{field}",
+            dataset_reports[CURRENT_DATASET_IDS[0]]["runtime_binding"][field],
+            dataset_reports[CURRENT_DATASET_IDS[1]]["runtime_binding"][field],
+        )
+
+    for check in shared_checks.values():
+        check["status"] = "PASS" if check["passed"] else "FAIL"
+        check["engineering_gated"] = True
+    blocking_failures = [
+        f"shared:{name}" for name, check in shared_checks.items()
+        if not check["passed"]
+    ]
+    for dataset_id, dataset_report in dataset_reports.items():
+        blocking_failures.extend(
+            f"{dataset_id}:{name}"
+            for name in dataset_report["blocking_failures"]
+        )
+    comparison_shortfalls = {
+        dataset_id: report["section_v"]["comparison_shortfalls"]
+        for dataset_id, report in dataset_reports.items()
+        if report["section_v"]["comparison_shortfalls"]
+    }
+    engineering_passed = not blocking_failures
+    section_v_verdict = (
+        "COMPARISON_SHORTFALL"
+        if comparison_shortfalls
+        else "NOT_OBSERVABLE"
+    )
+    return {
+        "schema_version": 3,
+        "artifact_kind": "stage_b_dual_dataset_combined_acceptance",
+        "stage": "B - Vehicle Detection and Pose Estimation",
+        "contract_mode": "laguna_jul26_run1_run2_current_v1",
+        "engineering_verdict": "PASS" if engineering_passed else "FAIL",
+        "engineering_checkpoint_passed": engineering_passed,
+        "engineering_accepted": engineering_passed,
+        "commit_allowed": engineering_passed,
+        "section_v_verdict": section_v_verdict,
+        "section_v_reproduced": False,
+        "final_pipeline_acceptance_passed": False,
+        "blocking_failures": blocking_failures,
+        "comparison_shortfalls": comparison_shortfalls,
+        "verdict_contract": {
+            "raw_ge3_conditional_recall_is_engineering_gate": True,
+            "raw_ge3_threshold": CURRENT_RAW_GE3_CONDITIONAL_RECALL_THRESHOLD,
+            "S_ref_overall_and_near_remain_section_v_comparisons": True,
+            "comparison_shortfall_is_not_relabelled_as_pass": True,
+            "conditional_gate_does_not_create_online_minimum_return_gate": True,
+            "online_target_count_cap_applied": False,
+            "scene_vehicle_count_used_as_algorithm_limit": False,
+            "cybertruck_has_ground_truth": False,
+            "semantic_false_positive_probability_established": False,
+        },
+        "shared_evidence": {
+            "passed": all(check["passed"] for check in shared_checks.values()),
+            "checks": shared_checks,
+            "stage_a_acceptance": stage_a_acceptance,
+            "tested_source": tested_source,
+            "test_evidence": test_evidence,
+            "replay_time": replay_time,
+            "center_calibration": center_calibration,
+            "external_provenance": external_provenance,
+        },
+        "datasets": dataset_reports,
+        "data_availability": {
+            "laguna_jul26_run4": {
+                **dict(run4),
+                "contract_checks": run4_checks,
+                "acceptance_gated": False,
+                "algorithm_pass": None,
+                "algorithm_fail": None,
+            }
+        },
+    }
 
 
 def assess(
@@ -6131,6 +7449,34 @@ def assess(
     }
 
 
+_DATASET_CLI_FIELDS = (
+    "evaluation",
+    "raw_observability",
+    "false_positive_proxy",
+    "dimension_sensitivity",
+    "wire_audit",
+    "motion_distortion",
+    "track_reference",
+    "capture_report",
+    "result_bag",
+    "result_manifest",
+)
+
+
+def _add_dataset_arguments(
+    parser: argparse.ArgumentParser, prefix: str | None
+) -> None:
+    for field in _DATASET_CLI_FIELDS:
+        option_name = field.replace("_", "-")
+        option = (
+            f"--{prefix}-{option_name}"
+            if prefix is not None
+            else f"--{option_name}"
+        )
+        destination = f"{prefix}_{field}" if prefix is not None else field
+        parser.add_argument(option, dest=destination, type=Path)
+
+
 def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -6138,19 +7484,20 @@ def argument_parser() -> argparse.ArgumentParser:
             "and raw-return observability."
         )
     )
-    parser.add_argument("--evaluation", type=Path, required=True)
-    parser.add_argument("--raw-observability", type=Path, required=True)
-    parser.add_argument("--false-positive-proxy", type=Path, required=True)
-    parser.add_argument("--dimension-sensitivity", type=Path, required=True)
-    parser.add_argument("--wire-audit", type=Path, required=True)
-    parser.add_argument("--motion-distortion", type=Path, required=True)
+    parser.add_argument(
+        "--current-dual-dataset-contract",
+        action="store_true",
+        help=(
+            "require explicit Laguna Jul26 run1/run2 evidence sets under "
+            "the current 5x120, 84-byte scan-end-offset-v1 contract"
+        ),
+    )
+    _add_dataset_arguments(parser, None)
+    _add_dataset_arguments(parser, "run1")
+    _add_dataset_arguments(parser, "run2")
     parser.add_argument("--replay-time", type=Path, required=True)
-    parser.add_argument("--track-reference", type=Path, required=True)
     parser.add_argument("--test-evidence", type=Path, required=True)
-    parser.add_argument("--capture-report", type=Path, required=True)
     parser.add_argument("--center-calibration", type=Path, required=True)
-    parser.add_argument("--result-bag", type=Path, required=True)
-    parser.add_argument("--result-manifest", type=Path, required=True)
     parser.add_argument("--stage-a-acceptance", type=Path, required=True)
     parser.add_argument(
         "--external-provenance",
@@ -6168,22 +7515,105 @@ def argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _dataset_arguments(
+    arguments: argparse.Namespace, prefix: str | None
+) -> dict[str, Path | None]:
+    return {
+        field: getattr(
+            arguments,
+            f"{prefix}_{field}" if prefix is not None else field,
+        )
+        for field in _DATASET_CLI_FIELDS
+    }
+
+
+def _validate_contract_arguments(arguments: argparse.Namespace) -> None:
+    legacy = _dataset_arguments(arguments, None)
+    current = {
+        prefix: _dataset_arguments(arguments, prefix)
+        for prefix in ("run1", "run2")
+    }
+    if arguments.current_dual_dataset_contract:
+        legacy_supplied = sorted(
+            name for name, value in legacy.items() if value is not None
+        )
+        missing = {
+            prefix: sorted(
+                name for name, value in values.items() if value is None
+            )
+            for prefix, values in current.items()
+        }
+        missing = {
+            prefix: names for prefix, names in missing.items() if names
+        }
+        if legacy_supplied or missing:
+            raise ValueError(
+                "current dual-dataset mode requires only complete explicit "
+                "--run1-* and --run2-* sets: "
+                f"legacy_supplied={legacy_supplied}, missing={missing}"
+            )
+        return
+
+    current_supplied = sorted(
+        f"{prefix}.{name}"
+        for prefix, values in current.items()
+        for name, value in values.items()
+        if value is not None
+    )
+    missing_legacy = sorted(
+        name for name, value in legacy.items() if value is None
+    )
+    if current_supplied or missing_legacy:
+        raise ValueError(
+            "legacy mode requires the complete unsuffixed evidence set and "
+            "does not accept --run1-* or --run2-* arguments: "
+            f"current_supplied={current_supplied}, "
+            f"missing_legacy={missing_legacy}"
+        )
+
+
 def _input_paths(arguments: argparse.Namespace) -> Iterable[Path]:
-    yield arguments.evaluation
-    yield arguments.raw_observability
-    yield arguments.false_positive_proxy
-    yield arguments.dimension_sensitivity
-    yield arguments.wire_audit
-    yield arguments.motion_distortion
+    _validate_contract_arguments(arguments)
+    prefixes: tuple[str | None, ...] = (
+        ("run1", "run2")
+        if arguments.current_dual_dataset_contract
+        else (None,)
+    )
+    for prefix in prefixes:
+        values = _dataset_arguments(arguments, prefix)
+        for field in _DATASET_CLI_FIELDS:
+            if field == "result_bag":
+                continue
+            path = values[field]
+            if path is None:
+                raise ValueError(f"missing {prefix or 'legacy'}.{field}")
+            yield path
     yield arguments.replay_time
-    yield arguments.track_reference
     yield arguments.test_evidence
-    yield arguments.capture_report
     yield arguments.center_calibration
-    yield arguments.result_manifest
     yield arguments.stage_a_acceptance
     yield arguments.external_provenance
     yield arguments.tested_source
+
+
+def _live_bound_result_manifest(
+    supplied: Mapping[str, Any], result_bag: Path
+) -> dict[str, Any]:
+    enriched = dict(supplied)
+    (
+        expected_frames,
+        expected_windows,
+        expected_frames_per_window,
+    ) = _result_manifest_layout(supplied)
+    live = build_result_manifest(
+        result_bag,
+        expected_frames=expected_frames,
+        expected_windows=expected_windows,
+        expected_frames_per_window=expected_frames_per_window,
+    )
+    enriched["_live_recomputed_match"] = supplied == live
+    enriched["_requested_result_bag_path"] = str(result_bag.resolve())
+    return enriched
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -6192,45 +7622,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         paths = list(_input_paths(arguments))
         loaded = {path: load_report(path) for path in paths}
         repository = Path(__file__).resolve().parents[1]
-        supplied_result_manifest = dict(loaded[arguments.result_manifest])
-        (
-            expected_frames,
-            expected_windows,
-            expected_frames_per_window,
-        ) = _result_manifest_layout(supplied_result_manifest)
-        live_result_manifest = build_result_manifest(
-            arguments.result_bag,
-            expected_frames=expected_frames,
-            expected_windows=expected_windows,
-            expected_frames_per_window=expected_frames_per_window,
-        )
-        supplied_result_manifest["_live_recomputed_match"] = (
-            loaded[arguments.result_manifest] == live_result_manifest
-        )
-        supplied_result_manifest["_requested_result_bag_path"] = str(
-            arguments.result_bag.resolve()
-        )
-
-        supplied_capture_report = dict(loaded[arguments.capture_report])
-        supplied_center_calibration = dict(
-            loaded[arguments.center_calibration]
-        )
-        supplied_capture_report["_file_identity"] = evidence_file_identity(
-            arguments.capture_report
-        )
-        launch_log_path, launch_log_evidence = (
-            _capture_launch_log_evidence(supplied_capture_report)
-        )
-        supplied_capture_report["_launch_log_evidence"] = (
-            launch_log_evidence
-        )
-        supplied_center_calibration["_file_identity"] = (
-            evidence_file_identity(arguments.center_calibration)
-        )
-        supplied_center_calibration[
-            "_live_vehicle_detection_config"
-        ] = _vehicle_detection_config_evidence(repository)
-
         supplied_tested_source = dict(loaded[arguments.tested_source])
         live_tested_source = audit_tested_source(repository)
         supplied_tested_source["_live_recomputed_match"] = (
@@ -6243,25 +7634,109 @@ def main(argv: Sequence[str] | None = None) -> int:
         supplied_stage_a["_required_commit_is_ancestor"] = _git_is_ancestor(
             repository, REQUIRED_STAGE_A_COMMIT, repository_head
         )
+        supplied_stage_a["_repository_head"] = repository_head
 
-        report = assess(
-            loaded[arguments.evaluation],
-            loaded[arguments.raw_observability],
-            loaded[arguments.false_positive_proxy],
-            loaded[arguments.dimension_sensitivity],
-            loaded[arguments.wire_audit],
-            loaded[arguments.motion_distortion],
-            loaded[arguments.replay_time],
-            loaded[arguments.track_reference],
-            loaded[arguments.test_evidence],
-            loaded[arguments.external_provenance],
-            supplied_tested_source,
-            supplied_result_manifest,
-            supplied_stage_a,
-            supplied_capture_report,
-            supplied_center_calibration,
-        )
-        evidence_paths = [*paths, launch_log_path]
+        if arguments.current_dual_dataset_contract:
+            supplied_tested_source["_online_target_count_cap"] = (
+                audit_online_target_count_cap(repository)
+            )
+            datasets: dict[
+                str, dict[str, Mapping[str, Any]]
+            ] = {}
+            for dataset_id, prefix in zip(
+                CURRENT_DATASET_IDS, ("run1", "run2"), strict=True
+            ):
+                values = _dataset_arguments(arguments, prefix)
+                required_values = {
+                    name: value
+                    for name, value in values.items()
+                    if value is not None
+                }
+                result_manifest_path = required_values["result_manifest"]
+                result_bag_path = required_values["result_bag"]
+                result_manifest = _live_bound_result_manifest(
+                    loaded[result_manifest_path], result_bag_path
+                )
+                datasets[dataset_id] = {
+                    "evaluation": loaded[required_values["evaluation"]],
+                    "raw_observability": loaded[
+                        required_values["raw_observability"]
+                    ],
+                    "false_positive_proxy": loaded[
+                        required_values["false_positive_proxy"]
+                    ],
+                    "dimension_sensitivity": loaded[
+                        required_values["dimension_sensitivity"]
+                    ],
+                    "wire_audit": loaded[required_values["wire_audit"]],
+                    "motion_distortion": loaded[
+                        required_values["motion_distortion"]
+                    ],
+                    "track_reference": loaded[
+                        required_values["track_reference"]
+                    ],
+                    "capture_report": loaded[
+                        required_values["capture_report"]
+                    ],
+                    "result_manifest": result_manifest,
+                }
+            report = assess_current_dual_dataset(
+                datasets,
+                replay_time=loaded[arguments.replay_time],
+                test_evidence=loaded[arguments.test_evidence],
+                external_provenance=loaded[
+                    arguments.external_provenance
+                ],
+                tested_source=supplied_tested_source,
+                stage_a_acceptance=supplied_stage_a,
+                center_calibration=loaded[arguments.center_calibration],
+            )
+            evidence_paths = paths
+        else:
+            legacy_values = _dataset_arguments(arguments, None)
+            supplied_result_manifest = _live_bound_result_manifest(
+                loaded[legacy_values["result_manifest"]],
+                legacy_values["result_bag"],
+            )
+            supplied_capture_report = dict(
+                loaded[legacy_values["capture_report"]]
+            )
+            supplied_capture_report["_file_identity"] = (
+                evidence_file_identity(legacy_values["capture_report"])
+            )
+            launch_log_path, launch_log_evidence = (
+                _capture_launch_log_evidence(supplied_capture_report)
+            )
+            supplied_capture_report["_launch_log_evidence"] = (
+                launch_log_evidence
+            )
+            supplied_center_calibration = dict(
+                loaded[arguments.center_calibration]
+            )
+            supplied_center_calibration["_file_identity"] = (
+                evidence_file_identity(arguments.center_calibration)
+            )
+            supplied_center_calibration[
+                "_live_vehicle_detection_config"
+            ] = _vehicle_detection_config_evidence(repository)
+            report = assess(
+                loaded[legacy_values["evaluation"]],
+                loaded[legacy_values["raw_observability"]],
+                loaded[legacy_values["false_positive_proxy"]],
+                loaded[legacy_values["dimension_sensitivity"]],
+                loaded[legacy_values["wire_audit"]],
+                loaded[legacy_values["motion_distortion"]],
+                loaded[arguments.replay_time],
+                loaded[legacy_values["track_reference"]],
+                loaded[arguments.test_evidence],
+                loaded[arguments.external_provenance],
+                supplied_tested_source,
+                supplied_result_manifest,
+                supplied_stage_a,
+                supplied_capture_report,
+                supplied_center_calibration,
+            )
+            evidence_paths = [*paths, launch_log_path]
         report["evidence_files"] = [
             {
                 "path": str(path.resolve()),

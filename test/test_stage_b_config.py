@@ -10,6 +10,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPOSITORY_ROOT / "config" / "laguna_vehicle_detection.yaml"
 LAUNCH_PATH = REPOSITORY_ROOT / "launch" / "laguna_detection.launch.py"
 NODE_PATH = REPOSITORY_ROOT / "src" / "vehicle_detection_node.cpp"
+ESTIMATOR_PATH = REPOSITORY_ROOT / "src" / "vehicle_pose_estimator.cpp"
+ESTIMATOR_HEADER_PATH = (
+    REPOSITORY_ROOT / "include" / "lidar_detection" /
+    "vehicle_pose_estimator.hpp"
+)
 EXACT_MAP_PATH = (
     "/media/roar/data1/rosbags/Laguna/maps/"
     "laguna26_master_consistent.pcd"
@@ -142,6 +147,66 @@ def test_vehicle_pose_estimator_is_planar(parameters, node_source):
         "estimator.robust_size_hard_cap_scale",
     }.issubset(declared)
     assert '"robust_size_quantile_method", "linear"' in node_source
+
+
+def test_laguna_operating_range_gate_is_radial_early_and_auditable(
+    parameters, node_source
+):
+    estimator = parameters["estimator"]
+    assert estimator["maximum_operating_range_m"] == pytest.approx(100.0)
+    assert (
+        "estimator.maximum_operating_range_m"
+        in _declared_cpp_parameters(node_source)
+    )
+    assert '"operating_range_gate_origin"' in node_source
+    assert '"laguna_adapter_not_paper_native"' in node_source
+    assert '"raw_cluster_xy_centroid_radial_symmetric"' in node_source
+    assert '"rejected_operating_range_frame"' in node_source
+    assert '"rejected_operating_range_total"' in node_source
+    assert (
+        "estimator_config_.maximum_operating_range_m};" in node_source
+    )
+
+    estimator_source = ESTIMATOR_PATH.read_text(encoding="utf-8")
+    estimator_header = ESTIMATOR_HEADER_PATH.read_text(encoding="utf-8")
+    estimate_source = estimator_source.split(
+        "VehiclePoseEstimator::estimate", maxsplit=1
+    )[1]
+    centroid_position = estimate_source.index(
+        "std::hypot(centroid.x, centroid.y)"
+    )
+    range_position = estimate_source.index(
+        "centroid_range_m > config_.maximum_operating_range_m"
+    )
+    track_position = estimate_source.index("track_surface_->project")
+    mbr_position = estimate_source.index(
+        "const auto observed = minimum_bounding_rectangle"
+    )
+    variance_position = estimate_source.index(
+        "variance_minimizing_heading"
+    )
+    assert (
+        centroid_position < range_position < track_position <
+        mbr_position < variance_position
+    )
+    assert "rejected_operating_range" in estimator_header
+    assert "!track.valid || !track.inside" in estimate_source
+    assert "observed.width > config_.vehicle_width_m" not in estimate_source
+
+    # A radial operating envelope must never become a front/rear quota or a
+    # shortcut that limits how many simultaneously valid vehicles survive.
+    forbidden_count_keys = (
+        "maximum_detections",
+        "max_detection_count",
+        "maximum_targets",
+        "target_count_cap",
+        "top_n",
+    )
+    assert not any(
+        forbidden in key.lower()
+        for key in _nested_keys(parameters)
+        for forbidden in forbidden_count_keys
+    )
 
 
 def test_duplicate_suppression_is_planar_and_ground_truth_free(

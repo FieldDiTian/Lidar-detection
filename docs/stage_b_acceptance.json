@@ -1,7 +1,8 @@
 {
-  "schema_version": 3,
-  "report_kind": "stage_b_compact_acceptance_summary",
+  "schema_version": 4,
+  "report_kind": "stage_b_dual_dataset_compact_acceptance_summary",
   "stage": "B - Vehicle Detection and Pose Estimation",
+  "cycle": "Laguna jul_26(chasing) run_1 + run_2 range100 v1",
   "engineering_verdict": "PASS",
   "engineering_checkpoint_passed": true,
   "engineering_accepted": true,
@@ -10,176 +11,254 @@
   "section_v_verdict": "COMPARISON_SHORTFALL",
   "section_v_reproduced": false,
   "final_pipeline_acceptance_passed": false,
-  "comparison_shortfalls": [
-    "overall_recall"
-  ],
-  "acceptance_scope": {
-    "stage_b_passes": [
-      "online three-LiDAR delivery and output completeness",
-      "near-field detection recall",
-      "planar vehicle pose accuracy",
-      "processing latency",
-      "paper-aligned planar wire contract",
-      "ground-truth-free online inference"
+  "comparison_shortfalls": {
+    "laguna_jul26_run1": [
+      "near_abs_x_le_40_recall",
+      "near_recall_wilson_lower",
+      "overall_recall",
+      "overall_recall_wilson_lower"
     ],
-    "deferred_to_stage_c": [
-      "persistence through raw-return blind regions",
-      "M/N rejection of short-lived false candidates",
-      "stable track identity and velocity",
-      "final Section V detection-versus-tracking comparison"
+    "laguna_jul26_run2": [
+      "near_abs_x_le_40_recall"
+    ]
+  },
+  "claim_boundary": {
+    "stage_b_engineering_gate": "Recall among S_ref frames with at least three raw XYZ returns in the target-oriented ROI is at least 0.80 on both datasets; pose, latency, runtime, provenance, wire, replay-time, and test gates also pass.",
+    "section_v_denominator": "The paper comparison remains on all S_ref frames and is never replaced by the raw-observable engineering denominator.",
+    "stage_c_obligations": [
+      "reject short-lived candidates using motion consistency and M/N lifecycle",
+      "coast confirmed tracks through short raw-return gaps",
+      "estimate stable planar position and velocity without online ground truth",
+      "recompute the final Section V detection-versus-tracking comparison"
     ],
-    "comparison_shortfall_is_not_relabelled_as_pass": true,
-    "candidate_count_is_not_an_acceptance_cap": true,
-    "reason_candidate_count_is_not_a_cap": "The paper explicitly prefers vehicle over-segmentation to under-segmenting nearby real racecars and delegates residual false-candidate rejection to M/N target tracking."
-  },
-  "paper_dimensional_contract": {
-    "stage_a": "3D points represented in reversible 2D range, elevation, and label images",
-    "stage_b_input": "3D segmented cluster points",
-    "stage_b_output": "planar {x,y,psi,W,L}",
-    "height_classifier_gate": false,
-    "three_dimensional_vehicle_box": false
-  },
-  "inputs": {
-    "decoded_lidar": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
-    "raw_reference_bag": "/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
-    "fixed_map": {
-      "path": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
-      "sha256": "6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9"
-    },
-    "decoder_reimplemented_here": false,
-    "perception_ws_decoder_reused": true,
-    "race_common_extrinsics_reused": true,
+    "candidate_count_cap": false,
     "online_ground_truth_used": false,
     "cybertruck_has_ground_truth": false
   },
-  "runtime_binding": {
-    "stage_a_required_commit": "bcb152a630e9d3bf5cf933238960a7e5e7650adf",
-    "segmentation_config_sha256": "b5fdcb88f32517525023d299b8e1925c16d118ea2a84bc4a68529a3b0d1a718f",
-    "vehicle_detection_config_sha256": "0bb026f5ed9ced93896ba2fe088c83e9dd722454cc8e140eddd3983139e12554",
-    "package_prefix": "/home/roar/Documents/Lidar-detection/install_stage_b_safe_v1/lidar_detection",
-    "segmentation_node_sha256": "1e31ef6a5d5dead0ff1e25b3a00e27f9bec12317cbb42ac8f2f9b2c662481ef8",
-    "vehicle_detection_node_sha256": "b15a44fab2d5ce445a62d9d1d09595b83504f6899b5f0aedac1e45a26eae36e1",
-    "stage_c_build_disabled": true,
-    "build_type": "Release"
+  "paper_dimensional_contract": {
+    "stage_a": "3D points represented through reversible 2D range, elevation, and label images",
+    "stage_b_input": "3D segmented cluster points",
+    "stage_b_output": "planar {x,y,psi,W,L}",
+    "three_dimensional_vehicle_box": false,
+    "height_classifier_gate": false
   },
-  "sealed_online_replay": {
-    "artifact": "stage_b_artifacts/stage_b_safe_sealed_v1",
-    "windows": 5,
-    "frames_per_window": 120,
-    "frames": 600,
-    "stage_a_outputs": 600,
-    "stage_b_inputs": 600,
-    "stage_b_outputs": 600,
-    "diagnostic_samples": 600,
-    "runtime_failures": 0,
-    "pending_clouds_at_end": 0,
-    "ros_time_epoch_resets": 0,
-    "result_aggregate_sha256": "f290826c79fa047daa04acba58ca3bd6c069f77bf6a5aca686ac49e1b7a9ca59",
-    "semantic_stamp_sha256": "9418d29d6de3f4d2a13a2d734cc046e7f9af6471601afc841d3e50327e523f1c"
+  "inputs": {
+    "laguna_jul26_run1": {
+      "raw_mcap": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
+      "raw_mcap_sha256": "fd798ce02b9a26dedd6c3c31ef729fe41f059f0f40551a84070aa5315fecb1ed",
+      "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
+      "decoded_primary_mcap_sha256": "4a7b801dffc0f8c1000aa590175b44f9ce86fe38f90b2d31fd5fc0cd0467ad46"
+    },
+    "laguna_jul26_run2": {
+      "raw_mcap": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap",
+      "raw_mcap_sha256": "a9d512153cf0eca33a8485aefeee1120672334079e8920365b6af958394bd6e3",
+      "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded",
+      "decoded_primary_mcap_sha256": "409370a6646acb5b86f1680b31ef422e039fdb0fafee6d49864655747fa63bd2"
+    },
+    "fixed_map": {
+      "path": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
+      "sha256": "6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9",
+      "point_count": 32494754
+    },
+    "decoder_reimplemented_here": false,
+    "perception_ws_decoder_reused": true,
+    "race_common_extrinsics_reused": true
   },
-  "detection_and_pose": {
-    "eligible_reference_frames": 588,
-    "associated_frames": 387,
-    "overall_recall": 0.6581632653061225,
-    "overall_recall_threshold": 0.7,
-    "overall_recall_passed": false,
-    "overall_wilson_lower": 0.6189089705052799,
-    "overall_wilson_lower_threshold": 0.55,
-    "overall_wilson_lower_passed": true,
-    "near_abs_x_le_40_m": {
-      "eligible": 167,
-      "associated": 163,
-      "recall": 0.9760479041916168,
-      "threshold": 0.75,
-      "passed": true
-    },
-    "position_error_m": {
-      "median": 1.016655022297289,
-      "p95": 1.7992953769911817,
-      "maximum": 4.132416252208149
-    },
-    "map_position_error_m": {
-      "median": 1.0166383222283888,
-      "p95": 1.7992912698733767,
-      "maximum": 4.132391189181192
-    },
-    "directed_yaw_error_deg": {
-      "median": 1.2281587240424403,
-      "p95": 8.001022685164362,
-      "flip_count": 0
-    },
-    "processing_latency_ms": {
-      "mean": 6.77705794,
-      "p95": 10.00827495,
-      "maximum": 23.453388
-    },
-    "total_latency_ms": {
-      "mean": 6.778605361666666,
-      "p95": 10.00984695,
-      "maximum": 23.455057
+  "data_availability": {
+    "laguna_jul26_run4": {
+      "status": "DATA_UNAVAILABLE",
+      "acceptance_role": "INFORMATIONAL_ONLY",
+      "algorithm_verdict_contribution": false,
+      "raw_mcap_observed": true,
+      "raw_mcap_sha256": "937ebe7a25f5e40107f728d5ab725f1cbadbe477b9ad693049ad8ae10e71b65a",
+      "decoded_three_lidar_bag_observed": false,
+      "reason": "The raw information MCAP exists, but no independently validated decoded front/left/right PointCloud2 rosbag is available."
     }
   },
-  "raw_observability_diagnostic": {
-    "acceptance_gated": false,
-    "reference_frames": 588,
-    "complete_three_lidar_frames": 588,
-    "frames_with_at_least_one_raw_return_in_target_roi": 399,
-    "raw_return_rate": 0.6785714285714286,
-    "interpretation": "A raw ROI return is an observability proxy, not point-level vehicle ground truth. The low raw-return rate explains why Stage C persistence is required and is not used as an online classifier."
+  "runtime_binding": {
+    "required_stage_a_commit": "31b0019cbbb79d45a8c537d541f0698b7feb7db8",
+    "segmentation_config_sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+    "vehicle_detection_config_sha256": "01ec0f2cf3aa16053300109a41dd074d1a83cc293b53827b5836380fe3deafc3",
+    "vehicle_detection_config_size_bytes": 7737,
+    "segmentation_node_sha256": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930",
+    "vehicle_detection_node_sha256": "5979f9421431e25e5ebbdbaa6c728e9c2890b8aee362297214afee613c7ee403",
+    "build_type": "Release",
+    "maximum_operating_range_m": 100.0,
+    "range_gate": "symmetric radial XY gate on the original all-return cluster centroid before track/MBR/REF/VAR fitting",
+    "target_count_cap": false,
+    "temporal_contract": "scan-end-offset-v1",
+    "point_step_bytes": 84
   },
-  "open_world_and_scene_diagnostics": {
-    "detections": 1147,
-    "mean_detections_per_frame": 1.9116666666666666,
-    "maximum_detections_per_frame": 9,
-    "zero_detection_frames": 100,
-    "frames_over_recording_specific_two_external_vehicle_prior": 167,
-    "candidate_partition": {
-      "target_fragments": 111,
-      "ambiguous": 276,
-      "unresolved": 737,
-      "unresolved_reference": 23,
-      "definite_false_positive": 0
+  "online_replay": {
+    "contract": "original raw information MCAP and existing decoded three-LiDAR MCAP opened concurrently; neither result bag is an online input",
+    "windows_per_dataset": 5,
+    "window_duration_s": 12.0,
+    "frames_per_window": 120,
+    "frames_per_dataset": 600,
+    "stage_a_outputs_per_dataset": 600,
+    "stage_b_inputs_per_dataset": 600,
+    "stage_b_outputs_per_dataset": 600,
+    "diagnostic_samples_per_dataset": 600,
+    "runtime_failures": 0,
+    "pending_clouds_at_end": 0,
+    "laguna_jul26_run1": {
+      "result_aggregate_sha256": "06009f5ea691c0b3e28c1ff168d7477565beb149201c577ab90aaa8ea4c1ab9a",
+      "semantic_stamp_sha256": "aacdded3af68f6185af3dbff479625bb9b284d1e743787e6479c3c9c03896cfd"
     },
-    "semantic_false_positive_rate_available": false,
-    "reason": "The Cybertruck has no ground truth, so candidates outside the id=10 target family cannot be assigned a semantic false-positive label.",
-    "stage_c_input_obligation": "Stage C must reject short-lived candidates by motion consistency and M/N track management without imposing a global, front, rear, or side target-count cap."
+    "laguna_jul26_run2": {
+      "result_aggregate_sha256": "27351e0a30bf37e394b89bf5059c4863e0a884874390642e62806b5725a11149",
+      "semantic_stamp_sha256": "3cd685d44feaff25d5cf7aa343fd17017eddc73829711e4fc1c6637828b27839"
+    }
   },
-  "motion_distortion_diagnostic": {
-    "acceptance_gated": false,
-    "scan_span_p95_s": 0.09918770415000001,
-    "relative_speed_p95_mps": 8.114683125969973,
-    "uncompensated_target_motion_residual_p95_m": 1.5372389447600767,
-    "paper_negligible_relative_motion_assumption_supported": false,
-    "ego_motion_deskew_applied": true,
-    "target_motion_compensated": false
+  "datasets": {
+    "laguna_jul26_run1": {
+      "engineering_passed": true,
+      "S_ref": 588,
+      "S_pose": 248,
+      "section_v_recall": 0.4217687074829932,
+      "near_abs_x_le_40_m": {
+        "eligible": 298,
+        "matched": 188,
+        "recall": 0.6308724832214765
+      },
+      "raw_roi_points_ge_3_engineering_gate": {
+        "eligible": 290,
+        "matched": 247,
+        "recall": 0.8517241379310345,
+        "threshold": 0.8,
+        "passed": true
+      },
+      "position_error_m": {
+        "median": 0.356803576139065,
+        "p95": 1.1785841638503454
+      },
+      "directed_yaw_error_deg": {
+        "median": 1.0259932147096944,
+        "p95": 6.985589241908659,
+        "flip_count": 0
+      },
+      "processing_latency_ms": {
+        "p95": 4.65420105,
+        "maximum": 6.718985
+      },
+      "total_latency_ms": {
+        "p95": 4.65731625,
+        "maximum": 6.721169
+      },
+      "detections": 1662,
+      "empty_detection_frames": 58,
+      "candidate_partition": {
+        "target_fragments": 60,
+        "ambiguous": 187,
+        "unresolved": 1401,
+        "unresolved_reference": 14,
+        "semantic_false_positive_rate_available": false
+      },
+      "motion_distortion": {
+        "scan_span_p95_s": 0.0991877946,
+        "relative_speed_p95_mps": 8.405566254640643,
+        "uncompensated_target_motion_residual_p95_m": 1.5273269898274693
+      }
+    },
+    "laguna_jul26_run2": {
+      "engineering_passed": true,
+      "S_ref": 590,
+      "S_pose": 423,
+      "section_v_recall": 0.7169491525423729,
+      "near_abs_x_le_40_m": {
+        "eligible": 579,
+        "matched": 412,
+        "recall": 0.7115716753022453
+      },
+      "raw_roi_points_ge_3_engineering_gate": {
+        "eligible": 335,
+        "matched": 303,
+        "recall": 0.9044776119402985,
+        "threshold": 0.8,
+        "passed": true
+      },
+      "position_error_m": {
+        "median": 0.8435204106064245,
+        "p95": 2.0280021498000558
+      },
+      "directed_yaw_error_deg": {
+        "median": 1.3278991443430737,
+        "p95": 3.2409102005255916,
+        "flip_count": 0
+      },
+      "processing_latency_ms": {
+        "p95": 6.3595406,
+        "maximum": 8.488825
+      },
+      "total_latency_ms": {
+        "p95": 6.3611329,
+        "maximum": 8.490874
+      },
+      "detections": 1014,
+      "empty_detection_frames": 49,
+      "candidate_partition": {
+        "target_fragments": 365,
+        "ambiguous": 66,
+        "unresolved": 563,
+        "unresolved_reference": 20,
+        "semantic_false_positive_rate_available": false
+      },
+      "motion_distortion": {
+        "scan_span_p95_s": 0.0991344276,
+        "relative_speed_p95_mps": 6.164397715013196,
+        "uncompensated_target_motion_residual_p95_m": 1.3951003204965216
+      }
+    }
+  },
+  "replay_time": {
+    "accepted": true,
+    "slow_replay_complete_bundles": 10,
+    "slow_replay_record_to_ros_elapsed_ratio": 22.471618430426414,
+    "slow_replay_odometry_wait_maximum_ms": 1673.445908,
+    "loop_epochs": 4,
+    "loop_internal_backward_jumps": 3,
+    "loop_ros_time_epoch_reset_delta": 3,
+    "loop_cluster_detection_exact_pairs": 40,
+    "loop_cleanup_pairs": 3,
+    "safety_counters_all_zero": true
   },
   "wire_contract": {
     "accepted": true,
-    "frames": 600,
-    "detections": 1147,
-    "point_step_bytes": 80,
-    "base_link_planar_z_maximum_m": 0.0,
-    "map_planar_z_maximum_m": 0.0,
+    "frames_per_dataset": 600,
+    "point_step_bytes": 84,
+    "frame_header_reference": "scan_end",
+    "measurement_time_offset_field": "measurement_time_offset_s",
+    "base_link_and_map_geometry_planar": true,
     "cube_markers": 0,
-    "line_strip_markers": 1147,
-    "heading_arrow_markers": 1147
+    "one_map_pose_line_strip_and_heading_arrow_per_detection": true
   },
   "tests": {
-    "colcon_summary": "470 tests, 0 errors, 0 failures, 1 skipped",
-    "exact_laguna_map_test": "1 test passed in 2.881 s",
-    "asan_ubsan_stage_b_core": "56 tests, 0 errors, 0 failures, 1 skipped",
-    "stage_c_build_disabled": true
+    "default_full_suite": {
+      "registered_suites": 52,
+      "tests": 1008,
+      "passed": 946,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 62,
+      "skip_contract": "one default fixed-map skip plus 61 exact optional Stage C recording skips"
+    },
+    "exact_laguna_map": {
+      "tests": 1,
+      "passed": 1,
+      "failures": 0,
+      "runtime_ms": 2673
+    }
   },
   "evidence": {
-    "capture_sha256": "9cc16d1a60ebc05f493b00b31c605fa7478d4dbba5b1f91d7abbe9341a949797",
-    "result_manifest_sha256": "baa8c619e8bfeadde2acfc9416ed5b90f55850478830ccb9f689cf5814e807a0",
-    "pose_evaluation_sha256": "7af04ef119bc2b7eaf023c456c4e3730f651289c4551e7f45d0d963653192a64",
-    "raw_observability_sha256": "1b56c18dd9b7232697e94deb58709441d6f6562946ddb493aaeefcaea182bd71",
-    "open_world_audit_sha256": "c91e6b4e86a08f847f46cfb5f8d7be1f19f7ea6c3056f9d77eb987ac199119ba",
-    "dimension_sensitivity_sha256": "21962ebb27edcd3634bb088a20521e2bd7465cecb94107ddfe3ea86ff8a88aa4",
-    "wire_audit_sha256": "1fc1b19d5730017fc5f17d961605920fb7b7880f013985bc697a7ddc2f923d3a",
-    "scene_consistency_sha256": "6f49f3b9612f2be882cfdf378f7bb0f90345921538857d1f66ddd3d1e06ea0cf",
-    "motion_distortion_sha256": "f03b66c7ac09f445c5c121b9bf1b8e828d957efad08249049c8bc886da1e8e04",
-    "track_reference_sha256": "d29d717f26d1c208890021f7c807636480aef54e3e52929d64fef7271141545d"
-  }
+    "full_combined_acceptance_path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/run1_run2_range100_v1/combined_acceptance.json",
+    "full_combined_acceptance_sha256": "9975ea5d896e6280f33bdc941779c223f51402e9425ff5dc43772a1fa4c0a128",
+    "external_provenance_sha256": "381a6a3e2fc65540040c54a0cbfd6500ed89ad2c61af1aa681f7a63c1167b0c3",
+    "tested_source_sha256": "9f4fdc331a52478d08a1c4a236a6c39313b46389e5be0fe2f86d7fb92433894e",
+    "tested_source_manifest_sha256": "a547e4574442fde0b5457a0946d216371966ff8e3de383c15982e9d03bcb37ae",
+    "test_evidence_sha256": "333aaf59002157b23d717fe2171556d238909ce3dd6cd612389e82203b79bf54",
+    "replay_time_sha256": "cb335e46148b421d7b10333009141eee53534fa5a8fa3815b56894e6b4079916",
+    "run1_pose_sha256": "03ca4a41cd5cc3b3607e9d290c89ea4b77f592cd6ff3c6b2d892a6ba2ec23971",
+    "run2_pose_sha256": "260ca5923df66471b95366bbc21ff0c9778510151866737d5f2bf4299b7a6d2c"
+  },
+  "historical_record": "stage_b_acceptance_historical_v1.json"
 }

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import math
+import json
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,9 +15,12 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import evaluate_stage_b_dimension_sensitivity as dimension_sensitivity
 from evaluate_stage_b_dimension_sensitivity import (
     DEFAULT_FROZEN_BIAS_MODEL,
     DimensionVariant,
+    LEGACY_TEMPORAL_CONTRACT,
+    SCAN_END_TEMPORAL_CONTRACT,
     _population_variance,
     analyze_samples,
     analyze_variant,
@@ -25,9 +30,11 @@ from evaluate_stage_b_dimension_sensitivity import (
     minimum_bounding_rectangle_yaw,
     operational_fixed_rectangle_fit,
     place_fixed_rectangle,
+    strong_variance_bias_bypass_applies,
     trimmed_longest_planar_span,
     variance_vehicle_yaw,
 )
+from evaluate_stage_b_pose import Detection
 
 
 def test_population_variance_matches_three_point_cpp_contract() -> None:
@@ -84,6 +91,7 @@ def make_sample(
     *,
     stamp_ns: int = 1,
     observed_length_m: float = 4.0,
+    observed_width_m: float = 1.8,
     heading_source: int = 0,
     target_x: float = 8.0,
     target_y: float = -3.0,
@@ -130,6 +138,7 @@ def make_sample(
         selected_yaw=selected_yaw,
         heading_source=heading_source,
         observed_length_m=observed_length_m,
+        observed_width_m=observed_width_m,
         online_reference_inliers=nominal_fit.inlier_count,
         online_variance_inliers=variance_fit.inlier_count,
         nominal_length_m=length_m,
@@ -273,6 +282,7 @@ def test_nominal_reproduction_uses_post_nms_soft_center_and_frozen_bias() -> Non
         selected_yaw=sample.selected_yaw,
         heading_source=0 if sample.original_source == "REF" else 1,
         observed_length_m=sample.observed_length_m,
+        observed_width_m=sample.observed_width_m,
         online_reference_inliers=sample.online_reference_inliers,
         online_variance_inliers=sample.online_variance_inliers,
         nominal_length_m=4.8,
@@ -309,6 +319,39 @@ def test_default_frozen_bias_matches_stage_b_runtime_config() -> None:
         == estimator["tangential_bias_intercept_m"]
     )
     assert model.tangential.slope == estimator["tangential_bias_slope"]
+    assert estimator["strong_variance_bias_bypass_enabled"] is True
+    assert (
+        estimator["strong_variance_bias_bypass_minimum_point_count"]
+        == 100
+    )
+    assert estimator[
+        "strong_variance_bias_bypass_minimum_gap_ratio"
+    ] == pytest.approx(0.05)
+    assert estimator[
+        "strong_variance_bias_bypass_minimum_observed_length_m"
+    ] == pytest.approx(2.0)
+    assert estimator[
+        "strong_variance_bias_bypass_minimum_observed_width_m"
+    ] == pytest.approx(1.0)
+
+
+def test_strong_variance_bias_bypass_matches_production_predicate() -> None:
+    assert strong_variance_bias_bypass_applies(
+        heading_source=1,
+        point_count=418,
+        reference_inliers=241,
+        variance_inliers=386,
+        observed_length_m=4.88,
+        observed_width_m=2.0,
+    )
+    assert not strong_variance_bias_bypass_applies(
+        heading_source=0,
+        point_count=418,
+        reference_inliers=241,
+        variance_inliers=386,
+        observed_length_m=4.88,
+        observed_width_m=2.0,
+    )
 
 
 def test_frozen_bias_model_rejects_invalid_domain_without_truth_input() -> None:
@@ -347,3 +390,133 @@ def test_nominal_reproduction_fails_closed_on_wrong_online_center() -> None:
             nominal_width_m=2.0,
             maximum_reproduction_error_m=1.0e-4,
         )
+
+
+@pytest.mark.parametrize(
+    "temporal_contract",
+    [LEGACY_TEMPORAL_CONTRACT, SCAN_END_TEMPORAL_CONTRACT],
+)
+def test_cli_requires_explicit_supported_temporal_contract(
+    monkeypatch: pytest.MonkeyPatch, temporal_contract: str
+) -> None:
+    common = [
+        "evaluate_stage_b_dimension_sensitivity.py",
+        "--bag",
+        "/tmp/result",
+        "--evaluation",
+        "/tmp/evaluation.json",
+        "--result-manifest",
+        "/tmp/manifest.json",
+    ]
+    monkeypatch.setattr(
+        sys, "argv", [*common, "--temporal-contract", temporal_contract]
+    )
+    assert (
+        dimension_sensitivity.parse_arguments().temporal_contract
+        == temporal_contract
+    )
+
+    monkeypatch.setattr(sys, "argv", common)
+    with pytest.raises(SystemExit):
+        dimension_sensitivity.parse_arguments()
+
+
+def test_scan_end_offset_is_parsed_but_frozen_reference_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    online = make_sample(stamp_ns=123_000_000_000)
+    detection = Detection(
+        x=online.published_x,
+        y=online.published_y,
+        yaw=online.selected_yaw,
+        map_x=0.0,
+        map_y=0.0,
+        map_yaw=0.0,
+        heading_source=0,
+        cluster_label=online.cluster_label,
+        point_count=len(online.x),
+        reference_inliers=online.online_reference_inliers,
+        variance_inliers=online.online_variance_inliers,
+        observed_length=online.observed_length_m,
+        observed_width=online.observed_width_m,
+        measurement_time_offset_s=-0.075,
+    )
+    cloud = SimpleNamespace(
+        x=online.x,
+        y=online.y,
+        label=np.full(len(online.x), online.cluster_label, dtype=np.int32),
+    )
+    observed_contracts: list[str] = []
+
+    def fake_read_bag_inputs(
+        _bag: Path, *, temporal_contract: str
+    ) -> tuple[dict[int, object], dict[int, tuple[Detection, ...]]]:
+        observed_contracts.append(temporal_contract)
+        return (
+            {online.stamp_ns: cloud},
+            {online.stamp_ns: (detection,)},
+        )
+
+    monkeypatch.setattr(
+        dimension_sensitivity, "_read_bag_inputs", fake_read_bag_inputs
+    )
+    evaluation_path = tmp_path / "evaluation.json"
+    evaluation_path.write_text(
+        json.dumps(
+            {
+                "frames": [
+                    {
+                        "stamp_ns": online.stamp_ns,
+                        "association": {
+                            "matched": True,
+                            "detection_index": 0,
+                        },
+                        # Deliberately differs from the offset-time target. The
+                        # dimension audit must retain this frozen frame field.
+                        "target": {
+                            "x_m": 1234.0,
+                            "y_m": -4321.0,
+                            "yaw_rad": 0.25,
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    samples, counts = dimension_sensitivity.load_samples(
+        Path("/tmp/result"),
+        evaluation_path,
+        nominal_length_m=4.8,
+        nominal_width_m=2.0,
+        variance_search_step_rad=math.radians(1.0),
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+    )
+
+    assert observed_contracts == [SCAN_END_TEMPORAL_CONTRACT]
+    assert samples[0].stamp_ns == online.stamp_ns
+    assert samples[0].target_x == 1234.0
+    assert samples[0].target_y == -4321.0
+    assert samples[0].target_yaw == pytest.approx(0.25)
+    assert counts["measurement_time_offset_samples"] == 1
+    assert counts["measurement_time_offset_minimum_s"] == pytest.approx(
+        -0.075
+    )
+    assert counts["measurement_time_offset_maximum_s"] == pytest.approx(
+        -0.075
+    )
+    assert "not reapplied" in counts["reference_time_semantics"]
+
+
+def test_dimension_tool_delegates_schema_without_point_step_inference() -> None:
+    source = (
+        ROOT / "scripts" / "evaluate_stage_b_dimension_sensitivity.py"
+    ).read_text(encoding="utf-8")
+    reader_source = source.split("def _read_bag_inputs", maxsplit=1)[1].split(
+        "def load_samples", maxsplit=1
+    )[0]
+    assert "detections_from_cloud(" in reader_source
+    assert "message, temporal_contract" in reader_source
+    assert ".point_step" not in reader_source
+    assert "infer" not in reader_source.lower().replace("never inferred", "")

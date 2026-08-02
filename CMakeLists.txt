@@ -403,6 +403,7 @@ install(
     docs/stage_a_acceptance.json
     docs/stage_a_acceptance_manifest.json
     docs/stage_b_acceptance.json
+    docs/stage_b_acceptance_historical_v1.json
     docs/stage_b_bias_guard_acceptance_addendum.json
     docs/stage_b_bias_guard_center_policy.json
     docs/stage_c_acceptance.json
@@ -436,6 +437,7 @@ install(
     scripts/evaluate_stage_b_center_calibration.py
     scripts/evaluate_stage_b_pose.py
     scripts/evaluate_stage_c_tracking.py
+    scripts/generate_stage_b_shared_evidence.py
     scripts/generate_stage_c_tested_source.py
     scripts/run_stage_c_windows.py
     scripts/run_stage_b_windows.py
@@ -626,6 +628,10 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_b_replay_time
     test/test_stage_b_replay_time.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_shared_evidence
+    test/test_stage_b_shared_evidence.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   ament_add_pytest_test(test_stage_b_wire

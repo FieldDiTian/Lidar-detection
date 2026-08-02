@@ -55,6 +55,13 @@ laguna_vehicle_detection:
       vehicle_length_m: 4.8666334
       vehicle_width_m: 2.0241857
 
+      # Laguna operating-range adapter: Section III-B does not specify a
+      # range cutoff. Reject only when the original all-return cluster XY
+      # centroid is strictly beyond this radial distance, before track/MBR/
+      # REF/VAR work. The same predicate applies front, rear, left, and right;
+      # it is not a radial ego exclusion and imposes no target-count limit.
+      maximum_operating_range_m: 100.0
+
       # Section III-B leaves "longest dimension" unspecified. Because its
       # target model contains W/L but no height, this implementation uses the
       # longest XY minimum-bounding-rectangle edge, followed by strict

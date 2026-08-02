@@ -11,7 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from audit_stage_b_motion_distortion import (
+    FINITE_EMITTED_RAY_INTERVAL_SOURCE,
+    LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT,
     PoseSeries,
+    SCAN_END_TEMPORAL_CONTRACT,
     ScanCaptureInterval,
     ego_deskew_diagnostic_evidence,
     evaluate_motion_frames,
@@ -57,16 +60,27 @@ def test_cli_requires_raw_observability_evidence() -> None:
     ]
     with pytest.raises(SystemExit):
         parse_arguments(base)
+    with pytest.raises(SystemExit):
+        parse_arguments(
+            [
+                *base,
+                "--raw-observability",
+                "raw_observability.json",
+            ]
+        )
     parsed = parse_arguments(
         [
             *base,
             "--raw-observability",
             "raw_observability.json",
+            "--temporal-contract",
+            SCAN_END_TEMPORAL_CONTRACT,
         ]
     )
     assert parsed.raw_observability == Path(
         "raw_observability.json"
     )
+    assert parsed.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
 
 
 def test_scan_span_comes_from_complete_decoded_point_timestamps() -> None:
@@ -218,42 +232,87 @@ def _binding() -> dict[str, str]:
 
 
 def _raw_sensor(
-    stamp: int, minimum: int, maximum: int
+    stamp: int,
+    minimum: int,
+    maximum: int,
+    temporal_contract: str,
 ) -> dict[str, object]:
     return {
         "minimum_capture_stamp_ns": minimum,
         "maximum_capture_stamp_ns": maximum,
         "scan_reference_stamp_ns": stamp,
         "scan_reference_delta_ns": 0,
-        "timestamp_alignment_mode": "deskew_midpoint",
+        "timestamp_alignment_mode": temporal_contract,
+        "finite_xyz_points": 100,
+        # Scene-dependent ROI count must not define capture bounds.
+        "roi_points": 0,
     }
 
 
-def _raw_interval_reports():
+def _raw_interval_reports(
+    temporal_contract: str = (
+        LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT
+    ),
+):
     binding = _binding()
+    reference_stamp = (
+        200 if temporal_contract == SCAN_END_TEMPORAL_CONTRACT else 100
+    )
+    non_reference_stamp = 300
     evaluation = {
         "result_binding": dict(binding),
         "frames": [
-            {"stamp_ns": 100, "reference_resolved": True},
-            {"stamp_ns": 200, "reference_resolved": False},
+            {"stamp_ns": reference_stamp, "reference_resolved": True},
+            {
+                "stamp_ns": non_reference_stamp,
+                "reference_resolved": False,
+            },
         ],
     }
     raw = {
         "result_binding": dict(binding),
-        "aggregate": {"S_all": 2, "S_ref": 1},
+        "configuration": {
+            "timestamp_alignment": {
+                "stage_a_stamp_mode": temporal_contract,
+                "reference_interval_source": (
+                    FINITE_EMITTED_RAY_INTERVAL_SOURCE
+                ),
+                "maximum_capture_span_ns": 250,
+            }
+        },
+        "aggregate": {
+            "S_all": 2,
+            "S_ref": 1,
+            "timestamp_alignment": {
+                "modes": {temporal_contract: 1},
+                "three_sensor_capture_span_ns": {
+                    "count": 1,
+                    "minimum": 200,
+                    "maximum": 200,
+                },
+            },
+        },
         "frames": [
             {
-                "stamp_ns": 100,
+                "stamp_ns": reference_stamp,
                 "S_ref": True,
                 "S_decoded_complete": True,
                 "sensors": {
-                    "front": _raw_sensor(100, 0, 200),
-                    "left": _raw_sensor(100, 1, 199),
-                    "right": _raw_sensor(100, 2, 198),
+                    # Global minimum and maximum deliberately come from
+                    # different sensors and every ROI is empty.
+                    "front": _raw_sensor(
+                        reference_stamp, 1, 200, temporal_contract
+                    ),
+                    "left": _raw_sensor(
+                        reference_stamp, 0, 199, temporal_contract
+                    ),
+                    "right": _raw_sensor(
+                        reference_stamp, 2, 198, temporal_contract
+                    ),
                 },
             },
             {
-                "stamp_ns": 200,
+                "stamp_ns": non_reference_stamp,
                 "S_ref": False,
                 "S_decoded_complete": False,
                 "sensors": {},
@@ -266,10 +325,10 @@ def _raw_interval_reports():
 def test_raw_observability_binds_exact_S_ref_capture_interval() -> None:
     evaluation, raw = _raw_interval_reports()
     intervals, evidence = raw_observability_capture_intervals(
-        evaluation, raw
+        evaluation, raw, LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT
     )
 
-    assert intervals[200] is None
+    assert intervals[300] is None
     interval = intervals[100]
     assert interval is not None
     assert interval.minimum_capture_stamp_ns == 0
@@ -278,6 +337,33 @@ def test_raw_observability_binds_exact_S_ref_capture_interval() -> None:
     assert evidence["S_ref_count"] == 1
     assert evidence["non_S_ref_count"] == 1
     assert evidence["semantic_reference_delta_ns"] == 0
+    assert evidence["timestamp_alignment_mode"] == (
+        LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT
+    )
+    assert evidence["all_S_ref_semantic_stamps_are_integer_midpoints"]
+
+
+def test_scan_end_uses_global_finite_emitted_ray_capture_bounds() -> None:
+    evaluation, raw = _raw_interval_reports(SCAN_END_TEMPORAL_CONTRACT)
+    intervals, evidence = raw_observability_capture_intervals(
+        evaluation, raw, SCAN_END_TEMPORAL_CONTRACT
+    )
+
+    interval = intervals[200]
+    assert interval is not None
+    assert interval.minimum_capture_stamp_ns == 0
+    assert interval.maximum_capture_stamp_ns == 200
+    assert interval.midpoint_ns == 100
+    assert interval.expected_semantic_stamp_ns == 200
+    assert interval.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+    assert evidence["capture_interval_source"] == (
+        FINITE_EMITTED_RAY_INTERVAL_SOURCE
+    )
+    assert evidence["semantic_reference_rule"] == (
+        "global_finite_emitted_ray_maximum"
+    )
+    assert evidence["all_S_ref_semantic_stamps_are_global_maximum"]
+    assert not evidence["all_S_ref_semantic_stamps_are_integer_midpoints"]
 
 
 @pytest.mark.parametrize(
@@ -287,7 +373,7 @@ def test_raw_observability_binds_exact_S_ref_capture_interval() -> None:
             lambda raw: raw["frames"][0]["sensors"]["front"].update(
                 timestamp_alignment_mode="front_header"
             ),
-            "does not use deskew_midpoint",
+            "does not use explicit deskew_midpoint contract",
         ),
         (
             lambda raw: raw["frames"][0]["sensors"]["left"].update(
@@ -315,7 +401,65 @@ def test_raw_observability_interval_contract_fails_closed(
     evaluation, raw = _raw_interval_reports()
     mutation(raw)
     with pytest.raises(ValueError, match=match):
-        raw_observability_capture_intervals(evaluation, raw)
+        raw_observability_capture_intervals(
+            evaluation,
+            raw,
+            LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT,
+        )
+
+
+def test_scan_end_contract_fails_closed_on_midpoint_or_inferred_mode() -> None:
+    evaluation, raw = _raw_interval_reports(SCAN_END_TEMPORAL_CONTRACT)
+    raw["frames"][0]["sensors"]["front"][
+        "maximum_capture_stamp_ns"
+    ] = 202
+    with pytest.raises(ValueError, match="global maximum capture stamp"):
+        raw_observability_capture_intervals(
+            evaluation, raw, SCAN_END_TEMPORAL_CONTRACT
+        )
+
+    evaluation, raw = _raw_interval_reports(SCAN_END_TEMPORAL_CONTRACT)
+    raw["configuration"]["timestamp_alignment"][
+        "stage_a_stamp_mode"
+    ] = LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT
+    with pytest.raises(ValueError, match="differs from explicit"):
+        raw_observability_capture_intervals(
+            evaluation, raw, SCAN_END_TEMPORAL_CONTRACT
+        )
+
+
+def test_motion_frame_preserves_scan_end_semantic_reference() -> None:
+    stamp = 100_000_000
+    windows = split_scan_windows([stamp], 0.2)
+    interval = ScanCaptureInterval(
+        semantic_stamp_ns=stamp,
+        minimum_capture_stamp_ns=0,
+        maximum_capture_stamp_ns=stamp,
+        sensors=("front", "left", "right"),
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+    )
+    target = [
+        PoseSample(0, Pose2(0.0, 0.0, 0.0)),
+        PoseSample(stamp, Pose2(1.0, 0.0, 0.0)),
+    ]
+    ego = [
+        PoseSample(0, Pose2(0.0, 0.0, 0.0)),
+        PoseSample(stamp, Pose2(0.0, 0.0, 0.0)),
+    ]
+    frames, _ = evaluate_motion_frames(
+        [stamp],
+        windows,
+        target,
+        ego,
+        {stamp: interval},
+        target_max_side_gap_s=0.25,
+        ego_max_side_gap_s=0.25,
+        ego_rear_to_cg_x_m=1.248,
+    )
+    capture = frames[0]["capture_interval"]
+    assert capture["timestamp_alignment_mode"] == SCAN_END_TEMPORAL_CONTRACT
+    assert capture["semantic_stamp_delta_ns"] == 0
+    assert capture["semantic_to_integer_midpoint_delta_ns"] == 50_000_000
 
 
 def test_non_S_ref_is_retained_without_motion_distribution() -> None:

@@ -295,9 +295,9 @@ double linear_quantile(std::vector<double> values, double probability) {
 }
 
 void validate_config(const VehiclePoseEstimationConfig &config) {
-  const std::array<double, 3U> positive_values{config.vehicle_length_m,
-                                               config.vehicle_width_m,
-                                               config.variance_search_step_rad};
+  const std::array<double, 4U> positive_values{
+      config.vehicle_length_m, config.vehicle_width_m,
+      config.maximum_operating_range_m, config.variance_search_step_rad};
   if (!std::all_of(
           positive_values.begin(), positive_values.end(),
           [](double value) { return std::isfinite(value) && value > 0.0; })) {
@@ -1098,6 +1098,30 @@ VehiclePoseEstimator::estimate(const std::vector<ClusterObservation> &clusters,
     centroid.x /= cluster.points.size();
     centroid.y /= cluster.points.size();
 
+    // Laguna operational adapter, not a paper Section III-B predicate. Use
+    // the original cluster's all-return XY centroid so this remains radial,
+    // direction-independent, and independent of any later robust-size trim.
+    // The maximum is inclusive; only centroids strictly beyond it are
+    // rejected. No target-count or front/rear/side quota is applied.
+    const double centroid_range_m = std::hypot(centroid.x, centroid.y);
+    if (centroid_range_m > config_.maximum_operating_range_m) {
+      ++result.stats.rejected_operating_range;
+      continue;
+    }
+
+    // Evaluate the paper-aligned track-surface centroid predicate before the
+    // more expensive convex hull, MBR, and REF/VAR fits. This is only a gate
+    // reorder: the centroid, map transform, margin, and inside predicate are
+    // unchanged.
+    const Point2d centroid_map =
+        base_to_map(centroid, ego_cg_pose_in_map, config_.ego_rear_to_cg_x_m);
+    const auto track =
+        track_surface_->project(centroid_map, config_.track_margin_m);
+    if (!track.valid || !track.inside) {
+      ++result.stats.rejected_track;
+      continue;
+    }
+
     const auto observed = minimum_bounding_rectangle(planar_points);
     // Section III-B says to discard a cluster whose "longest dimension"
     // exceeds the known vehicle size, but does not explicitly say XY or XYZ.
@@ -1126,14 +1150,6 @@ VehiclePoseEstimator::estimate(const std::vector<ClusterObservation> &clusters,
       ++result.stats.accepted_robust_size;
     }
 
-    const Point2d centroid_map =
-        base_to_map(centroid, ego_cg_pose_in_map, config_.ego_rear_to_cg_x_m);
-    const auto track =
-        track_surface_->project(centroid_map, config_.track_margin_m);
-    if (!track.valid || !track.inside) {
-      ++result.stats.rejected_track;
-      continue;
-    }
     const double map_distance =
         map_nearest_xy_distance_(centroid_map.x, centroid_map.y);
     // The XYZ master map is required as the fixed map/frame authority, but it

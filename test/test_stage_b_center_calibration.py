@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import math
+import hashlib
 import importlib
+import json
+import math
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ import evaluate_stage_b_center_calibration as calibration
 from evaluate_stage_b_center_calibration import (
     BiasModel,
     CalibrationFrame,
+    CURRENT_DATASET_CONTRACTS,
     DEVELOPMENT_RESULT_BINDING_WHITELIST,
     LineFit,
     Point2,
@@ -30,6 +33,7 @@ from evaluate_stage_b_center_calibration import (
     robust_size_gate_accepts,
     soft_fixed_rectangle_center,
     split_window_indices,
+    validated_development_input_identity,
 )
 
 
@@ -322,6 +326,43 @@ def test_report_has_whole_window_and_scenario_cv_with_frozen_model() -> None:
     ]
 
 
+def test_current_cross_validation_is_independent_of_cli_slot_order() -> None:
+    scenarios = (
+        _scenario("laguna_jul26_run1", 1_000),
+        _scenario("laguna_jul26_run2", 10_000),
+    )
+    identity = {
+        "development_inputs_verified": True,
+        "verification_mode": "canonical_manifest_dataset_time_contract",
+        "scenarios": {
+            name: {
+                "input_contract_verified": True,
+                "verification_mode": (
+                    "canonical_manifest_dataset_time_contract"
+                ),
+                "dataset_id": name,
+                "fixed_artifact_sha_required": False,
+                "pre_nms_input": False,
+                "result_binding": {
+                    "aggregate_sha256": f"aggregate-{name}",
+                    "semantic_stamp_sha256": f"semantic-{name}",
+                },
+                "window_contract": {"verified": True},
+            }
+            for name in CURRENT_DATASET_CONTRACTS
+        },
+    }
+    forward = build_cross_validation_report(
+        scenarios,
+        input_identity=identity,
+    )
+    reverse = build_cross_validation_report(
+        tuple(reversed(scenarios)),
+        input_identity=identity,
+    )
+    assert forward == reverse
+
+
 def test_sealed_claim_requires_exact_evaluation_and_manifest_hashes() -> None:
     identity = {
         "development_whitelist_verified": True,
@@ -445,6 +486,49 @@ def test_read_scenario_recomputes_hard_center_instead_of_using_wire_xy(
     assert scenario.frames[0].hard_centers == (Point2(2.0, 1.0),)
 
 
+def test_read_scenario_forwards_scan_end_wire_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stamp = 1_000_000_000
+    evaluation = tmp_path / "evaluation.json"
+    evaluation.write_text(
+        (
+            '{"frames":[{"stamp_ns":1000000000,'
+            '"reference_resolved":true,'
+            '"target":{"x_m":0.0,"y_m":0.0}}]}'
+        ),
+        encoding="utf-8",
+    )
+    cloud = SimpleNamespace(
+        x=np.asarray([0.0, 0.0, 0.0, 1.0]),
+        y=np.asarray([0.0, 0.0, 0.0, 0.0]),
+        label=np.asarray([7, 7, 7, 7]),
+    )
+    detection = _detection(x=100.0, point_count=4, label=7)
+    observed_contracts: list[str] = []
+
+    def inputs(_bag: Path, temporal_contract: str):
+        observed_contracts.append(temporal_contract)
+        return {stamp: cloud}, {stamp: [detection]}
+
+    monkeypatch.setattr(calibration, "_read_calibration_bag_inputs", inputs)
+    calibration.read_scenario(
+        scenario="laguna_jul26_run2",
+        bag=tmp_path / "unused-bag",
+        evaluation_path=evaluation,
+        expected_windows=1,
+        pre_nms_input=False,
+        length_m=4.0,
+        width_m=2.0,
+        nms_iou_threshold=0.1,
+        window_gap_ns=500_000_000,
+        near_absolute_x_m=40.0,
+        temporal_contract="scan-end-offset-v1",
+    )
+    assert observed_contracts == ["scan-end-offset-v1"]
+
+
 def test_report_does_not_claim_sealed_offsets_without_binding() -> None:
     report = build_cross_validation_report(
         (_scenario("formal", 1_000), _scenario("fresh", 10_000)),
@@ -474,3 +558,236 @@ def test_report_does_not_claim_sealed_offsets_without_binding() -> None:
             "5f3ba1e08f4d939237e7608c75c996b7"
         ),
     }
+
+
+def _semantic_digest(stamps: list[int]) -> str:
+    payload = "".join(f"{stamp}\n" for stamp in stamps).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _write_current_identity_fixture(
+    root: Path,
+    dataset_id: str,
+) -> tuple[Path, Path, Path]:
+    contract = CURRENT_DATASET_CONTRACTS[dataset_id]
+    bag = root / "result"
+    bag.mkdir(parents=True)
+    (bag / "result.mcap").write_bytes(b"canonical-result-payload")
+    aggregate = calibration.bag_identity(bag)["aggregate_sha256"]
+
+    stamps: list[int] = []
+    windows: list[dict[str, int]] = []
+    first_start = int(contract["raw_semantic_start_ns"]) + 100_000_000_000
+    for index in range(int(contract["expected_windows"])):
+        start = first_start + index * 30_000_000_000
+        window_stamps = [
+            start + frame * 100_000_000
+            for frame in range(
+                int(contract["expected_frames_per_window"])
+            )
+        ]
+        stamps.extend(window_stamps)
+        windows.append(
+            {
+                "index": index,
+                "start_stamp_ns": window_stamps[0],
+                "end_stamp_ns": window_stamps[-1],
+                "frame_count": len(window_stamps),
+            }
+        )
+    semantic = _semantic_digest(stamps)
+    binding = {
+        "aggregate_sha256": aggregate,
+        "semantic_stamp_sha256": semantic,
+    }
+    manifest = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_canonical_result_manifest",
+        "accepted": True,
+        "failures": [],
+        "result_bag": {
+            "path": str(bag.resolve()),
+            "aggregate_sha256": aggregate,
+        },
+        "semantic_contract": {
+            "accepted": True,
+            "failures": [],
+            "expected_frame_count": len(stamps),
+            "frame_count": len(stamps),
+            "expected_window_count": len(windows),
+            "expected_frames_per_window": int(
+                contract["expected_frames_per_window"]
+            ),
+            "semantic_stamp_sha256": semantic,
+            "window_gap_threshold_ns": 1_000_000_000,
+            "windows": windows,
+        },
+        "result_binding": binding,
+    }
+    evaluation = {
+        "schema_version": 2,
+        # A calibration input may legitimately fail the pre-calibration
+        # engineering metric gates. Its canonical result manifest must pass.
+        "accepted": False,
+        "result_binding": binding,
+        "temporal_contract": {"name": "scan-end-offset-v1"},
+        "scan_sets": {"S_all": {"scans": len(stamps)}},
+        "frames": [
+            {
+                "stamp_ns": stamp,
+                "all_scan": True,
+                "reference_resolved": False,
+            }
+            for stamp in stamps
+        ],
+    }
+    evaluation_path = root / "evaluation.json"
+    manifest_path = root / "manifest.json"
+    evaluation_path.write_text(json.dumps(evaluation), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return bag, evaluation_path, manifest_path
+
+
+def test_current_manifest_contract_accepts_new_hashes_and_failed_metric_gate(
+    tmp_path: Path,
+) -> None:
+    bag, evaluation_path, manifest_path = _write_current_identity_fixture(
+        tmp_path,
+        "laguna_jul26_run1",
+    )
+    # Harmless producer metadata changes both JSON file hashes. Current inputs
+    # remain valid because their contents bind the same bag and stamps.
+    evaluation = json.loads(evaluation_path.read_text(encoding="utf-8"))
+    evaluation["producer_note"] = "new evaluation artifact hash"
+    evaluation_path.write_text(json.dumps(evaluation), encoding="utf-8")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["producer_note"] = "new manifest artifact hash"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    identity = validated_development_input_identity(
+        scenario="laguna_jul26_run1",
+        bag=bag,
+        evaluation_path=evaluation_path,
+        manifest_path=manifest_path,
+        dataset_id="laguna_jul26_run1",
+        expected_windows=5,
+        expected_frames_per_window=120,
+    )
+    assert identity["input_contract_verified"] is True
+    assert identity["development_whitelist_verified"] is False
+    assert identity["fixed_artifact_sha_required"] is False
+    assert identity["evaluation"]["engineering_gate_accepted"] is False
+    assert identity["window_contract"]["expected_frame_count"] == 600
+
+
+def test_current_dataset_pair_supports_either_cli_slot_direction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for formal, fresh in (("run2", "run1"), ("run1", "run2")):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "evaluate_stage_b_center_calibration.py",
+                "--formal-bag",
+                "formal",
+                "--formal-evaluation",
+                "formal.json",
+                "--formal-manifest",
+                "formal-manifest.json",
+                "--formal-dataset-id",
+                formal,
+                "--fresh-bag",
+                "fresh",
+                "--fresh-evaluation",
+                "fresh.json",
+                "--fresh-manifest",
+                "fresh-manifest.json",
+                "--fresh-dataset-id",
+                fresh,
+            ],
+        )
+        arguments = calibration.parse_arguments()
+        assert calibration._validate_cli(arguments) == 500_000_000
+        assert {
+            arguments.formal_dataset_id,
+            arguments.fresh_dataset_id,
+        } == set(CURRENT_DATASET_CONTRACTS)
+        assert arguments.expected_formal_windows == 5
+        assert arguments.expected_fresh_windows == 5
+        assert arguments.expected_frames_per_window == 120
+
+
+def test_current_contract_rejects_wrong_dataset_semantic_interval(
+    tmp_path: Path,
+) -> None:
+    bag, evaluation_path, manifest_path = _write_current_identity_fixture(
+        tmp_path,
+        "laguna_jul26_run1",
+    )
+    with pytest.raises(ValueError, match="outside declared dataset"):
+        validated_development_input_identity(
+            scenario="laguna_jul26_run2",
+            bag=bag,
+            evaluation_path=evaluation_path,
+            manifest_path=manifest_path,
+            dataset_id="laguna_jul26_run2",
+            expected_windows=5,
+        )
+
+
+def test_current_contract_rejects_semantic_or_window_tampering(
+    tmp_path: Path,
+) -> None:
+    bag, evaluation_path, manifest_path = _write_current_identity_fixture(
+        tmp_path,
+        "laguna_jul26_run2",
+    )
+    evaluation = json.loads(evaluation_path.read_text(encoding="utf-8"))
+    evaluation["frames"][0]["stamp_ns"] += 1
+    evaluation_path.write_text(json.dumps(evaluation), encoding="utf-8")
+    with pytest.raises(ValueError, match="semantic stamps differ"):
+        validated_development_input_identity(
+            scenario="laguna_jul26_run2",
+            bag=bag,
+            evaluation_path=evaluation_path,
+            manifest_path=manifest_path,
+            dataset_id="laguna_jul26_run2",
+            expected_windows=5,
+        )
+
+    bag, evaluation_path, manifest_path = _write_current_identity_fixture(
+        tmp_path / "window",
+        "laguna_jul26_run2",
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["semantic_contract"]["windows"][0]["frame_count"] = 119
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="frame_count"):
+        validated_development_input_identity(
+            scenario="laguna_jul26_run2",
+            bag=bag,
+            evaluation_path=evaluation_path,
+            manifest_path=manifest_path,
+            dataset_id="laguna_jul26_run2",
+            expected_windows=5,
+        )
+
+
+def test_current_contract_rejects_live_bag_content_drift(
+    tmp_path: Path,
+) -> None:
+    bag, evaluation_path, manifest_path = _write_current_identity_fixture(
+        tmp_path,
+        "laguna_jul26_run1",
+    )
+    (bag / "result.mcap").write_bytes(b"mutated-after-manifest")
+    with pytest.raises(ValueError, match="bag content hash differs"):
+        validated_development_input_identity(
+            scenario="laguna_jul26_run1",
+            bag=bag,
+            evaluation_path=evaluation_path,
+            manifest_path=manifest_path,
+            dataset_id="laguna_jul26_run1",
+            expected_windows=5,
+        )

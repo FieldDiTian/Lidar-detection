@@ -2,11 +2,13 @@
 """Audit target-motion residuals on the formal deskewed Laguna Stage-B scans.
 
 The paper leaves motion distortion uncorrected because it assumes a small
-relative vehicle speed.  Laguna Stage A is different: it deskews EGO motion
-and publishes every three-LiDAR set at the integer midpoint of the accepted
-points' global capture-time bounds.  This audit binds those exact bounds from
-the raw-observability evidence instead of reconstructing a nominal interval
-from one median scan duration.
+relative vehicle speed. Laguna Stage A is different: it deskews EGO motion
+and currently publishes every three-LiDAR set at the global maximum capture
+instant under the ``scan_end`` contract. The physical interval still uses the
+global minimum/maximum of all finite adapter-emitted ray timestamps before
+return filtering. This audit binds those exact bounds from raw-observability
+instead of reconstructing a nominal interval from one median scan duration.
+The former ``deskew_midpoint`` contract remains an explicit legacy mode.
 
 For every evaluator ``S_ref`` stamp, the script interpolates raw Laguna EGO
 and target poses at the bound minimum and maximum capture instants.  It keeps
@@ -60,6 +62,15 @@ DEFAULT_EGO_MAX_SIDE_GAP_S = 0.020
 DEFAULT_EGO_REAR_TO_CG_X_M = 1.248
 DEFAULT_WINDOW_GAP_S = 0.20
 DEFAULT_COMPLETE_SCAN_MINIMUM_SPAN_S = 0.095
+SCAN_END_TEMPORAL_CONTRACT = "scan_end"
+LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT = "deskew_midpoint"
+TEMPORAL_CONTRACTS = (
+    SCAN_END_TEMPORAL_CONTRACT,
+    LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT,
+)
+FINITE_EMITTED_RAY_INTERVAL_SOURCE = (
+    "ALL_FINITE_EMITTED_RAY_TIMESTAMPS_BEFORE_RETURN_FILTERING"
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +97,7 @@ class ScanCaptureInterval:
     minimum_capture_stamp_ns: int
     maximum_capture_stamp_ns: int
     sensors: tuple[str, ...]
+    temporal_contract: str = LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT
 
     @property
     def duration_ns(self) -> int:
@@ -94,6 +106,22 @@ class ScanCaptureInterval:
     @property
     def midpoint_ns(self) -> int:
         return self.minimum_capture_stamp_ns + self.duration_ns // 2
+
+    @property
+    def expected_semantic_stamp_ns(self) -> int:
+        if self.temporal_contract == SCAN_END_TEMPORAL_CONTRACT:
+            return self.maximum_capture_stamp_ns
+        if (
+            self.temporal_contract
+            == LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT
+        ):
+            return self.midpoint_ns
+        if self.temporal_contract == "fixed_duration_unit_helper":
+            return self.semantic_stamp_ns
+        raise ValueError(
+            f"unsupported capture temporal contract "
+            f"{self.temporal_contract!r}"
+        )
 
 
 @dataclass(frozen=True)
@@ -453,18 +481,68 @@ def _required_integer(value: Any, label: str) -> int:
     return int(value)
 
 
+def _raw_observability_temporal_configuration(
+    raw_observability: Mapping[str, Any], temporal_contract: str
+) -> tuple[Mapping[str, Any], int]:
+    if temporal_contract not in TEMPORAL_CONTRACTS:
+        raise ValueError(
+            f"unsupported raw-observability temporal contract "
+            f"{temporal_contract!r}"
+        )
+    configuration = raw_observability.get("configuration")
+    if not isinstance(configuration, Mapping):
+        raise ValueError("raw observability has no configuration object")
+    timestamp_alignment = configuration.get("timestamp_alignment")
+    if not isinstance(timestamp_alignment, Mapping):
+        raise ValueError(
+            "raw observability has no configuration.timestamp_alignment"
+        )
+    observed_contract = timestamp_alignment.get("stage_a_stamp_mode")
+    if observed_contract != temporal_contract:
+        raise ValueError(
+            "raw-observability stage_a_stamp_mode differs from explicit "
+            f"temporal contract: {observed_contract!r} != "
+            f"{temporal_contract!r}"
+        )
+    interval_source = timestamp_alignment.get("reference_interval_source")
+    if interval_source != FINITE_EMITTED_RAY_INTERVAL_SOURCE:
+        raise ValueError(
+            "raw-observability capture interval is not sourced from all "
+            "finite emitted-ray timestamps before return filtering"
+        )
+    maximum_capture_span_ns = _required_integer(
+        timestamp_alignment.get("maximum_capture_span_ns"),
+        "raw-observability maximum_capture_span_ns",
+    )
+    if maximum_capture_span_ns <= 0:
+        raise ValueError(
+            "raw-observability maximum_capture_span_ns must be positive"
+        )
+    return timestamp_alignment, maximum_capture_span_ns
+
+
 def raw_observability_capture_intervals(
     evaluation_report: Mapping[str, Any],
     raw_observability: Mapping[str, Any],
+    temporal_contract: str,
 ) -> tuple[dict[int, ScanCaptureInterval | None], dict[str, Any]]:
     """Bind exact raw-observability capture bounds to evaluator ``S_ref``.
 
     Every evaluator and raw-observability frame must share one semantic stamp
     and one ``S_ref`` membership decision.  A reference frame fails closed
-    unless all three sensors provide the current Stage A ``deskew_midpoint``
-    contract with zero semantic delta and the frame stamp is the integer
-    midpoint of the global accepted-point capture bounds.
+    unless all three sensors provide the explicitly selected Stage A temporal
+    contract with zero semantic delta. ``scan_end`` requires the frame stamp
+    to equal the global finite emitted-ray maximum; legacy
+    ``deskew_midpoint`` requires the integer midpoint. Both use the actual
+    global finite emitted-ray minimum/maximum capture bounds.
     """
+
+    (
+        timestamp_configuration,
+        maximum_capture_span_ns,
+    ) = _raw_observability_temporal_configuration(
+        raw_observability, temporal_contract
+    )
 
     evaluation_binding = evaluation_report.get("result_binding")
     raw_binding = raw_observability.get("result_binding")
@@ -523,6 +601,9 @@ def raw_observability_capture_intervals(
     intervals: dict[int, ScanCaptureInterval | None] = {}
     reference_stamps: list[int] = []
     capture_spans_s: list[float] = []
+    capture_spans_ns: list[int] = []
+    semantic_from_minimum_s: list[float] = []
+    maximum_from_semantic_s: list[float] = []
     for stamp in sorted(evaluation_by_stamp):
         evaluation_frame = evaluation_by_stamp[stamp]
         raw_frame = raw_by_stamp[stamp]
@@ -560,10 +641,22 @@ def raw_observability_capture_intervals(
                 raise ValueError(
                     f"S_ref frame {stamp} sensor {sensor_name} is invalid"
                 )
-            if sensor.get("timestamp_alignment_mode") != "deskew_midpoint":
+            if sensor.get("timestamp_alignment_mode") != temporal_contract:
                 raise ValueError(
                     f"S_ref frame {stamp} sensor {sensor_name} does not "
-                    "use deskew_midpoint"
+                    f"use explicit {temporal_contract} contract"
+                )
+            finite_xyz_points = _required_integer(
+                sensor.get("finite_xyz_points"),
+                (
+                    f"S_ref frame {stamp} sensor {sensor_name} "
+                    "finite_xyz_points"
+                ),
+            )
+            if finite_xyz_points <= 0:
+                raise ValueError(
+                    f"S_ref frame {stamp} sensor {sensor_name} has no "
+                    "finite emitted rays"
                 )
             reference_stamp = _required_integer(
                 sensor.get("scan_reference_stamp_ns"),
@@ -613,18 +706,35 @@ def raw_observability_capture_intervals(
             minimum_capture_stamp_ns=minimum_capture_stamp_ns,
             maximum_capture_stamp_ns=maximum_capture_stamp_ns,
             sensors=required_sensors,
+            temporal_contract=temporal_contract,
         )
         if interval.duration_ns <= 0:
             raise ValueError(
                 f"S_ref frame {stamp} has a non-positive capture span"
             )
-        if interval.midpoint_ns != stamp:
+        if interval.duration_ns > maximum_capture_span_ns:
             raise ValueError(
-                f"S_ref frame {stamp} is not the integer midpoint of "
-                "its global capture bounds"
+                f"S_ref frame {stamp} exceeds configured global finite "
+                "emitted-ray capture span"
+            )
+        if interval.expected_semantic_stamp_ns != stamp:
+            required_reference = (
+                "global maximum capture stamp"
+                if temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+                else "integer midpoint of global capture bounds"
+            )
+            raise ValueError(
+                f"S_ref frame {stamp} is not the {required_reference}"
             )
         intervals[stamp] = interval
         capture_spans_s.append(interval.duration_ns / 1.0e9)
+        capture_spans_ns.append(interval.duration_ns)
+        semantic_from_minimum_s.append(
+            (stamp - interval.minimum_capture_stamp_ns) / 1.0e9
+        )
+        maximum_from_semantic_s.append(
+            (interval.maximum_capture_stamp_ns - stamp) / 1.0e9
+        )
 
     aggregate = raw_observability.get("aggregate")
     if not isinstance(aggregate, Mapping):
@@ -637,6 +747,36 @@ def raw_observability_capture_intervals(
         raise ValueError(
             "raw-observability aggregate S_ref differs from frames"
         )
+    aggregate_alignment = aggregate.get("timestamp_alignment")
+    if not isinstance(aggregate_alignment, Mapping):
+        raise ValueError(
+            "raw-observability aggregate has no timestamp_alignment"
+        )
+    if aggregate_alignment.get("modes") != {
+        temporal_contract: len(reference_stamps)
+    }:
+        raise ValueError(
+            "raw-observability aggregate temporal modes differ from "
+            "explicit contract"
+        )
+    aggregate_spans = aggregate_alignment.get(
+        "three_sensor_capture_span_ns"
+    )
+    if not isinstance(aggregate_spans, Mapping):
+        raise ValueError(
+            "raw-observability aggregate has no global capture spans"
+        )
+    expected_span_extrema = {
+        "count": len(capture_spans_ns),
+        "minimum": min(capture_spans_ns),
+        "maximum": max(capture_spans_ns),
+    }
+    for name, expected in expected_span_extrema.items():
+        if aggregate_spans.get(name) != expected:
+            raise ValueError(
+                "raw-observability aggregate global capture span "
+                f"{name} differs from per-frame finite emitted-ray bounds"
+            )
 
     return intervals, {
         "result_binding_matches_evaluation": True,
@@ -646,11 +786,33 @@ def raw_observability_capture_intervals(
         "S_ref_count": len(reference_stamps),
         "non_S_ref_count": len(intervals) - len(reference_stamps),
         "required_sensors": list(required_sensors),
-        "timestamp_alignment_mode": "deskew_midpoint",
+        "timestamp_alignment_mode": temporal_contract,
+        "raw_observability_stage_a_stamp_mode": (
+            timestamp_configuration.get("stage_a_stamp_mode")
+        ),
+        "capture_interval_source": FINITE_EMITTED_RAY_INTERVAL_SOURCE,
+        "semantic_reference_rule": (
+            "global_finite_emitted_ray_maximum"
+            if temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+            else "global_finite_emitted_ray_integer_midpoint"
+        ),
         "semantic_reference_delta_ns": 0,
         "all_S_ref_capture_intervals_complete": True,
-        "all_S_ref_semantic_stamps_are_integer_midpoints": True,
+        "all_S_ref_semantic_stamps_match_contract": True,
+        "all_S_ref_semantic_stamps_are_integer_midpoints": (
+            temporal_contract
+            == LEGACY_DESKEW_MIDPOINT_TEMPORAL_CONTRACT
+        ),
+        "all_S_ref_semantic_stamps_are_global_maximum": (
+            temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+        ),
         "S_ref_capture_span_s": distribution(capture_spans_s),
+        "semantic_from_global_minimum_s": distribution(
+            semantic_from_minimum_s
+        ),
+        "global_maximum_from_semantic_s": distribution(
+            maximum_from_semantic_s
+        ),
         "evaluation_result_binding": dict(evaluation_binding),
         "raw_observability_result_binding": dict(raw_binding),
     }
@@ -871,6 +1033,7 @@ def evaluate_motion_frames(
                 minimum_capture_stamp_ns=stamp,
                 maximum_capture_stamp_ns=stamp + capture_intervals,
                 sensors=(),
+                temporal_contract="fixed_duration_unit_helper",
             )
             for stamp in ordered_stamps
         }
@@ -930,6 +1093,11 @@ def evaluate_motion_frames(
                 f"S_ref frame {stamp_ns} has non-positive capture span"
             )
         duration_s = duration_ns / 1.0e9
+        if interval.expected_semantic_stamp_ns != stamp_ns:
+            raise ValueError(
+                f"S_ref frame {stamp_ns} does not match its explicit "
+                f"{interval.temporal_contract} semantic reference"
+            )
         start_offset_s = abs(stamp_ns - start_ns) / 1.0e9
         end_offset_s = abs(end_ns - stamp_ns) / 1.0e9
         endpoint_maximum_side_gaps_s = {
@@ -971,7 +1139,9 @@ def evaluate_motion_frames(
                 + ", ".join(reasons)
             )
 
-        semantic_delta_ns = stamp_ns - interval.midpoint_ns
+        semantic_delta_ns = (
+            stamp_ns - interval.expected_semantic_stamp_ns
+        )
         frame_report: dict[str, Any] = {
             "stamp_ns": stamp_ns,
             "window_index": window_by_stamp[stamp_ns],
@@ -986,10 +1156,11 @@ def evaluate_motion_frames(
                 "semantic_stamp_ns": stamp_ns,
                 "integer_midpoint_ns": interval.midpoint_ns,
                 "semantic_stamp_delta_ns": semantic_delta_ns,
+                "semantic_to_integer_midpoint_delta_ns": (
+                    stamp_ns - interval.midpoint_ns
+                ),
                 "timestamp_alignment_mode": (
-                    "deskew_midpoint"
-                    if interval.sensors
-                    else "fixed_duration_unit_helper"
+                    interval.temporal_contract
                 ),
                 "source_sensors": list(interval.sensors),
                 "endpoint_maximum_side_gap_s": (
@@ -1408,6 +1579,18 @@ def build_report(
     ]
     relative_speed = summary["map_relative_speed_mps"]
     capture_span = summary["S_ref_capture_span_s"]
+    temporal_contract = capture_interval_evidence[
+        "timestamp_alignment_mode"
+    ]
+    scan_header_semantics = (
+        "Stage A output semantic stamp is the synchronized set's global "
+        "finite emitted-ray maximum capture instant"
+        if temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+        else (
+            "Stage A output semantic stamp is the integer midpoint of the "
+            "synchronized set's global finite emitted-ray capture bounds"
+        )
+    )
     return {
         "schema_version": 1,
         "artifact": "stage_b_motion_distortion_evidence",
@@ -1418,8 +1601,8 @@ def build_report(
             "paper_scan_frequency_hz": 20.0,
             "laguna_scan_acquisition_span_s": capture_span["median"],
             "laguna_scan_acquisition_span_source": (
-                "per-S_ref raw-observability global accepted-point "
-                "minimum/maximum capture bounds"
+                "per-S_ref raw-observability global finite emitted-ray "
+                "minimum/maximum capture bounds before return filtering"
             ),
             "laguna_frame_period_source": (
                 "formal Stage-B S_all header stamps"
@@ -1430,11 +1613,8 @@ def build_report(
                 "the paper uses 0.050 s and the Laguna header-to-header "
                 "period is about 0.100 s"
             ),
-            "scan_header_semantics": (
-                "Stage A output semantic stamp is the integer midpoint of "
-                "the synchronized set's global accepted-point minimum and "
-                "maximum capture instants"
-            ),
+            "scan_header_temporal_contract": temporal_contract,
+            "scan_header_semantics": scan_header_semantics,
             "deskew_applied": True,
             "deskew_scope": "ego_motion_only",
             "target_motion_compensated": False,
@@ -1470,8 +1650,8 @@ def build_report(
         "timing": {
             "scan_acquisition_span": {
                 "source": (
-                    "raw_observability per-S_ref global accepted-point "
-                    "capture bounds"
+                    "raw_observability per-S_ref global finite emitted-ray "
+                    "capture bounds before return filtering"
                 ),
                 "S_ref_count": summary["S_ref_scans"],
                 "S_ref_capture_span_s": capture_span,
@@ -1499,10 +1679,11 @@ def build_report(
             "target_maximum_side_gap_s": target_max_side_gap_s,
             "ego_maximum_side_gap_s": ego_max_side_gap_s,
             "endpoint_side_gap_policy": (
-                "the configured limits are the evaluator semantic-midpoint "
+                "the configured limits are relative to the evaluator's "
+                "validated semantic reference under the explicit temporal "
                 "contract; each capture endpoint adds only its absolute time "
-                "offset from that validated midpoint, preserving the same "
-                "reference cohort without extrapolation"
+                "offset from that reference, preserving the same cohort "
+                "without extrapolation"
             ),
             "ego_rear_to_cg_x_m": ego_rear_to_cg_x_m,
             "extrapolation_allowed": False,
@@ -1547,9 +1728,10 @@ def build_report(
                 "independent LiDAR perception ground truth"
             ),
             (
-                "every evaluator S_ref must have a complete deskew-midpoint "
-                "capture interval and four resolved pose endpoint queries; "
-                "the audit fails closed otherwise"
+                "every evaluator S_ref must have a complete capture interval "
+                "matching the explicit Stage A temporal contract and four "
+                "resolved pose endpoint queries; the audit fails closed "
+                "otherwise"
             ),
             (
                 "the post-EGO-deskew residual proxy follows target CG "
@@ -1590,6 +1772,15 @@ def parse_arguments(
         help=(
             "bound Stage-B raw-observability JSON carrying exact per-sensor "
             "capture bounds"
+        ),
+    )
+    parser.add_argument(
+        "--temporal-contract",
+        choices=TEMPORAL_CONTRACTS,
+        required=True,
+        help=(
+            "explicit raw-observability Stage A stamp contract; current "
+            "Laguna uses scan_end and deskew_midpoint is legacy only"
         ),
     )
     parser.add_argument("--paper", type=Path, default=Path("2501.14502v1.pdf"))
@@ -1673,7 +1864,9 @@ def main() -> int:
             capture_intervals,
             capture_interval_evidence,
         ) = raw_observability_capture_intervals(
-            evaluation_report, raw_observability
+            evaluation_report,
+            raw_observability,
+            arguments.temporal_contract,
         )
         bound_reference_stamps = {
             stamp

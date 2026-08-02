@@ -1,8 +1,9 @@
 # Paper methodology and Laguna contract
 
-Status: **the current run_2 + run_1 Stage A cycle is accepted and awaits its
-required phase commit.** Existing Stage B/C records are historical checkpoints
-bound to the earlier Stage A and must be rerun after this commit. Values marked
+Status: **the current run_2 + run_1 Stage A cycle is committed at `31b0019`,
+and the corresponding Stage B engineering cycle is accepted and ready for its
+required phase commit.** Stage C has not yet been accepted for this cycle.
+Values marked
 “measured” below were read from the current local artifacts and must be
 re-audited if the bag, `perception-ws`, `race_common`, map, tested binary, or
 configuration changes. See
@@ -46,7 +47,7 @@ paper.
 | Adjacent or overlapping multi-LiDAR FOV | Three decoded topics have front/left/right frames. Current race_common yaw placement creates front-to-side overlap and a narrow rear gap between the two side sensors. Cross-sensor merging occurs only after transforming to `base_link`, and all three neighboring seams (front-left, front-right, left-right rear) use the paper's `thmrg`. |
 | Known target dimensions | Required by Stage B. The paper does not publish AV-21 target length/width, so those values must come from the Laguna vehicle metadata and remain configurable. |
 | Precise EGO localization and a track map | The synchronized Laguna vehicle bag contains map-frame localization and track paths. Stage B must interpolate the EGO pose at the LiDAR header timestamp; using callback/processing time is forbidden. |
-| Motion distortion is negligible because relative speed is small | Not accepted without measurement. Before Stage B acceptance, relative speed and one-frame distortion must be reported from the Laguna target/EGO pose references, with their provenance and gaps. |
+| Motion distortion is negligible because relative speed is small | Not supported on Laguna. The accepted Stage B audit measures about 99.1 ms scan spans, 6.16–8.41 m/s relative-speed P95, and 1.40–1.53 m uncompensated target-motion residual P95. Ego motion is deskewed; target motion is left to Stage C without online GT. |
 
 ## Measured decoded-bag contracts
 
@@ -127,11 +128,11 @@ cohort uses run_2 plus the existing run_1 with one shared binary and parameter
 set. Parameter selection and final scoring used this same two-bag cohort, so it
 is cross-record consistency evidence, **not held-out generalization**.
 
-Jul26 chasing run_4 is excluded as `DATA_UNAVAILABLE`: its MCAP cannot be read
-as a finalized rosbag and its LiDAR PCAP is not finalized/does not contain a
-usable three-LiDAR data flow. This is missing input evidence, not an algorithm
-miss. A complete MCAP/PCAP or decoded bag is required before run_4 can enter
-the cohort.
+Jul26 chasing run_4 is excluded as `DATA_UNAVAILABLE`: its raw information
+MCAP exists, but no independently validated decoded front/left/right
+PointCloud2 rosbag is available. This is missing input evidence, not an
+algorithm miss. A validated decoded bag is required before run_4 can enter the
+cohort.
 
 The sibling SDK's structured-cloud row reordering helper cannot be called on
 this bag because the decoder intentionally publishes an unstructured
@@ -421,9 +422,11 @@ errors against the eligible Laguna pose reference without calling the
 transponder-derived stream independent perception ground truth.
 
 The paper-aligned hard rectangle remains authoritative for REF/VAR selection,
-Equation (5), and tie-to-REF behavior. Laguna adds two explicitly operational
-post-processing steps after that estimator:
+Equation (5), and tie-to-REF behavior. Laguna adds three explicitly operational
+adapters around that estimator:
 
+- a symmetric 100 m radial operating envelope, computed from the original
+  all-return cluster XY centroid before track/MBR/REF/VAR fitting;
 - deterministic fixed-footprint oriented-IoU suppression removes overlapping
   hypotheses caused by cross-sensor/cluster fragmentation; and
 - a soft boundary-evidence center plus frozen radial/tangential correction
@@ -444,6 +447,14 @@ because it also requires tracking results and exhaustive scene labels that are
 not available at Stage B. A Section V result of `NOT_OBSERVABLE` or
 `COMPARISON_SHORTFALL` remains exactly that; it is never renamed `PASS`, but it
 does not permanently block a Stage B engineering commit.
+
+For the current dual-record checkpoint, all-`S_ref` recall is 42.18% on run_1
+and 71.69% on run_2; near `abs(x)<=40 m` recall is 63.09% and 71.16%.
+Accordingly, Section V remains `COMPARISON_SHORTFALL`. The engineering
+observability gate is reported separately: among `S_ref` frames with at least
+three raw XYZ returns in the target-oriented ROI, recall is 85.17% and 90.45%,
+above the project threshold of 80%. This conditional denominator never
+replaces `S_ref` in the paper comparison and is never an online GT feature.
 
 Laguna is open-world for false-positive accounting. `/transponder/in` and its
 `/perception/tracked_objects` conversion provide the id=10 racer reference,

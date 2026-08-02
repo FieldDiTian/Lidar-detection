@@ -30,6 +30,9 @@ HISTORICAL_V1_CONFIG_SHA256 = (
     "0bb026f5ed9ced93896ba2fe088c83e9dd722454cc8e140eddd3983139e12554"
 )
 HISTORICAL_V1_CONFIG_SIZE_BYTES = 6030
+HISTORICAL_V1_ACCEPTANCE_PATH = (
+    ROOT / "docs/stage_b_acceptance_historical_v1.json"
+)
 
 # These timestamps are fixed ordering witnesses for the sealed-evidence
 # chronology contract.  They are deliberately independent of checkout mtimes;
@@ -51,6 +54,7 @@ from assess_stage_b_acceptance import (
     REQUIRED_STAGE_A_COMMIT,
     argument_parser,
     assess as assess_raw,
+    assess_current_dual_dataset,
     build_observable_cross_tab,
     main,
     wilson_95,
@@ -1211,7 +1215,7 @@ def test_historical_v1_config_fixture_matches_acceptance_golden():
         HISTORICAL_V1_CONFIG_PATH.resolve()
     )
     summary = json.loads(
-        (ROOT / "docs/stage_b_acceptance.json").read_text(
+        HISTORICAL_V1_ACCEPTANCE_PATH.read_text(
             encoding="utf-8"
         )
     )
@@ -1734,6 +1738,9 @@ def evidence_fixture():
         "default_suite": {
             "missing_suites": [],
             "unexpected_result_files": [],
+            "stage_b_skip_contract_passed": True,
+            "unexpected_skipped_test_names": [],
+            "invalid_stage_c_optional_skip_suites": [],
             "only_expected_real_map_skip": True,
         },
         "real_map_opt_in": {
@@ -2609,7 +2616,7 @@ def test_motion_evidence_tampering_fails_closed(
 def test_stage_a_prerequisite_is_latest_accepted_commit() -> None:
     assert (
         REQUIRED_STAGE_A_COMMIT
-        == "bcb152a630e9d3bf5cf933238960a7e5e7650adf"
+        == "31b0019cbbb79d45a8c537d541f0698b7feb7db8"
     )
 
 
@@ -3054,4 +3061,1043 @@ def test_cli_exit_codes_and_evidence_hashes(
             "expected_windows": expected_windows,
             "expected_frames_per_window": expected_frames_per_window,
         },
+    )
+
+
+CURRENT_BASELINES = {
+    "laguna_jul26_run1": {
+        "S_ref": 588,
+        "matched": 248,
+        "raw_ge3_eligible": 290,
+        "raw_ge3_matched": 247,
+        "near_eligible": 298,
+        "near_matched": 188,
+    },
+    "laguna_jul26_run2": {
+        "S_ref": 590,
+        "matched": 423,
+        "raw_ge3_eligible": 335,
+        "raw_ge3_matched": 303,
+        "near_eligible": 579,
+        "near_matched": 412,
+    },
+}
+
+
+def _current_evaluator_checks(baseline):
+    checks = {
+        name: evaluator_check(1, 1, True)
+        for name in acceptance_module.CURRENT_REQUIRED_EVALUATOR_ENGINEERING_CHECKS
+    }
+    checks.update(
+        {
+            "overall_recall": evaluator_check(
+                baseline["matched"] / baseline["S_ref"],
+                0.80,
+                False,
+                ">=",
+            ),
+            "overall_recall_wilson_lower": evaluator_check(
+                wilson_95(baseline["matched"], baseline["S_ref"])[0],
+                0.55,
+                False,
+                ">=",
+            ),
+            "near_abs_x_le_40_recall": evaluator_check(
+                baseline["near_matched"] / baseline["near_eligible"],
+                0.80,
+                False,
+                ">=",
+            ),
+            "near_recall_wilson_lower": evaluator_check(
+                wilson_95(
+                    baseline["near_matched"], baseline["near_eligible"]
+                )[0],
+                0.60,
+                False,
+                ">=",
+            ),
+        }
+    )
+    return checks
+
+
+def _current_result_manifest(dataset_id):
+    result_path = f"/evidence/current/{dataset_id}/result"
+    topics = {
+        f"/lidar_detection/current_topic_{index}": 600
+        for index in range(9)
+    }
+    binding = {
+        "aggregate_sha256": (
+            "1" * 64 if dataset_id.endswith("run1") else "2" * 64
+        ),
+        "semantic_stamp_sha256": (
+            "a" * 64 if dataset_id.endswith("run1") else "b" * 64
+        ),
+    }
+    return {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_canonical_result_manifest",
+        "accepted": True,
+        "failures": [],
+        "_live_recomputed_match": True,
+        "_requested_result_bag_path": result_path,
+        "result_bag": {"path": result_path},
+        "semantic_contract": {
+            "expected_frame_count": 600,
+            "expected_window_count": 5,
+            "expected_frames_per_window": 120,
+            "frame_count": 600,
+            "topic_counts": topics,
+            "windows": [
+                {"index": index, "frame_count": 120}
+                for index in range(5)
+            ],
+        },
+        "result_binding": binding,
+    }
+
+
+def _current_dataset_bundle(dataset_id, external_dataset):
+    baseline = CURRENT_BASELINES[dataset_id]
+    raw_eligible = baseline["raw_ge3_eligible"]
+    raw_matched = baseline["raw_ge3_matched"]
+    total_matched = baseline["matched"]
+    matched_indices = set(range(raw_matched))
+    matched_indices.update(
+        range(raw_eligible, raw_eligible + total_matched - raw_matched)
+    )
+    evaluation_frames = []
+    raw_frames = []
+    for index in range(600):
+        stamp_ns = 1_000_000_000 + index
+        is_reference = index < baseline["S_ref"]
+        is_matched = is_reference and index in matched_indices
+        evaluation_frames.append(
+            {
+                "stamp_ns": stamp_ns,
+                "reference_resolved": is_reference,
+                "association": {"matched": is_matched},
+            }
+        )
+        raw_points = 3 if is_reference and index < raw_eligible else 0
+        raw_frames.append(
+            {
+                "stamp_ns": stamp_ns,
+                "S_ref": is_reference,
+                "S_geom": is_reference,
+                "S_decoded_complete": is_reference,
+                "S_raw": raw_points >= 1,
+                "raw_roi_points": raw_points,
+                "target": {"signed_x_bin_m": "[10,20)"},
+            }
+        )
+
+    evaluator_checks = _current_evaluator_checks(baseline)
+    evaluation = {
+        "schema_version": 2,
+        "accepted": False,
+        "verdict": "COMPARISON_SHORTFALL",
+        "independent_ground_truth": False,
+        "reference": {"planar_only": True},
+        "association": {
+            "denominator": "S_ref",
+            "eligible": baseline["S_ref"],
+            "matched": baseline["matched"],
+            "recall": baseline["matched"] / baseline["S_ref"],
+            "wilson_95": wilson_95(
+                baseline["matched"], baseline["S_ref"]
+            ),
+        },
+        "near_abs_x_le_40_m": {
+            "denominator": "S_ref with abs(target_x)<=40m",
+            "eligible": baseline["near_eligible"],
+            "matched": baseline["near_matched"],
+            "recall": (
+                baseline["near_matched"] / baseline["near_eligible"]
+            ),
+        },
+        "scan_sets": {
+            "S_all": {"scans": 600},
+            "S_ref": {"scans": baseline["S_ref"]},
+            "S_pose": {"scans": baseline["matched"]},
+        },
+        "acceptance": {
+            "checks": evaluator_checks,
+            "failures": sorted(
+                name
+                for name, check in evaluator_checks.items()
+                if check["passed"] is not True
+            ),
+        },
+        "frames": evaluation_frames,
+    }
+    raw = {
+        "schema_version": 2,
+        "aggregate": {
+            "S_all": 600,
+            "S_ref": baseline["S_ref"],
+            "S_geom": baseline["S_ref"],
+            "S_decoded_complete": baseline["S_ref"],
+            "S_raw": raw_eligible,
+        },
+        "methodology_alignment": {
+            "figure_11_primary_denominator": "S_ref",
+            "input_dimensionality": (
+                "3D decoded XYZ; target ROI is a 3D oriented prism"
+            ),
+            "stage_b_state": (
+                "planar target {x,y,yaw}; signed-x/FOV analysis is 2D"
+            ),
+        },
+        "configuration": {
+            "race_common_extrinsics": {
+                topic: {}
+                for topic in (
+                    "/luminar_front/points",
+                    "/luminar_left/points",
+                    "/luminar_right/points",
+                )
+            },
+            "roi": {"minimum_raw_return_points": 1},
+            "timestamp_alignment": {"stage_a_stamp_mode": "scan_end"},
+        },
+        "inputs": {
+            "raw_reference_bag": external_dataset["raw_bag"]["path"],
+            "decoded_perception_ws_bag": external_dataset["decoded_bag"][
+                "path"
+            ],
+            "stamp_source": (
+                f"/evidence/current/{dataset_id}/result"
+            ),
+            "target_topic": "/perception/tracked_objects",
+            "target_id": 10,
+        },
+        "frames": raw_frames,
+    }
+    manifest = _current_result_manifest(dataset_id)
+    binding = copy.deepcopy(manifest["result_binding"])
+    evaluation["result_binding"] = copy.deepcopy(binding)
+    raw["result_binding"] = copy.deepcopy(binding)
+
+    proxy = {
+        "schema_version": 2,
+        "artifact_kind": "stage_b_false_positive_proxy_audit",
+        "accepted": True,
+        "failures": [],
+        "verdict_scope": "OPEN_WORLD_TARGET_ASSOCIATION_AUDIT",
+        "configuration": {
+            "assume_single_opponent_no_other_on_track_obstacle": False,
+            "known_untracked_observation_vehicle_present": True,
+            "outside_id10_classification": "unresolved",
+            "unresolved_reason": (
+                "known_untracked_observation_vehicle_present"
+            ),
+        },
+        "contract": {
+            "temporal_contract": "scan-end-offset-v1",
+            "minimum_return_gate_added": False,
+            "online_classifier_changed": False,
+            "pcd_distance_gate_added": False,
+            "height_gate_added": False,
+            "recording_boundary_array_contract": {
+                "purpose": "bounded converter-buffer recording artifact",
+                "maximum_count": 10,
+                "maximum_time_gap_s": 1.0,
+                "vehicle_or_detection_count_prior": False,
+            },
+        },
+        "result_integrity": {
+            "detection_frames": 600,
+            "exact_stamp_multiset_join": True,
+            "detection_point_step_bytes": 84,
+            "wire_schema_validation": "exact_explicit_contract",
+            "temporal_contract": "scan-end-offset-v1",
+        },
+        "nominal": {
+            "false_positive_proxy": {
+                "semantic_false_positive_rate_available": False,
+                "definite_detection_count": None,
+                "normalization_denominator_all_output_frames": 600,
+            }
+        },
+        "reference_integrity": {
+            "tracked_recording_boundary_arrays": {
+                "allowed_only_outside_transponder_capture_interval": True,
+                "contract_enforced": True,
+                "maximum_allowed_count": 10,
+                "maximum_allowed_time_gap_s": 1.0,
+                "count": 0,
+                "leading_count": 0,
+                "trailing_count": 0,
+                "maximum_leading_gap_s": 0.0,
+                "maximum_trailing_gap_s": 0.0,
+                "excluded_from_target_reference": True,
+            }
+        },
+        "result_binding": copy.deepcopy(binding),
+    }
+    dimension = {
+        "schema_version": 1,
+        "inputs": {"temporal_contract": "scan-end-offset-v1"},
+        "method": {"planar_only": True, "post_nms_input": True},
+        "nominal_online_reproduction": {
+            "maximum_center_error_m": 0.0,
+            "threshold_m": 0.01,
+            "reference_inlier_exact_matches": 600,
+            "reference_inlier_checks": 600,
+            "variance_inlier_exact_matches": 600,
+            "variance_inlier_checks": 600,
+        },
+        "variants": {
+            name: {}
+            for name in acceptance_module.EXPECTED_DIMENSION_VARIANTS
+        },
+        "result_binding": copy.deepcopy(binding),
+    }
+    wire_report = {
+        "schema_version": 1,
+        "accepted": True,
+        "failures": [],
+        "temporal_contract": {"name": "scan-end-offset-v1"},
+        "expected": {
+            "frames_per_topic": 600,
+            "detection_point_step": 84,
+        },
+        "topics": {
+            "detections": {
+                "frames": 600,
+                "point_steps": [{"value": 84, "count": 600}],
+            },
+            "markers": {"cube_any_action": 0},
+        },
+        "result_binding": copy.deepcopy(binding),
+    }
+    motion_report = {
+        "schema_version": 1,
+        "artifact": "stage_b_motion_distortion_evidence",
+        "planar_only": True,
+        "acceptance_gated": False,
+        "paper_alignment": {
+            "scan_header_temporal_contract": "scan_end",
+        },
+        "evidence_binding": {
+            "timestamp_alignment_mode": "scan_end",
+            "raw_observability_stage_a_stamp_mode": "scan_end",
+            "capture_interval_source": (
+                "ALL_FINITE_EMITTED_RAY_TIMESTAMPS_BEFORE_RETURN_FILTERING"
+            ),
+            "semantic_reference_rule": (
+                "global_finite_emitted_ray_maximum"
+            ),
+            "result_binding_matches_evaluation": True,
+            "semantic_stamps_match_evaluation": True,
+            "S_ref_stamps_match_evaluation": True,
+            "all_S_ref_capture_intervals_complete": True,
+            "all_S_ref_semantic_stamps_match_contract": True,
+            "all_S_ref_semantic_stamps_are_global_maximum": True,
+            "all_S_ref_semantic_stamps_are_integer_midpoints": False,
+            "frame_count": 600,
+            "S_ref_count": baseline["S_ref"],
+            "global_maximum_from_semantic_s": {
+                "n": baseline["S_ref"],
+                "minimum": 0.0,
+                "maximum": 0.0,
+                "mean": 0.0,
+                "median": 0.0,
+                "p95": 0.0,
+            },
+        },
+        "summary": {
+            "scan_count": 600,
+            "S_ref_scans": baseline["S_ref"],
+            "reference_resolved_scans": baseline["S_ref"],
+            "motion_distribution_scans": baseline["S_ref"],
+            "all_S_ref_capture_intervals_valid": True,
+            "all_S_ref_endpoint_interpolations_resolved": True,
+            "scans_with_any_unresolved_endpoint": 0,
+            "endpoint_rejection_counts": {},
+            "reference_resolved_fraction_per_S_ref": 1.0,
+        },
+        "result_binding": copy.deepcopy(binding),
+    }
+    track = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_track_reference_audit",
+        "accepted": True,
+        "failures": [],
+        "provenance": {
+            "raw_bag": {"path": external_dataset["raw_bag"]["path"]},
+            "fixed_map": {
+                "path": acceptance_module.EXPECTED_MAP_PATH,
+                "sha256": acceptance_module.EXPECTED_MAP_SHA256,
+                "point_count": acceptance_module.EXPECTED_MAP_POINT_COUNT,
+            },
+        },
+    }
+    stage_a_config_sha256 = "a" * 64
+    stage_b_config_sha256 = "b" * 64
+    capture = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_window_replay_capture_report",
+        "accepted": True,
+        "capture_completed": True,
+        "execution_status": "CAPTURE_COMPLETE",
+        "pipeline": "stage-b",
+        "output_bag": manifest["result_bag"]["path"],
+        "topic_counts": copy.deepcopy(
+            manifest["semantic_contract"]["topic_counts"]
+        ),
+        "inputs": {
+            "raw_bag": external_dataset["raw_bag"]["path"],
+            "decoded_bag": external_dataset["decoded_bag"]["path"],
+        },
+        "runtime_binding": {
+            "segmentation_config": {"sha256": stage_a_config_sha256},
+            "vehicle_detection_config": {"sha256": stage_b_config_sha256},
+            "runtime_package": {
+                "executables": {
+                    "segmentation_node": {"sha256": "c" * 64},
+                    "vehicle_detection_node": {"sha256": "d" * 64},
+                }
+            },
+        },
+        "windows": [
+            {
+                "decoded_offset_s": offset,
+                "duration_s": 12.0,
+                "expected_frames": 120,
+            }
+            for offset in acceptance_module.CURRENT_DATASET_CONTRACTS[
+                dataset_id
+            ]["capture_decoded_offsets_s"]
+        ],
+    }
+    return {
+        "evaluation": evaluation,
+        "raw_observability": raw,
+        "false_positive_proxy": proxy,
+        "dimension_sensitivity": dimension,
+        "wire_audit": wire_report,
+        "motion_distortion": motion_report,
+        "track_reference": track,
+        "result_manifest": manifest,
+        "capture_report": capture,
+    }
+
+
+def current_dual_dataset_inputs():
+    external_datasets = {
+        dataset_id: {
+            "availability": "AVAILABLE",
+            "raw_bag": {
+                "path": f"/evidence/current/{dataset_id}/raw.mcap",
+                "sha256": "3" * 64,
+                "size_bytes": 1000,
+            },
+            "decoded_bag": {
+                "path": f"/evidence/current/{dataset_id}/decoded.mcap",
+                "sha256": "4" * 64,
+                "size_bytes": 2000,
+            },
+        }
+        for dataset_id in CURRENT_BASELINES
+    }
+    datasets = {
+        dataset_id: _current_dataset_bundle(
+            dataset_id, external_datasets[dataset_id]
+        )
+        for dataset_id in CURRENT_BASELINES
+    }
+    repository_head = "f" * 40
+    tested_source = {
+        "repository_head": repository_head,
+        "_live_recomputed_match": True,
+        "manifest_sha256": "e" * 64,
+        "files": [
+            {
+                "path": "config/laguna_segmentation.yaml",
+                "sha256": "a" * 64,
+            },
+            {
+                "path": "config/laguna_vehicle_detection.yaml",
+                "sha256": "b" * 64,
+            },
+        ],
+        "_online_target_count_cap": {
+            "passed": True,
+            "scene_cardinality_used_as_algorithm_limit": False,
+            "forbidden_online_parameters": [],
+            "forbidden_online_source_tokens": [],
+        },
+    }
+    stage_a = {
+        "schema_version": 3,
+        "stage": "A - Point Cloud Segmentation",
+        "accepted": True,
+        "failures": [],
+        "datasets": {
+            dataset_id: {"accepted": True}
+            for dataset_id in CURRENT_BASELINES
+        },
+        "thresholds": {
+            "replay_frames_per_dataset": 600,
+            "windows_per_dataset": 5,
+            "frames_per_window": 120,
+        },
+        "inputs": [
+            {"role": "canonical_config", "sha256": "a" * 64}
+        ],
+        "_required_commit": REQUIRED_STAGE_A_COMMIT,
+        "_required_commit_is_ancestor": True,
+        "_repository_head": repository_head,
+    }
+    test_evidence = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_test_evidence",
+        "accepted": True,
+        "failures": [],
+        "tested_source": {
+            "manifest_sha256": tested_source["manifest_sha256"]
+        },
+        "build_evidence": {
+            "all_binaries_exist": True,
+            "all_binaries_fresh_vs_source": True,
+            "binaries": [
+                {
+                    "path": "/opt/current/segmentation_node",
+                    "exists": True,
+                    "fresh_vs_source": True,
+                    "sha256": "c" * 64,
+                },
+                {
+                    "path": "/opt/current/vehicle_detection_node",
+                    "exists": True,
+                    "fresh_vs_source": True,
+                    "sha256": "d" * 64,
+                },
+            ],
+        },
+    }
+    replay = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_replay_time_audit",
+        "accepted": True,
+        "failures": [],
+    }
+    external = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_dual_dataset_external_provenance",
+        "accepted": True,
+        "failures": [],
+        "datasets": external_datasets,
+        "fixed_map": {
+            "path": acceptance_module.EXPECTED_MAP_PATH,
+            "sha256": acceptance_module.EXPECTED_MAP_SHA256,
+            "point_count": acceptance_module.EXPECTED_MAP_POINT_COUNT,
+        },
+        "data_availability": {
+            "laguna_jul26_run4": {
+                "status": "DATA_UNAVAILABLE",
+                "acceptance_role": "INFORMATIONAL_ONLY",
+                "algorithm_verdict_contribution": False,
+                "reason": "fixture intentionally has no run4 artifact",
+            }
+        },
+    }
+    center = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_center_calibration_development_cv",
+        "inputs": {
+            "verification_mode": (
+                "canonical_manifest_dataset_time_contract"
+            ),
+            "development_inputs_verified": True,
+            "scenarios": {
+                dataset_id: {
+                    "input_contract_verified": True,
+                    "verification_mode": (
+                        "canonical_manifest_dataset_time_contract"
+                    ),
+                    "dataset_id": dataset_id,
+                    "temporal_contract": "scan-end-offset-v1",
+                    "result_binding": copy.deepcopy(
+                        datasets[dataset_id]["result_manifest"][
+                            "result_binding"
+                        ]
+                    ),
+                }
+                for dataset_id in CURRENT_BASELINES
+            },
+        },
+        "fold_definition": {
+            "windows": [{"all_frames": 120} for _ in range(10)]
+        },
+    }
+    return {
+        "datasets": datasets,
+        "replay_time": replay,
+        "test_evidence": test_evidence,
+        "external_provenance": external,
+        "tested_source": tested_source,
+        "stage_a_acceptance": stage_a,
+        "center_calibration": center,
+    }
+
+
+def _assess_current(inputs):
+    return assess_current_dual_dataset(
+        inputs["datasets"],
+        replay_time=inputs["replay_time"],
+        test_evidence=inputs["test_evidence"],
+        external_provenance=inputs["external_provenance"],
+        tested_source=inputs["tested_source"],
+        stage_a_acceptance=inputs["stage_a_acceptance"],
+        center_calibration=inputs["center_calibration"],
+    )
+
+
+def test_current_dual_dataset_baseline_passes_engineering_only() -> None:
+    report = _assess_current(current_dual_dataset_inputs())
+
+    assert report["engineering_verdict"] == "PASS", report[
+        "blocking_failures"
+    ]
+    assert report["engineering_checkpoint_passed"] is True
+    assert report["commit_allowed"] is True
+    assert report["blocking_failures"] == []
+    assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert report["section_v_reproduced"] is False
+    assert report["final_pipeline_acceptance_passed"] is False
+    expected_gates = {
+        "laguna_jul26_run1": (247, 290),
+        "laguna_jul26_run2": (303, 335),
+    }
+    for dataset_id, (matched, eligible) in expected_gates.items():
+        dataset = report["datasets"][dataset_id]
+        gate = dataset["conditional_recall_engineering_gate"]
+        assert gate["matched"] == matched
+        assert gate["eligible"] == eligible
+        assert gate["recall"] == pytest.approx(matched / eligible)
+        assert gate["passed"] is True
+        assert gate["online_classifier_gate"] is False
+        assert gate["may_replace_S_ref_section_v_denominator"] is False
+        assert dataset["section_v"]["status"] == "COMPARISON_SHORTFALL"
+        assert dataset["section_v"]["primary"]["denominator"] == "S_ref"
+        assert dataset["section_v"]["comparison_shortfalls"]
+        assert all(
+            check["status"] == "COMPARISON_SHORTFALL"
+            for check in dataset["section_v"]["comparison_checks"].values()
+        )
+
+
+def test_current_missing_figure_11_check_fails_evidence_but_keeps_shortfall() -> None:
+    inputs = current_dual_dataset_inputs()
+    evaluation = inputs["datasets"]["laguna_jul26_run1"]["evaluation"]
+    missing = "overall_recall"
+    evaluation["acceptance"]["checks"].pop(missing)
+    evaluation["acceptance"]["failures"].remove(missing)
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "laguna_jul26_run1:figure_11_comparison_check_set_complete"
+        in report["blocking_failures"]
+    )
+    assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert f"missing:{missing}" in report["comparison_shortfalls"][
+        "laguna_jul26_run1"
+    ]
+
+
+def test_current_dimension_requires_scan_end_wire_contract() -> None:
+    inputs = current_dual_dataset_inputs()
+    dimension = inputs["datasets"]["laguna_jul26_run2"][
+        "dimension_sensitivity"
+    ]
+    dimension["inputs"]["temporal_contract"] = "legacy-header"
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "laguna_jul26_run2:dimension_temporal_contract"
+        in report["blocking_failures"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            lambda motion: motion["paper_alignment"].update(
+                scan_header_temporal_contract="deskew_midpoint"
+            ),
+            "motion_scan_header_temporal_contract",
+        ),
+        (
+            lambda motion: motion["evidence_binding"].update(
+                capture_interval_source="ROI_POINTS_ONLY"
+            ),
+            "motion_capture_interval_source",
+        ),
+        (
+            lambda motion: motion["evidence_binding"].update(
+                all_S_ref_semantic_stamps_are_global_maximum=False
+            ),
+            "motion_all_S_ref_semantic_stamps_are_global_maximum",
+        ),
+        (
+            lambda motion: motion["summary"].update(
+                scans_with_any_unresolved_endpoint=1
+            ),
+            "motion_unresolved_endpoint_scans",
+        ),
+    ),
+)
+def test_current_motion_contract_fails_closed(
+    mutation, blocking_check
+) -> None:
+    inputs = current_dual_dataset_inputs()
+    motion = inputs["datasets"]["laguna_jul26_run1"][
+        "motion_distortion"
+    ]
+    mutation(motion)
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"laguna_jul26_run1:{blocking_check}" in report[
+        "blocking_failures"
+    ]
+
+
+def test_current_raw_ge3_threshold_regression_blocks_engineering() -> None:
+    inputs = current_dual_dataset_inputs()
+    run1 = inputs["datasets"]["laguna_jul26_run1"]["evaluation"]
+    for frame in run1["frames"][:16]:
+        frame["association"]["matched"] = False
+    run1["association"]["matched"] = 232
+    run1["association"]["recall"] = 232 / 588
+
+    report = _assess_current(inputs)
+
+    gate = report["datasets"]["laguna_jul26_run1"][
+        "conditional_recall_engineering_gate"
+    ]
+    assert gate["matched"] == 231
+    assert gate["eligible"] == 290
+    assert gate["recall"] < 0.80
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "laguna_jul26_run1:raw_ge3_conditional_recall"
+        in report["blocking_failures"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            lambda proxy: proxy["configuration"].update(
+                assume_single_opponent_no_other_on_track_obstacle=True
+            ),
+            "fp_not_closed_world",
+        ),
+        (
+            lambda proxy: proxy["configuration"].update(
+                known_untracked_observation_vehicle_present=False
+            ),
+            "fp_cybertruck_declared",
+        ),
+        (
+            lambda proxy: proxy["nominal"]["false_positive_proxy"].update(
+                semantic_false_positive_rate_available=True
+            ),
+            "fp_semantic_rate_unavailable",
+        ),
+        (
+            lambda proxy: proxy["reference_integrity"][
+                "tracked_recording_boundary_arrays"
+            ].update(maximum_leading_gap_s=1.1),
+            "fp_boundary_observed_leading_gap_s",
+        ),
+        (
+            lambda proxy: proxy["contract"][
+                "recording_boundary_array_contract"
+            ].update(vehicle_or_detection_count_prior=True),
+            "fp_boundary_contract_not_vehicle_count_prior",
+        ),
+    ),
+)
+def test_current_false_positive_contract_fails_closed(
+    mutation, blocking_check
+) -> None:
+    inputs = current_dual_dataset_inputs()
+    proxy = inputs["datasets"]["laguna_jul26_run1"][
+        "false_positive_proxy"
+    ]
+    mutation(proxy)
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"laguna_jul26_run1:{blocking_check}" in report[
+        "blocking_failures"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            lambda wire_report: wire_report["temporal_contract"].update(
+                name="scan-midpoint-v0"
+            ),
+            "wire_temporal_contract",
+        ),
+        (
+            lambda wire_report: wire_report["expected"].update(
+                detection_point_step=80
+            ),
+            "wire_point_step",
+        ),
+    ),
+)
+def test_current_wire_contract_fails_closed(
+    mutation, blocking_check
+) -> None:
+    inputs = current_dual_dataset_inputs()
+    wire_report = inputs["datasets"]["laguna_jul26_run2"]["wire_audit"]
+    mutation(wire_report)
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"laguna_jul26_run2:{blocking_check}" in report[
+        "blocking_failures"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "blocking_check"),
+    (
+        ("schema_version", 2, "stage_a_schema"),
+        ("_required_commit_is_ancestor", False, "stage_a_commit_is_ancestor"),
+    ),
+)
+def test_current_stage_a_schema3_and_ancestor_are_required(
+    field, value, blocking_check
+) -> None:
+    inputs = current_dual_dataset_inputs()
+    inputs["stage_a_acceptance"][field] = value
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"shared:{blocking_check}" in report["blocking_failures"]
+
+
+def test_current_online_target_count_cap_fails_closed() -> None:
+    inputs = current_dual_dataset_inputs()
+    cap_audit = inputs["tested_source"]["_online_target_count_cap"]
+    cap_audit["passed"] = False
+    cap_audit["forbidden_online_parameters"] = ["max_target_count"]
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert "shared:no_online_target_count_cap" in report[
+        "blocking_failures"
+    ]
+    assert report["verdict_contract"]["online_target_count_cap_applied"] is False
+    assert (
+        report["verdict_contract"]["scene_vehicle_count_used_as_algorithm_limit"]
+        is False
+    )
+
+
+def test_current_run4_unavailable_is_informational_only() -> None:
+    inputs = current_dual_dataset_inputs()
+    report = _assess_current(inputs)
+
+    run4 = report["data_availability"]["laguna_jul26_run4"]
+    assert run4["status"] == "DATA_UNAVAILABLE"
+    assert run4["acceptance_role"] == "INFORMATIONAL_ONLY"
+    assert run4["algorithm_verdict_contribution"] is False
+    assert run4["algorithm_pass"] is None
+    assert run4["algorithm_fail"] is None
+    assert report["engineering_verdict"] == "PASS", report[
+        "blocking_failures"
+    ]
+
+    inconsistent = copy.deepcopy(inputs)
+    inconsistent_run4 = inconsistent["external_provenance"][
+        "data_availability"
+    ]["laguna_jul26_run4"]
+    inconsistent_run4["status"] = "AVAILABLE"
+    inconsistent_run4["algorithm_verdict_contribution"] = True
+    inconsistent_report = _assess_current(inconsistent)
+    inconsistent_output = inconsistent_report["data_availability"][
+        "laguna_jul26_run4"
+    ]
+    assert inconsistent_report["engineering_verdict"] == "PASS"
+    assert inconsistent_output["contract_checks"]["status"]["passed"] is False
+    assert (
+        inconsistent_output["contract_checks"][
+            "algorithm_verdict_contribution"
+        ]["engineering_gated"]
+        is False
+    )
+
+
+def test_current_cli_requires_complete_explicit_dataset_sets() -> None:
+    shared = [
+        "--current-dual-dataset-contract",
+        "--replay-time",
+        "replay.json",
+        "--test-evidence",
+        "tests.json",
+        "--center-calibration",
+        "center.json",
+        "--stage-a-acceptance",
+        "stage_a.json",
+        "--external-provenance",
+        "external.json",
+        "--tested-source",
+        "source.json",
+    ]
+    dataset_options = []
+    for prefix in ("run1", "run2"):
+        for field in acceptance_module._DATASET_CLI_FIELDS:
+            dataset_options.extend(
+                [
+                    f"--{prefix}-{field.replace('_', '-')}",
+                    f"{prefix}_{field}.json",
+                ]
+            )
+    arguments = argument_parser().parse_args([*shared, *dataset_options])
+    paths = list(acceptance_module._input_paths(arguments))
+    assert len(paths) == 24
+    assert Path("run1_result_bag.json") not in paths
+    assert Path("run2_result_bag.json") not in paths
+
+    incomplete = argument_parser().parse_args(
+        [*shared, *dataset_options[:-2]]
+    )
+    with pytest.raises(ValueError, match="missing=.*result_manifest"):
+        list(acceptance_module._input_paths(incomplete))
+
+
+def test_current_dual_dataset_cli_runs_fail_closed_path(
+    tmp_path, monkeypatch
+) -> None:
+    inputs = current_dual_dataset_inputs()
+    source_on_disk = copy.deepcopy(inputs["tested_source"])
+    source_on_disk.pop("_live_recomputed_match")
+    cap_audit = source_on_disk.pop("_online_target_count_cap")
+    stage_a_on_disk = copy.deepcopy(inputs["stage_a_acceptance"])
+    stage_a_on_disk.pop("_required_commit")
+    stage_a_on_disk.pop("_required_commit_is_ancestor")
+    stage_a_on_disk.pop("_repository_head")
+
+    def write_report(name, report):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        return path
+
+    shared_paths = {
+        "replay-time": write_report(
+            "replay", inputs["replay_time"]
+        ),
+        "test-evidence": write_report(
+            "test_evidence", inputs["test_evidence"]
+        ),
+        "center-calibration": write_report(
+            "center", inputs["center_calibration"]
+        ),
+        "stage-a-acceptance": write_report(
+            "stage_a", stage_a_on_disk
+        ),
+        "external-provenance": write_report(
+            "external", inputs["external_provenance"]
+        ),
+        "tested-source": write_report("source", source_on_disk),
+    }
+    manifests_by_bag = {}
+    arguments = ["--current-dual-dataset-contract"]
+    for dataset_id, prefix in zip(
+        acceptance_module.CURRENT_DATASET_IDS,
+        ("run1", "run2"),
+        strict=True,
+    ):
+        bundle = inputs["datasets"][dataset_id]
+        for field in acceptance_module._DATASET_CLI_FIELDS:
+            option = f"--{prefix}-{field.replace('_', '-')}"
+            if field == "result_bag":
+                bag = Path(bundle["result_manifest"]["result_bag"]["path"])
+                arguments.extend([option, str(bag)])
+                continue
+            report = copy.deepcopy(bundle[field])
+            if field == "result_manifest":
+                report.pop("_live_recomputed_match")
+                report.pop("_requested_result_bag_path")
+                bag = Path(report["result_bag"]["path"])
+                manifests_by_bag[bag] = copy.deepcopy(report)
+            path = write_report(f"{prefix}_{field}", report)
+            arguments.extend([option, str(path)])
+    for option, path in shared_paths.items():
+        arguments.extend([f"--{option}", str(path)])
+    output = tmp_path / "current_combined.json"
+    arguments.extend(["--output", str(output)])
+
+    build_calls = []
+
+    def fake_build(path, **kwargs):
+        build_calls.append((path, kwargs))
+        return copy.deepcopy(manifests_by_bag[path])
+
+    monkeypatch.setattr(
+        acceptance_module, "build_result_manifest", fake_build
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "audit_tested_source",
+        lambda repository: copy.deepcopy(source_on_disk),
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "audit_online_target_count_cap",
+        lambda repository: copy.deepcopy(cap_audit),
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "_git_head",
+        lambda repository: inputs["tested_source"]["repository_head"],
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "_git_is_ancestor",
+        lambda repository, ancestor, descendant: True,
+    )
+
+    assert main(arguments) == 0
+    rendered = json.loads(output.read_text(encoding="utf-8"))
+    assert rendered["contract_mode"] == (
+        "laguna_jul26_run1_run2_current_v1"
+    )
+    assert rendered["engineering_verdict"] == "PASS"
+    assert rendered["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert len(rendered["evidence_files"]) == 24
+    assert len(build_calls) == 2
+    assert all(
+        kwargs
+        == {
+            "expected_frames": 600,
+            "expected_windows": 5,
+            "expected_frames_per_window": 120,
+        }
+        for _, kwargs in build_calls
     )

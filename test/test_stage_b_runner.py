@@ -15,6 +15,7 @@ import scripts.run_stage_b_windows as runner
 from scripts.run_stage_b_windows import (
     BagSummary,
     BagTopicSummary,
+    EPOCH_CLEANUP_TOPICS,
     OUTPUT_TOPICS,
     RAW_TOPICS,
     REVIEW_RAW_TOPICS,
@@ -28,6 +29,7 @@ from scripts.run_stage_b_windows import (
     _pipeline_launch_command,
     _pipeline_output_topics,
     _runtime_package_provenance,
+    _requires_backward_clock_observation,
     _segmentation_config_provenance,
     _stage_c_endpoints_ready,
     _stage_b_launch_command,
@@ -479,6 +481,9 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
     assert arguments.execution_mode == "standalone"
     assert arguments.output_report is None
     assert arguments.log_directory is None
+    assert arguments.active_replay_rate == 1.0
+    assert arguments.decoded_head_start_wall_s == 0.0
+    assert arguments.expected_epoch_resets == 0
     assert arguments.live_only is False
     assert arguments.include_review_topics is False
     assert _stage_b_launch_command(
@@ -490,6 +495,165 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
         "laguna_detection.launch.py",
         "use_sim_time:=true",
     )
+
+
+@pytest.mark.parametrize("value", ("0", "-0.1", "nan", "inf", "bad"))
+def test_active_replay_rate_rejects_non_positive_or_non_finite(
+    value: str,
+) -> None:
+    with pytest.raises(SystemExit):
+        argument_parser().parse_args(
+            [
+                "--raw-bag",
+                "raw",
+                "--decoded-bag",
+                "decoded",
+                "--output",
+                "output",
+                "--window",
+                "214:12",
+                "--active-replay-rate",
+                value,
+            ]
+        )
+
+
+@pytest.mark.parametrize("value", ("-0.1", "nan", "inf", "bad"))
+def test_decoded_head_start_rejects_negative_or_non_finite(
+    value: str,
+) -> None:
+    with pytest.raises(SystemExit):
+        argument_parser().parse_args(
+            [
+                "--raw-bag",
+                "raw",
+                "--decoded-bag",
+                "decoded",
+                "--output",
+                "output",
+                "--window",
+                "214:12",
+                "--decoded-head-start-wall-s",
+                value,
+            ]
+        )
+
+
+def test_expected_epoch_resets_accepts_non_negative_integer() -> None:
+    arguments = argument_parser().parse_args(
+        [
+            "--raw-bag",
+            "raw",
+            "--decoded-bag",
+            "decoded",
+            "--output",
+            "output",
+            "--window",
+            "214:12",
+            "--expected-epoch-resets",
+            "3",
+        ]
+    )
+    assert arguments.expected_epoch_resets == 3
+
+
+@pytest.mark.parametrize("value", ("-1", "1.0", "+1", "bad"))
+def test_expected_epoch_resets_rejects_non_integer(value: str) -> None:
+    with pytest.raises(SystemExit):
+        argument_parser().parse_args(
+            [
+                "--raw-bag",
+                "raw",
+                "--decoded-bag",
+                "decoded",
+                "--output",
+                "output",
+                "--window",
+                "214:12",
+                "--expected-epoch-resets",
+                value,
+            ]
+        )
+
+
+def test_repeated_epoch_accounting_allows_only_cleanup_samples(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "result"
+    output.mkdir()
+    import yaml
+
+    document = _metadata(40)
+    topic_counts = document["rosbag2_bagfile_information"][
+        "topics_with_message_count"
+    ]
+    by_topic = {
+        item["topic_metadata"]["name"]: item for item in topic_counts
+    }
+    for topic in EPOCH_CLEANUP_TOPICS:
+        by_topic[topic]["message_count"] = 43
+    (output / "metadata.yaml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
+
+    counts = _verify_result_counts(
+        output, 40, expected_epoch_resets=3
+    )
+    assert all(counts[topic] == 43 for topic in EPOCH_CLEANUP_TOPICS)
+    with pytest.raises(RuntimeError, match="topic accounting"):
+        _verify_result_counts(output, 40)
+
+    by_topic[OUTPUT_TOPICS[0]]["message_count"] = 43
+    (output / "metadata.yaml").write_text(
+        yaml.safe_dump(document), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="topic accounting"):
+        _verify_result_counts(
+            output, 40, expected_epoch_resets=3
+        )
+
+
+def test_decoded_player_uses_explicit_active_replay_rate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = {}
+
+    class FakeManagedProcess:
+        def __init__(self, command, log_path, environment):
+            captured["command"] = tuple(command)
+
+    monkeypatch.setattr(runner, "ManagedProcess", FakeManagedProcess)
+    window = _run1_plan(parse_window("214:1")).windows[0]
+    runner._start_decoded_player(
+        window,
+        tmp_path / "decoded",
+        tmp_path / "qos.yaml",
+        tmp_path / "decoded.log",
+        {"ROS_DOMAIN_ID": "181"},
+        0.05,
+    )
+
+    command = captured["command"]
+    rate_index = command.index("--rate")
+    assert command[rate_index + 1] == "0.05"
+
+
+def test_default_rate_does_not_require_raw_player_set_rate_service() -> None:
+    source = (ROOT / "scripts" / "run_stage_b_windows.py").read_text(
+        encoding="utf-8"
+    )
+    assert "if active_replay_rate != 1.0:" in source
+    assert source.index("if active_replay_rate != 1.0:") < source.index(
+        'controller.set_player_rate(\n'
+        '                    "/stage_b_raw_player/set_rate"'
+    )
+
+
+def test_repeated_or_earlier_window_waits_for_new_clock_epoch() -> None:
+    assert _requires_backward_clock_observation(2_000, 1_000)
+    assert _requires_backward_clock_observation(2_000, 2_000)
+    assert not _requires_backward_clock_observation(1_000, 2_000)
+    assert not _requires_backward_clock_observation(None, 2_000)
 
 
 @pytest.mark.parametrize("value", ("-0.001", "nan", "inf", "-inf", "bad"))

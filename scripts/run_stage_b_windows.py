@@ -39,7 +39,7 @@ from rclpy.qos import (
     QoSProfile,
     QoSReliabilityPolicy,
 )
-from rosbag2_interfaces.srv import IsPaused, Pause, Resume
+from rosbag2_interfaces.srv import IsPaused, Pause, Resume, SetRate
 from rosgraph_msgs.msg import Clock
 
 
@@ -112,6 +112,15 @@ OUTPUT_TOPICS = (
     "/lidar_detection/vehicle_detection_diagnostics",
     "/lidar_detection/vehicle_detection_latency_ms",
     "/lidar_detection/vehicle_detection_total_latency_ms",
+)
+# A replay epoch reset deliberately publishes one empty cleanup sample on
+# these visualization outputs before the next epoch is accepted.  Formal
+# single-pass captures expect no resets; repeated-window replay audits can
+# state the independently expected reset count explicitly.
+EPOCH_CLEANUP_TOPICS = (
+    "/lidar_detection/vehicle_detection_markers",
+    "/lidar_detection/ego_vehicle_markers",
+    "/lidar_detection/vehicle_detection_map_poses",
 )
 STAGE_C_OUTPUT_TOPICS = (
     "/lidar_detection/tracked_vehicles",
@@ -235,6 +244,31 @@ def parse_non_negative_finite_float(value: str) -> float:
     if not math.isfinite(parsed) or parsed < 0.0:
         raise argparse.ArgumentTypeError(
             "value must be a finite, non-negative number"
+        )
+    return parsed
+
+
+def parse_positive_finite_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise argparse.ArgumentTypeError(
+            "value must be finite and strictly positive"
+        )
+    return parsed
+
+
+def parse_non_negative_int(value: str) -> int:
+    """Parse an explicit base-10 integer that is at least zero."""
+
+    try:
+        parsed = int(value, 10)
+    except (TypeError, ValueError) as error:
+        raise argparse.ArgumentTypeError(
+            "value must be a non-negative integer"
+        ) from error
+    if str(parsed) != str(value).strip() or parsed < 0:
+        raise argparse.ArgumentTypeError(
+            "value must be a non-negative integer"
         )
     return parsed
 
@@ -572,8 +606,47 @@ class ReplayController(Node):
             rclpy.spin_once(self, timeout_sec=0.1)
         return self.latest_clock_ns
 
+    def wait_for_backward_clock(
+        self, previous_ns: int, timeout_s: float
+    ) -> int:
+        """Wait until a newly started replay publishes an earlier epoch."""
+
+        deadline = time.monotonic() + timeout_s
+        while (
+            self.latest_clock_ns is None
+            or self.latest_clock_ns >= previous_ns
+        ):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    "/clock did not enter the requested earlier replay epoch; "
+                    f"previous={previous_ns}, latest={self.latest_clock_ns}"
+                )
+            rclpy.spin_once(self, timeout_sec=0.1)
+        return self.latest_clock_ns
+
     def clock_publishers(self) -> list[object]:
         return self.get_publishers_info_by_topic("/clock")
+
+    def set_player_rate(
+        self, service_name: str, rate: float, timeout_s: float = 30.0
+    ) -> None:
+        client = self.create_client(SetRate, service_name)
+        deadline = time.monotonic() + timeout_s
+        while not client.wait_for_service(timeout_sec=0.2):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"service unavailable: {service_name}")
+        request = SetRate.Request()
+        request.rate = rate
+        future = client.call_async(request)
+        remaining = max(0.1, deadline - time.monotonic())
+        rclpy.spin_until_future_complete(self, future, timeout_sec=remaining)
+        if not future.done() or future.exception() is not None:
+            raise RuntimeError(f"service call failed: {service_name}")
+        response = future.result()
+        if not bool(getattr(response, "success", False)):
+            raise RuntimeError(
+                f"player rejected positive replay rate {rate}: {service_name}"
+            )
 
 
 def _endpoint_fqn(endpoint: object) -> str:
@@ -581,6 +654,15 @@ def _endpoint_fqn(endpoint: object) -> str:
     namespace = str(getattr(endpoint, "node_namespace", "/")).strip("/")
     parts = tuple(part for part in (namespace, name) if part)
     return "/" + "/".join(parts)
+
+
+def _requires_backward_clock_observation(
+    previous_clock_ns: int | None, pause_clock_ns: int
+) -> bool:
+    return (
+        previous_clock_ns is not None
+        and pause_clock_ns <= previous_clock_ns
+    )
 
 
 def _decoded_endpoints_ready(controller: ReplayController) -> bool:
@@ -717,6 +799,7 @@ def _start_decoded_player(
     qos_path: Path,
     log_path: Path,
     environment: dict[str, str],
+    replay_rate: float = 1.0,
 ) -> ManagedProcess:
     command = [
         "ros2",
@@ -728,7 +811,7 @@ def _start_decoded_player(
         "--read-ahead-queue-size",
         "60",
         "--rate",
-        "1.0",
+        f"{replay_rate:.12g}",
         "--start-offset",
         f"{window.decoded_offset_s:.9f}",
         "--playback-duration",
@@ -1335,7 +1418,14 @@ def _verify_result_counts(
     output: Path,
     expected_frames: int,
     output_topics: Sequence[str] = OUTPUT_TOPICS,
+    expected_epoch_resets: int = 0,
 ) -> dict[str, int]:
+    if (
+        isinstance(expected_epoch_resets, bool)
+        or not isinstance(expected_epoch_resets, int)
+        or expected_epoch_resets < 0
+    ):
+        raise ValueError("expected epoch resets must be a non-negative integer")
     metadata_path = output / "metadata.yaml"
     if not metadata_path.is_file():
         raise RuntimeError(f"finalized metadata missing: {metadata_path}")
@@ -1349,7 +1439,13 @@ def _verify_result_counts(
     wrong = {
         topic: counts.get(topic)
         for topic in output_topics
-        if counts.get(topic) != expected_frames
+        if counts.get(topic)
+        != expected_frames
+        + (
+            expected_epoch_resets
+            if topic in EPOCH_CLEANUP_TOPICS
+            else 0
+        )
     }
     if missing or wrong:
         raise RuntimeError(
@@ -1484,6 +1580,34 @@ def argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--ready-timeout-s", type=float, default=60.0)
     parser.add_argument(
+        "--active-replay-rate",
+        type=parse_positive_finite_float,
+        default=1.0,
+        help=(
+            "rate used after the raw prefill pause for both players; raw "
+            "prefill remains at 1x so slow ROS-time evidence is practical"
+        ),
+    )
+    parser.add_argument(
+        "--decoded-head-start-wall-s",
+        type=parse_non_negative_finite_float,
+        default=0.0,
+        help=(
+            "audit-only wall-time lead for the clock-less decoded player "
+            "after causal raw prefill; zero preserves formal replay ordering"
+        ),
+    )
+    parser.add_argument(
+        "--expected-epoch-resets",
+        type=parse_non_negative_int,
+        default=0,
+        help=(
+            "audit-only number of expected replay epoch resets; each reset "
+            "adds one cleanup sample on the three vehicle visualization "
+            "topics, while zero preserves formal topic accounting"
+        ),
+    )
+    parser.add_argument(
         "--live-only",
         action="store_true",
         help=(
@@ -1541,6 +1665,30 @@ def run(
         log_directory = output.parent / f"{output.name}_run_logs"
     raw_bag = arguments.raw_bag.resolve()
     decoded_bag = arguments.decoded_bag.resolve()
+    active_replay_rate = float(
+        getattr(arguments, "active_replay_rate", 1.0)
+    )
+    if not math.isfinite(active_replay_rate) or active_replay_rate <= 0.0:
+        raise ValueError("active replay rate must be finite and positive")
+    decoded_head_start_wall_s = float(
+        getattr(arguments, "decoded_head_start_wall_s", 0.0)
+    )
+    if (
+        not math.isfinite(decoded_head_start_wall_s)
+        or decoded_head_start_wall_s < 0.0
+    ):
+        raise ValueError(
+            "decoded head-start wall duration must be finite and non-negative"
+        )
+    expected_epoch_resets = getattr(arguments, "expected_epoch_resets", 0)
+    if (
+        isinstance(expected_epoch_resets, bool)
+        or not isinstance(expected_epoch_resets, int)
+        or expected_epoch_resets < 0
+    ):
+        raise ValueError("expected epoch resets must be a non-negative integer")
+    if expected_epoch_resets > 0 and pipeline != "stage-b":
+        raise ValueError("expected epoch resets are available only for stage-b")
     qos_path = repository / "config/laguna_replay_reliable_qos.yaml"
     if segmentation_config is None:
         segmentation_config = _segmentation_config_provenance(
@@ -1668,9 +1816,18 @@ def run(
                 ),
             )
             children.append(raw)
+            clock_before_resume = controller.latest_clock_ns
             controller.call(
                 "/stage_b_raw_player/resume", Resume, timeout_s=30.0
             )
+            if _requires_backward_clock_observation(
+                clock_before_resume, window.pause_clock_ns
+            ):
+                assert clock_before_resume is not None
+                controller.wait_for_backward_clock(
+                    clock_before_resume,
+                    timeout_s=max(45.0, window.raw_duration_s + 15.0),
+                )
             controller.wait_for_clock(
                 window.pause_clock_ns,
                 timeout_s=max(45.0, window.raw_duration_s + 15.0),
@@ -1681,6 +1838,14 @@ def run(
             )
             if not bool(getattr(paused, "paused", False)):
                 raise RuntimeError("raw player did not enter paused state")
+            # Keep the formal 1x path byte-for-byte compatible with rosbag2
+            # versions that do not expose SetRate.  The service is an
+            # audit-only dependency when a non-default replay rate is
+            # explicitly requested.
+            if active_replay_rate != 1.0:
+                controller.set_player_rate(
+                    "/stage_b_raw_player/set_rate", active_replay_rate
+                )
             _wait_for_text(
                 launch_log,
                 "Accepted paired track model stamp",
@@ -1711,6 +1876,7 @@ def run(
                 qos_path,
                 log_directory / f"decoded_{index:02d}.log",
                 environment,
+                active_replay_rate,
             )
             children.append(decoded)
             # Waiting for its resume service proves that the clock-less decoded
@@ -1730,17 +1896,34 @@ def run(
                     f"/clock must have exactly one publisher, got "
                     f"{len(publishers)}"
                 )
-            controller.call("/stage_b_raw_player/resume", Resume)
-            future = decoded_resume.call_async(Resume.Request())
-            rclpy.spin_until_future_complete(
-                controller, future, timeout_sec=5.0
-            )
-            _confirm_decoded_player_resumed(
-                controller, future, decoded.log_path
-            )
+            if decoded_head_start_wall_s > 0.0:
+                future = decoded_resume.call_async(Resume.Request())
+                rclpy.spin_until_future_complete(
+                    controller, future, timeout_sec=5.0
+                )
+                _confirm_decoded_player_resumed(
+                    controller, future, decoded.log_path
+                )
+                time.sleep(decoded_head_start_wall_s)
+                controller.call("/stage_b_raw_player/resume", Resume)
+            else:
+                # Preserve the formal replay release ordering exactly.
+                controller.call("/stage_b_raw_player/resume", Resume)
+                future = decoded_resume.call_async(Resume.Request())
+                rclpy.spin_until_future_complete(
+                    controller, future, timeout_sec=5.0
+                )
+                _confirm_decoded_player_resumed(
+                    controller, future, decoded.log_path
+                )
 
-            decoded_code = decoded.wait(window.duration_s + 60.0)
-            raw_code = raw.wait(window.raw_duration_s + 60.0)
+            active_timeout_scale = 1.0 / min(active_replay_rate, 1.0)
+            decoded_code = decoded.wait(
+                window.duration_s * active_timeout_scale + 60.0
+            )
+            raw_code = raw.wait(
+                window.raw_duration_s * active_timeout_scale + 60.0
+            )
             if decoded_code != 0 or raw_code != 0:
                 raise RuntimeError(
                     f"player failed: raw={raw_code}, decoded={decoded_code}"
@@ -1756,7 +1939,10 @@ def run(
         recorder.interrupt()
         launch.interrupt()
         counts = _verify_result_counts(
-            output, expected_frames, output_topics
+            output,
+            expected_frames,
+            output_topics,
+            expected_epoch_resets,
         )
         return counts
     finally:

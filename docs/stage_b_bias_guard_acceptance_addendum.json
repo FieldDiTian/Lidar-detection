@@ -17,7 +17,7 @@
     "overall_recall"
   ],
   "historical_v1_binding": {
-    "path": "docs/stage_b_acceptance.json",
+    "path": "docs/stage_b_acceptance_historical_v1.json",
     "sha256": "09e4871c501d6b973a1c6d4d3af91114ff4849a5b0b76eb737e784e07e1607d6",
     "schema_version": 3,
     "engineering_verdict": "PASS",

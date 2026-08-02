@@ -59,6 +59,12 @@ from evaluate_stage_b_center_calibration import (
     robust_size_gate_accepts,
     soft_fixed_rectangle_center,
 )
+from evaluate_stage_b_pose import (
+    LEGACY_TEMPORAL_CONTRACT,
+    SCAN_END_TEMPORAL_CONTRACT,
+    TEMPORAL_CONTRACTS,
+    detections_from_cloud,
+)
 
 
 CLUSTER_TOPIC = "/lidar_detection/clustered_non_ground_points"
@@ -75,6 +81,11 @@ DEFAULT_RADIAL_BIAS_INTERCEPT_M = -0.9048396155951788
 DEFAULT_RADIAL_BIAS_SLOPE = 0.007439964410256283
 DEFAULT_TANGENTIAL_BIAS_INTERCEPT_M = -0.11638297193265519
 DEFAULT_TANGENTIAL_BIAS_SLOPE = 0.02439289343425735
+DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_ENABLED = True
+DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_MINIMUM_POINT_COUNT = 100
+DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_MINIMUM_GAP_RATIO = 0.05
+DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_MINIMUM_OBSERVED_LENGTH_M = 2.0
+DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_MINIMUM_OBSERVED_WIDTH_M = 1.0
 
 
 def frozen_bias_model(
@@ -158,6 +169,8 @@ class SensitivitySample:
     selected_yaw: float
     original_source: str
     observed_length_m: float
+    observed_width_m: float
+    strong_variance_bias_bypassed: bool
     robust_trimmed_longest_span_m: float
     reference_yaw: float | None
     variance_yaw: float
@@ -391,6 +404,7 @@ def operational_fixed_rectangle_fit(
     width_m: float,
     inlier_margin_m: float = 0.0,
     bias_model: BiasModel = DEFAULT_FROZEN_BIAS_MODEL,
+    bypass_frozen_bias: bool = False,
 ) -> FixedRectangleFit:
     """Return the production published center for one post-NMS detection.
 
@@ -411,7 +425,11 @@ def operational_fixed_rectangle_fit(
     soft_center = soft_fixed_rectangle_center(
         x, y, yaw, length_m, width_m
     )
-    corrected_center = apply_bias_model(soft_center, bias_model)
+    corrected_center = (
+        soft_center
+        if bypass_frozen_bias
+        else apply_bias_model(soft_center, bias_model)
+    )
     return FixedRectangleFit(
         center_x=corrected_center.x,
         center_y=corrected_center.y,
@@ -419,6 +437,42 @@ def operational_fixed_rectangle_fit(
         inlier_count=hard_fit.inlier_count,
         u_corner_is_minimum=hard_fit.u_corner_is_minimum,
         v_corner_is_minimum=hard_fit.v_corner_is_minimum,
+    )
+
+
+def strong_variance_bias_bypass_applies(
+    *,
+    heading_source: int,
+    point_count: int,
+    reference_inliers: int,
+    variance_inliers: int,
+    observed_length_m: float,
+    observed_width_m: float,
+) -> bool:
+    """Mirror the production GT-free strong-VAR frozen-bias guard."""
+
+    if point_count < 0 or reference_inliers < 0 or variance_inliers < 0:
+        raise ValueError("point and inlier counts must be non-negative")
+    if not all(
+        math.isfinite(value)
+        for value in (observed_length_m, observed_width_m)
+    ):
+        raise ValueError("observed dimensions must be finite")
+    variance_advantage = max(0, variance_inliers - reference_inliers)
+    variance_advantage_ratio = (
+        variance_advantage / point_count if point_count else 0.0
+    )
+    return (
+        DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_ENABLED
+        and heading_source == 1
+        and point_count
+        >= DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_MINIMUM_POINT_COUNT
+        and variance_advantage_ratio
+        >= DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_MINIMUM_GAP_RATIO
+        and observed_length_m
+        >= DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_MINIMUM_OBSERVED_LENGTH_M
+        and observed_width_m
+        >= DEFAULT_STRONG_VARIANCE_BIAS_BYPASS_MINIMUM_OBSERVED_WIDTH_M
     )
 
 
@@ -578,6 +632,7 @@ def build_sample(
     selected_yaw: float,
     heading_source: int,
     observed_length_m: float,
+    observed_width_m: float,
     online_reference_inliers: int,
     online_variance_inliers: int,
     nominal_length_m: float,
@@ -596,11 +651,12 @@ def build_sample(
         published_y,
         selected_yaw,
         observed_length_m,
+        observed_width_m,
     )
     if not all(math.isfinite(value) for value in scalar_values):
         raise ValueError("sample pose and extent values must be finite")
-    if observed_length_m < 0.0:
-        raise ValueError("observed length must be non-negative")
+    if observed_length_m < 0.0 or observed_width_m < 0.0:
+        raise ValueError("observed dimensions must be non-negative")
     if heading_source not in (0, 1):
         raise ValueError("heading source must be 0 (REF) or 1 (VAR)")
 
@@ -619,6 +675,14 @@ def build_sample(
         selected_yaw,
     )
     reference_yaw = selected_yaw if original_source == "REF" else None
+    strong_variance_bias_bypassed = strong_variance_bias_bypass_applies(
+        heading_source=heading_source,
+        point_count=len(x_array),
+        reference_inliers=online_reference_inliers,
+        variance_inliers=online_variance_inliers,
+        observed_length_m=observed_length_m,
+        observed_width_m=observed_width_m,
+    )
 
     selected_fit = operational_fixed_rectangle_fit(
         x_array,
@@ -627,6 +691,7 @@ def build_sample(
         nominal_length_m,
         nominal_width_m,
         inlier_margin_m,
+        bypass_frozen_bias=strong_variance_bias_bypassed,
     )
     center_reproduction_error = math.hypot(
         selected_fit.center_x - published_x,
@@ -667,6 +732,8 @@ def build_sample(
         selected_yaw=wrap_angle(selected_yaw),
         original_source=original_source,
         observed_length_m=float(observed_length_m),
+        observed_width_m=float(observed_width_m),
+        strong_variance_bias_bypassed=strong_variance_bias_bypassed,
         robust_trimmed_longest_span_m=robust_trimmed_span,
         reference_yaw=(
             wrap_angle(reference_yaw)
@@ -807,6 +874,7 @@ def analyze_variant(
             variant.length_m,
             variant.width_m,
             inlier_margin_m,
+            bypass_frozen_bias=sample.strong_variance_bias_bypassed,
         )
         fixed_selected_heading.append((sample, selected_heading_fit))
 
@@ -846,6 +914,7 @@ def analyze_variant(
             variant.length_m,
             variant.width_m,
             inlier_margin_m,
+            bypass_frozen_bias=sample.strong_variance_bias_bypassed,
         )
         recomputed_sources[selected_source] += 1
         recomputed_ref_origin.append((sample, selected_fit))
@@ -964,6 +1033,10 @@ def analyze_samples(
                 "oriented-IoU NMS already applied in the input bag",
                 "parameter-free L2 soft center at the fixed selected heading",
                 "continuous frozen radial/tangential bias",
+                (
+                    "production strong-VAR guard bypasses only the frozen "
+                    "bias for its GT-free online-selected cohort"
+                ),
             ],
             "frozen_bias": {
                 "source": (
@@ -1002,6 +1075,9 @@ def analyze_samples(
                 "REF": source_counts["REF"],
                 "VAR": source_counts["VAR"],
             },
+            "strong_variance_bias_bypassed_samples": sum(
+                sample.strong_variance_bias_bypassed for sample in samples
+            ),
             "nominal_length_m": nominal_length_m,
             "nominal_width_m": nominal_width_m,
         },
@@ -1050,8 +1126,14 @@ def analyze_samples(
 
 def _read_bag_inputs(
     bag: Path,
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT,
 ) -> tuple[dict[int, Any], dict[int, tuple[Any, ...]]]:
-    """Read compact clusters and Stage-B detections without raw decoding."""
+    """Read compact clusters and strictly parse the selected wire schema.
+
+    The temporal contract is caller-selected, never inferred from point_step.
+    ``detections_from_cloud`` remains the single Stage-B schema authority and
+    validates/decodes ``measurement_time_offset_s`` for scan-end bags.
+    """
 
     from evaluate_stage_a_opponent_proxy import (
         _cloud_points_from_message,
@@ -1059,8 +1141,6 @@ def _read_bag_inputs(
         _ros_imports,
         ros_stamp_ns,
     )
-    from evaluate_stage_b_pose import detections_from_cloud
-
     reader, topic_types, deserialize_message, get_message = _open_reader(bag)
     required_type = "sensor_msgs/msg/PointCloud2"
     for topic in (CLUSTER_TOPIC, DETECTION_TOPIC):
@@ -1091,7 +1171,9 @@ def _read_bag_inputs(
         if topic == CLUSTER_TOPIC:
             destination[stamp_ns] = _cloud_points_from_message(message)
         else:
-            destination[stamp_ns] = detections_from_cloud(message)
+            destination[stamp_ns] = detections_from_cloud(
+                message, temporal_contract
+            )
     if not clouds or not detections:
         raise RuntimeError("Stage-B bag contains no required output frames")
     return clouds, detections
@@ -1104,15 +1186,23 @@ def load_samples(
     nominal_length_m: float,
     nominal_width_m: float,
     variance_search_step_rad: float,
+    temporal_contract: str,
     inlier_margin_m: float = 0.0,
-) -> tuple[list[SensitivitySample], dict[str, int]]:
+) -> tuple[list[SensitivitySample], dict[str, Any]]:
     """Join the frozen evaluation association to compact cluster points."""
 
     evaluation = json.loads(evaluation_path.read_text(encoding="utf-8"))
     frames = evaluation.get("frames")
     if not isinstance(frames, list):
         raise RuntimeError("evaluation JSON has no frames array")
-    clouds, detections = _read_bag_inputs(bag)
+    clouds, detections = _read_bag_inputs(
+        bag, temporal_contract=temporal_contract
+    )
+    measurement_offsets_s = [
+        float(detection.measurement_time_offset_s)
+        for frame_detections in detections.values()
+        for detection in frame_detections
+    ]
     samples: list[SensitivitySample] = []
     matched_frames = 0
     for frame in frames:
@@ -1121,6 +1211,10 @@ def load_samples(
             continue
         matched_frames += 1
         stamp_ns = int(frame["stamp_ns"])
+        # Preserve this tool's established reference contract exactly: target
+        # pose and association index come from the already-frozen evaluation
+        # frame. Scan-end measurement offsets are schema-validated evidence,
+        # not a request to reinterpret or re-interpolate ground truth here.
         target = frame.get("target")
         if not isinstance(target, dict):
             raise RuntimeError(
@@ -1160,6 +1254,7 @@ def load_samples(
                 selected_yaw=float(detection.yaw),
                 heading_source=int(detection.heading_source),
                 observed_length_m=float(detection.observed_length),
+                observed_width_m=float(detection.observed_width),
                 online_reference_inliers=int(
                     detection.reference_inliers
                 ),
@@ -1179,6 +1274,18 @@ def load_samples(
         "matched_frames": matched_frames,
         "bag_cluster_frames": len(clouds),
         "bag_detection_frames": len(detections),
+        "temporal_contract": temporal_contract,
+        "measurement_time_offset_samples": len(measurement_offsets_s),
+        "measurement_time_offset_minimum_s": (
+            min(measurement_offsets_s) if measurement_offsets_s else None
+        ),
+        "measurement_time_offset_maximum_s": (
+            max(measurement_offsets_s) if measurement_offsets_s else None
+        ),
+        "reference_time_semantics": (
+            "frozen evaluation frame target and association; decoded "
+            "measurement offsets are not reapplied"
+        ),
     }
 
 
@@ -1228,6 +1335,15 @@ def parse_arguments() -> argparse.Namespace:
         type=Path,
         required=True,
         help="accepted canonical manifest for --bag and --evaluation",
+    )
+    parser.add_argument(
+        "--temporal-contract",
+        choices=TEMPORAL_CONTRACTS,
+        required=True,
+        help=(
+            "explicit Stage-B detection schema; never inferred from "
+            "point_step"
+        ),
     )
     parser.add_argument(
         "--output",
@@ -1302,6 +1418,7 @@ def main() -> int:
             variance_search_step_rad=math.radians(
                 arguments.variance_search_step_deg
             ),
+            temporal_contract=arguments.temporal_contract,
             inlier_margin_m=arguments.inlier_margin_m,
         )
         report = analyze_samples(

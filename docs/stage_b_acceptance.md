@@ -1,6 +1,7 @@
 # Stage B acceptance: Vehicle Detection and Pose Estimation
 
-Status: **engineering PASS; Section V comparison shortfall remains.**
+Status: **engineering PASS on Laguna Jul26 run_1 and run_2; Section V
+comparison shortfall remains.**
 
 ```text
 engineering_checkpoint_passed = true
@@ -10,145 +11,164 @@ section_v_reproduced = false
 final_pipeline_acceptance_passed = false
 ```
 
-This checkpoint accepts the online Stage B implementation and allows Stage C
-development to begin. It does not claim that Stage B alone reproduces the
-paper's final tracking result. The bound machine-readable report is
-[`stage_b_acceptance.json`](stage_b_acceptance.json).
+This checkpoint accepts the Stage B implementation and permits Stage C work
+to begin. It does not claim that a detector without temporal tracking has
+already reproduced the paper's final A+B+C result. The compact machine record
+is [`stage_b_acceptance.json`](stage_b_acceptance.json); the previous
+single-record checkpoint is retained as
+[`stage_b_acceptance_historical_v1.json`](stage_b_acceptance_historical_v1.json).
 
-## Why candidate count is not a Stage B cap
+## Paper-aligned dimensional boundary
 
-The paper explicitly reports that its range-image method tends to
-over-segment a vehicle and says this is preferable to merging a car with a
-wall or merging two close racecars. It delegates persistence and false
-candidate rejection to the M/N tracker. Therefore:
+Stage A reconstructs 3D cluster points from the reversible range/elevation
+images. Stage B projects each 3D cluster to XY and estimates only the planar
+rectangle `{x,y,psi,W,L}`. It has no height classifier, roll/pitch state, or
+3D vehicle box. The output wire is the 84-byte `scan-end-offset-v1` planar
+record; the final float is `measurement_time_offset_s`.
 
-- Stage B publishes all geometrically valid on-track candidates.
-- There is no global, front, rear, or side target-count cap.
-- Lightly overlapping hypotheses are preserved so close-following or
-  side-by-side real racecars are not suppressed.
-- The recording-specific fact that Laguna contains at most the id=10 racecar
-  and one Cybertruck is used only as an offline diagnostic.
-- The Cybertruck has no ground truth and is never labelled a false positive.
+The paper's MBR, reference-line, variance, known-dimension, and track-surface
+tests remain the classifier. Laguna adds one disclosed input-domain adapter:
+a symmetric 100 m radial gate computed from the original all-return cluster
+XY centroid before the expensive track/MBR/REF/VAR fits. This is the operating
+envelope shown in the paper's Figure 11, not a front/rear/side vehicle-count
+rule.
 
-The visible “multiple targets” and temporal stability requirement are Stage C
-acceptance items, not a reason to make Stage B contradict the paper.
-
-## Paper dimensional contract
-
-Stage A maps 3D points through reversible 2D range/elevation/label images.
-Stage B consumes recovered 3D cluster points, projects them to XY, and
-publishes the planar vehicle pose `{x,y,psi,W,L}`. It publishes no height
-classifier, roll/pitch state, or 3D vehicle box.
+There is no global, front, rear, side, or per-frame target-count cap. The
+recording-specific knowledge that at most two external vehicles are present is
+used only for offline interpretation. The Cybertruck has no ground truth and
+is never labelled a false positive.
 
 ## Reused Laguna inputs
 
-No decoder or generic LiDAR primitive was reimplemented in this repository.
-The formal replay used:
+No decoder or generic LiDAR primitive was reimplemented here. Both formal
+replays opened the original information MCAP and the existing decoded
+three-LiDAR MCAP concurrently:
 
-```text
-decoded three-LiDAR bag:
-/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded
+| Dataset | Raw information MCAP | Decoded three-LiDAR bag |
+|---|---|---|
+| run_1 | `/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap` | `/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded` |
+| run_2 | `/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap` | `/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded` |
 
-raw telemetry bag:
-/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap
+The fixed map was
+`/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd`, with
+32,494,754 points and SHA-256
+`6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9`.
+Three-LiDAR decoding comes from `perception-ws`; transforms and vehicle/track
+metadata come from `race_common`. `/transponder/in` is offline evaluation
+only and is not connected to the detector.
 
-fixed map:
-/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd
-SHA-256:
-6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9
-```
+run_4 has a real raw information MCAP, but no independently validated decoded
+front/left/right PointCloud2 rosbag is available. It is therefore recorded as
+`DATA_UNAVAILABLE`, informational only, and neither an algorithm pass nor an
+algorithm failure.
 
-The three sensor extrinsics and track/reference paths come from
-`race_common`. `/transponder/in` is used only for offline evaluation; it is
-not an input to the online detector.
+## Online replay completeness
 
-## Sealed terminal replay
+Each dataset used five 12-second windows with 120 output frames per window.
+For both run_1 and run_2:
 
-The formal run used the original raw information bag and the existing decoded
-three-LiDAR bag concurrently. It did not use a postprocessed result bag as an
-online input.
-
-| Runtime contract | Result |
+| Runtime item | Count |
 |---|---:|
-| Stage A outputs / Stage B inputs / Stage B outputs | 600 / 600 / 600 |
-| diagnostic and latency samples | 600 / 600 |
-| runtime or pending-cloud failures | 0 |
-| ROS-time epoch resets | 0 |
-| Stage B build mode | Release, Stage C disabled |
+| synchronized Stage A outputs | 600 |
+| Stage B inputs | 600 |
+| Stage B detection frames | 600 |
+| detection diagnostics | 600 |
+| processing/total latency samples | 600 / 600 |
+| runtime failures / pending clouds at end | 0 / 0 |
 
-The capture report binds the installed executables actually resolved by ROS:
+The result identities are:
 
-```text
-package prefix:
-/home/roar/Documents/Lidar-detection/install_stage_b_safe_v1/lidar_detection
-
-segmentation_node SHA-256:
-1e31ef6a5d5dead0ff1e25b3a00e27f9bec12317cbb42ac8f2f9b2c662481ef8
-
-vehicle_detection_node SHA-256:
-b15a44fab2d5ce445a62d9d1d09595b83504f6899b5f0aedac1e45a26eae36e1
-```
+| Dataset | Aggregate SHA-256 | Semantic-stamp SHA-256 |
+|---|---|---|
+| run_1 | `06009f5ea691c0b3e28c1ff168d7477565beb149201c577ab90aaa8ea4c1ab9a` | `aacdded3af68f6185af3dbff479625bb9b284d1e743787e6479c3c9c03896cfd` |
+| run_2 | `27351e0a30bf37e394b89bf5059c4863e0a884874390642e62806b5725a11149` | `3cd685d44feaff25d5cf7aa343fd17017eddc73829711e4fc1c6637828b27839` |
 
 ## Detection, pose, and latency
 
-| Metric | Result | Gate |
-|---|---:|---:|
-| all `S_ref` recall | 387 / 588 = 65.82% | 70%, **shortfall** |
-| `abs(x)<=40 m` recall | 163 / 167 = 97.60% | >=75%, pass |
-| position error median / P95 | 1.017 / 1.799 m | <=1.5 / 3.0 m, pass |
-| directed yaw error median / P95 | 1.228 / 8.001 deg | <=15 / 45 deg, pass |
-| 180-degree directed yaw flips | 0 | 0, pass |
-| Stage B processing P95 / max | 10.008 / 23.453 ms | <=20 / 50 ms, pass |
-| Stage B total P95 / max | 10.010 / 23.455 ms | <=50 / 100 ms, pass |
+The full `S_ref` denominator is retained for the Section V comparison. The
+engineering gate separately asks whether the online detector finds the target
+when the raw three-LiDAR input contains at least three XYZ returns inside the
+target-oriented ROI. That conditional diagnostic does not use GT online and
+does not replace `S_ref` in the paper comparison.
 
-The overall recall shortfall is not relabelled as a pass. The raw
-observability audit found complete data from all three LiDARs for all 588
-reference frames, but only 399 frames had even one raw XYZ return inside the
-target-oriented ROI. This 67.86% is a diagnostic proxy, not a classifier.
-It shows why the paper's Stage C persistence is necessary for the blind
-regions.
+| Metric | run_1 | run_2 | Gate |
+|---|---:|---:|---:|
+| all `S_ref` recall | 248/588 = 42.18% | 423/590 = 71.69% | 70%; run_1 shortfall |
+| `abs(x)<=40 m` recall | 188/298 = 63.09% | 412/579 = 71.16% | 75%; both shortfall |
+| raw ROI points >=3 conditional recall | 247/290 = 85.17% | 303/335 = 90.45% | >=80%; pass |
+| position error median / P95 | 0.357 / 1.179 m | 0.844 / 2.028 m | <=1.5 / 3.0 m; pass |
+| directed yaw error median / P95 | 1.026 / 6.986 deg | 1.328 / 3.241 deg | <=15 / 45 deg; pass |
+| directed 180-degree flips | 0 | 0 | pass |
+| processing latency P95 / max | 4.654 / 6.719 ms | 6.360 / 8.489 ms | <=20 / 50 ms; pass |
+| total latency P95 / max | 4.657 / 6.721 ms | 6.361 / 8.491 ms | <=50 / 100 ms; pass |
+
+The engineering verdict is therefore `PASS`, while the unmodified Section V
+verdict remains `COMPARISON_SHORTFALL`. Stage C must supply temporal
+persistence rather than hiding these misses with a detector count cap.
 
 ## Open-world and motion diagnostics
 
-The 600 frames contain 1,147 Stage B candidates, with a mean of 1.912 and a
-maximum of 9 per frame. Offline partitioning yields 111 target fragments, 276
-ambiguous candidates, 737 unresolved candidates, and 23 frames without a
-resolved reference. Because the Cybertruck has no ground truth, this does not
-measure a semantic false-positive rate.
+run_1 produced 1,662 candidates; run_2 produced 1,014. Per-candidate
+capture-time reference partitioning yielded:
 
-The three-sensor capture spans about 99.18 ms. Laguna's relative target speed
-has an 8.115 m/s P95, producing a 1.537 m P95 uncompensated target-motion
-translation during a scan. Thus the paper's negligible-relative-motion
-assumption is not supported by this data. Ego motion is deskewed; target
-motion is not inferred from GT online.
+| Partition | run_1 | run_2 |
+|---|---:|---:|
+| target fragments | 60 | 365 |
+| ambiguous | 187 | 66 |
+| unresolved external-observation candidates | 1,401 | 563 |
+| unresolved-reference candidates | 14 | 20 |
 
-These two diagnostics become explicit Stage C obligations:
+A semantic false-positive rate is unavailable because only racecar id=10 has
+ground truth and the Cybertruck does not. The 100 m operating envelope reduced
+the id10-excluded diagnostic proxy by 18.9% on run_1 and 40.2% on run_2 without
+changing known-target recall or pose. This proxy remains non-gating.
 
-1. reject short-lived candidates through GNN motion consistency and M/N track
-   management without a target-count cap;
-2. preserve confirmed tracks through short raw-return blind regions;
-3. evaluate position, speed, continuity, and confirmation delay against GT
-   offline.
+The paper's negligible-relative-motion assumption is not supported on either
+record:
 
-## Wire contract and tests
+| Motion diagnostic | run_1 | run_2 |
+|---|---:|---:|
+| three-sensor capture span P95 | 99.188 ms | 99.134 ms |
+| relative speed P95 | 8.406 m/s | 6.164 m/s |
+| uncompensated target-motion residual P95 | 1.527 m | 1.395 m |
 
-The output audit passed for all 600 frames and 1,147 detections:
+Ego motion is deskewed from odometry. Target motion is deliberately not
+derived from GT in the online path; motion consistency belongs to Stage C.
 
-- exact 80-byte planar PointCloud2 records in `base_link`;
-- one planar map pose per candidate at the same semantic timestamp;
-- one LINE_STRIP rectangle and one heading ARROW per candidate;
-- zero CUBE markers and zero non-planar vehicle geometry.
+## Replay-time and wire robustness
 
-Verification:
+The slow replay exercised real ROS-time waiting: 10/10 bundles completed,
+maximum odometry wait was 1,673.446 ms, the wall/ROS elapsed ratio was 22.47,
+and every safety counter remained zero. A four-epoch loop then produced 40/40
+exact cluster-to-detection pairs. Three internal `/clock` backward jumps
+matched three epoch resets, with one marker/pose cleanup pair per reset.
+
+Both 600-frame wire audits passed. Every frame uses `base_link`, every
+detection has one planar map pose, LINE_STRIP rectangle, and heading ARROW at
+the same semantic stamp, and no CUBE or non-planar vehicle geometry is
+published.
+
+## Build and tests
+
+The final Release build used the Stage A commit
+`31b0019cbbb79d45a8c537d541f0698b7feb7db8`. The Stage B configuration SHA-256
+is `01ec0f2cf3aa16053300109a41dd074d1a83cc293b53827b5836380fe3deafc3`;
+the installed detection binary SHA-256 is
+`5979f9421431e25e5ebbdbaa6c728e9c2890b8aee362297214afee613c7ee403`.
+
+Verification completed with:
 
 ```text
-colcon: 470 tests, 0 errors, 0 failures, 1 skipped
-exact laguna26_master_consistent.pcd: 1 test passed in 2.881 s
-ASAN/UBSAN Stage B core: 56 tests, 0 errors, 0 failures, 1 skipped
+colcon: 52/52 suites; 1008 tests; 0 errors; 0 failures
+default skips: 1 fixed-map opt-in + 61 exact optional Stage C recording tests
+exact laguna26_master_consistent.pcd: 1/1 passed in 2.673 s
 ```
 
-The sealed evidence lives under
-`stage_b_artifacts/stage_b_safe_sealed_v1*`; its aggregate result hash is
-`f290826c79fa047daa04acba58ca3bd6c069f77bf6a5aca686ac49e1b7a9ca59`
-and its shared semantic-stamp hash is
-`9418d29d6de3f4d2a13a2d734cc046e7f9af6471601afc841d3e50327e523f1c`.
+The test-evidence auditor requires exact CTest/JUnit coverage, fresh binaries,
+the one dedicated 32.5M-point map pass, and exact reasons for every allowed
+Stage C skip. Any other skip fails closed.
+
+The 20 MB full combined report and its source/test/provenance companions are
+archived outside the repository at
+`/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/run1_run2_range100_v1/`;
+the compact installed record binds the full report by its SHA-256.

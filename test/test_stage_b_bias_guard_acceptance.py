@@ -35,6 +35,12 @@ EXPECTED_REQUIRED_TOPICS = {
     "/lidar_detection/vehicle_detections",
 }
 
+CURRENT_DUAL_DATASET_CONFIG_SHA256 = (
+    "01ec0f2cf3aa16053300109a41dd074d"
+    "1a83cc293b53827b5836380fe3deafc3"
+)
+CURRENT_DUAL_DATASET_CONFIG_SIZE_BYTES = 7737
+
 EXPECTED_SCAN_END_FIELDS = [
     {"name": "x", "offset": 0, "datatype": 7, "count": 1},
     {"name": "y", "offset": 4, "datatype": 7, "count": 1},
@@ -251,11 +257,38 @@ def test_frozen_config_and_policy_are_bound_or_explicitly_superseded(
         current = successor["runtime_binding"][
             "vehicle_detection_config"
         ]
-        assert config_path.stat().st_size == current["size_bytes"]
-        assert _sha256(config_path) == current["sha256"]
-        assert current["sha256"] != config_binding["sha256"]
-        assert successor["engineering_checkpoint_passed"] is True
-        assert successor["commit_allowed"] is True
+        current_size = config_path.stat().st_size
+        current_sha = _sha256(config_path)
+        if (
+            current_size == current["size_bytes"]
+            and current_sha == current["sha256"]
+        ):
+            assert current["sha256"] != config_binding["sha256"]
+            assert successor["engineering_checkpoint_passed"] is True
+            assert successor["commit_allowed"] is True
+            return
+
+        # The current run1+run2 Stage-B cycle explicitly supersedes cap112
+        # with one symmetric 100 m Laguna operating envelope.  Bind the whole
+        # successor file here so a later edit cannot silently inherit the
+        # historical bias-guard acceptance.  The dual-dataset assessor binds
+        # this same live config to both online replays and the tested-source
+        # manifest.
+        assert current_size == CURRENT_DUAL_DATASET_CONFIG_SIZE_BYTES
+        assert current_sha == CURRENT_DUAL_DATASET_CONFIG_SHA256
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        parameters = config["laguna_vehicle_detection"]["ros__parameters"]
+        for name, expected in successor["runtime_binding"][
+            "policy_parameters"
+        ].items():
+            actual = _nested_value(parameters, name)
+            if isinstance(expected, float):
+                assert actual == pytest.approx(expected)
+            else:
+                assert actual == expected
+        assert parameters["estimator"]["maximum_operating_range_m"] == (
+            pytest.approx(100.0)
+        )
         return
 
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))

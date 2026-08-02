@@ -52,6 +52,10 @@ from evaluate_stage_a_opponent_proxy import (
 from evaluate_stage_b_pose import (
     Detection,
     DetectionFrame,
+    LEGACY_TEMPORAL_CONTRACT,
+    SCAN_END_TEMPORAL_CONTRACT,
+    TEMPORAL_CONTRACTS,
+    _validated_scan_end_offset_s,
     detections_from_cloud,
     interpolate_with_side_gate,
     target_cg_in_base,
@@ -74,6 +78,15 @@ TEAM_ODOMETRY_TOPICS = {
     9: "/transponder/odometry/uv",
 }
 SOURCE_TRANSPONDER = 1
+
+# A converter may have a small already-buffered tail when rosbag recording
+# starts or stops.  The observed Jul-26 run2 boundary is seven arrays spanning
+# 0.7 s before the first captured upstream sample.  Keep a little explicit
+# margin without turning every array outside the upstream min/max stamps into
+# an unbounded "recording boundary" exemption.  This is an evidence-integrity
+# contract only; it is unrelated to the number of vehicles or detections.
+MAXIMUM_RECORDING_BOUNDARY_ARRAYS = 10
+MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S = 1.0
 
 RESULT_TOPIC_TYPES = {
     DETECTION_TOPIC: "sensor_msgs/msg/PointCloud2",
@@ -99,6 +112,9 @@ RACE_COMMON_ROOT = Path("/home/roar/Documents/race_common")
 
 SELF_SOURCE_ANCHORS = {
     "open_world_scope": '"verdict_scope": "OPEN_WORLD_TARGET_ASSOCIATION_AUDIT"',
+    "capture_time_alignment": (
+        '"ground_truth_alignment": "per_detection_capture_time"'
+    ),
     "target_fragment_label": '"target_fragment"',
     "definite_fp_label": '"definite_false_positive"',
     "ambiguous_label": '"ambiguous"',
@@ -207,6 +223,7 @@ class ResultCapture:
     cluster_frames: tuple[ClusterFrame, ...]
     topic_types: Mapping[str, str]
     topic_counts: Mapping[str, int]
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT
 
 
 @dataclass(frozen=True)
@@ -265,6 +282,7 @@ class ProxyConfig:
     lateral_inflation_m: float = 0.75
     sensitivity_inflation_delta_m: float = 0.5
     target_maximum_side_gap_s: float = 0.25
+    measurement_target_maximum_side_gap_s: float = 0.40
     ego_maximum_side_gap_s: float = 0.020
     boundary_epsilon_m: float = 1.0e-6
 
@@ -393,6 +411,15 @@ def artifact_identity(path: Path) -> dict[str, Any]:
     }
 
 
+def _validate_temporal_contract(value: str) -> str:
+    contract = str(value)
+    if contract not in TEMPORAL_CONTRACTS:
+        raise ValueError(
+            f"unsupported Stage B temporal contract {contract!r}"
+        )
+    return contract
+
+
 def _clusters_from_cloud(cloud: Any) -> Mapping[int, np.ndarray]:
     points = _cloud_points_from_message(cloud)
     finite = np.isfinite(points.x) & np.isfinite(points.y)
@@ -409,7 +436,11 @@ def _clusters_from_cloud(cloud: Any) -> Mapping[int, np.ndarray]:
     return output
 
 
-def read_result_capture(bag: Path) -> ResultCapture:
+def read_result_capture(
+    bag: Path,
+    temporal_contract: str = LEGACY_TEMPORAL_CONTRACT,
+) -> ResultCapture:
+    contract = _validate_temporal_contract(temporal_contract)
     reader, topic_types, deserialize_message, get_message = _open_reader(bag)
     classes: dict[str, Any] = {}
     for topic, expected_type in RESULT_TOPIC_TYPES.items():
@@ -437,7 +468,7 @@ def read_result_capture(bag: Path) -> ResultCapture:
                     DetectionFrame(
                         stamp_ns=stamp_ns,
                         frame_id=str(message.header.frame_id),
-                        detections=detections_from_cloud(message),
+                        detections=detections_from_cloud(message, contract),
                     )
                 )
             else:
@@ -461,6 +492,7 @@ def read_result_capture(bag: Path) -> ResultCapture:
             topic: topic_types[topic] for topic in RESULT_TOPIC_TYPES
         },
         topic_counts=dict(counts),
+        temporal_contract=contract,
     )
 
 
@@ -610,6 +642,10 @@ def _validate_config(config: ProxyConfig) -> None:
         (
             "target_maximum_side_gap_s",
             config.target_maximum_side_gap_s,
+        ),
+        (
+            "measurement_target_maximum_side_gap_s",
+            config.measurement_target_maximum_side_gap_s,
         ),
         (
             "ego_maximum_side_gap_s",
@@ -1074,6 +1110,52 @@ def _reference_integrity(
     exact_stamp_multiset_match = (
         Counter(transponder_stamps) == Counter(tracked_array_stamps)
     )
+    transponder_capture_minimum_ns = (
+        min(transponder_stamps) if transponder_stamps else None
+    )
+    transponder_capture_maximum_ns = (
+        max(transponder_stamps) if transponder_stamps else None
+    )
+    boundary_tracked_stamps: list[int] = []
+    capture_interval_tracked_stamps: list[int] = []
+    for stamp_ns in tracked_array_stamps:
+        if (
+            transponder_capture_minimum_ns is not None
+            and transponder_capture_maximum_ns is not None
+            and (
+                stamp_ns < transponder_capture_minimum_ns
+                or stamp_ns > transponder_capture_maximum_ns
+            )
+        ):
+            boundary_tracked_stamps.append(stamp_ns)
+        else:
+            capture_interval_tracked_stamps.append(stamp_ns)
+    capture_interval_stamp_multiset_match = (
+        Counter(transponder_stamps)
+        == Counter(capture_interval_tracked_stamps)
+    )
+    leading_boundary_gaps_s = [
+        (transponder_capture_minimum_ns - stamp_ns) / 1.0e9
+        for stamp_ns in boundary_tracked_stamps
+        if (
+            transponder_capture_minimum_ns is not None
+            and stamp_ns < transponder_capture_minimum_ns
+        )
+    ]
+    trailing_boundary_gaps_s = [
+        (stamp_ns - transponder_capture_maximum_ns) / 1.0e9
+        for stamp_ns in boundary_tracked_stamps
+        if (
+            transponder_capture_maximum_ns is not None
+            and stamp_ns > transponder_capture_maximum_ns
+        )
+    ]
+    maximum_leading_boundary_gap_s = (
+        max(leading_boundary_gaps_s) if leading_boundary_gaps_s else 0.0
+    )
+    maximum_trailing_boundary_gap_s = (
+        max(trailing_boundary_gaps_s) if trailing_boundary_gaps_s else 0.0
+    )
     _add_failure(
         failures,
         not reference.transponders,
@@ -1098,14 +1180,17 @@ def _reference_integrity(
     )
     one_to_one_mismatches: Counter[str] = Counter()
     if transponder_duplicates == 0 and tracked_duplicates == 0:
-        for stamp_ns in sorted(
-            set(transponders_by_stamp) | set(tracked_by_stamp)
-        ):
+        # A converter can publish an already-buffered array immediately before
+        # rosbag starts recording its upstream `/transponder/in` input.  Such
+        # strictly leading/trailing arrays are a recording-boundary artifact,
+        # not evidence that the captured conversion is inconsistent.  Every
+        # upstream sample and every array inside the captured upstream time
+        # interval must still join exactly one-to-one; interior orphans remain
+        # fail-closed.  Boundary arrays also retain the converter's source,
+        # frame, and semantic-stamp contract.
+        for stamp_ns in sorted(set(transponders_by_stamp)):
             transponder = transponders_by_stamp.get(stamp_ns)
             tracked_array = tracked_by_stamp.get(stamp_ns)
-            if transponder is None:
-                one_to_one_mismatches["missing_transponder"] += 1
-                continue
             if tracked_array is None:
                 one_to_one_mismatches["missing_tracked_array"] += 1
                 continue
@@ -1121,6 +1206,29 @@ def _reference_integrity(
                 one_to_one_mismatches["frame_id"] += 1
             if tracked.stamp_ns != stamp_ns:
                 one_to_one_mismatches["semantic_stamp"] += 1
+        for stamp_ns in sorted(set(tracked_by_stamp) - set(transponders_by_stamp)):
+            tracked_array = tracked_by_stamp[stamp_ns]
+            outside_capture_interval = (
+                transponder_capture_minimum_ns is not None
+                and transponder_capture_maximum_ns is not None
+                and (
+                    stamp_ns < transponder_capture_minimum_ns
+                    or stamp_ns > transponder_capture_maximum_ns
+                )
+            )
+            if not outside_capture_interval:
+                one_to_one_mismatches["missing_transponder"] += 1
+                continue
+            if len(tracked_array.objects) != 1:
+                one_to_one_mismatches["boundary_tracked_object_count"] += 1
+                continue
+            tracked = tracked_array.objects[0]
+            if tracked.source != config.expected_source:
+                one_to_one_mismatches["boundary_source"] += 1
+            if tracked.frame_id != EXPECTED_MAP_FRAME_ID:
+                one_to_one_mismatches["boundary_frame_id"] += 1
+            if tracked.stamp_ns != stamp_ns:
+                one_to_one_mismatches["boundary_semantic_stamp"] += 1
     _add_failure(
         failures,
         bool(one_to_one_mismatches),
@@ -1143,8 +1251,22 @@ def _reference_integrity(
     )
     _add_failure(
         failures,
-        not exact_stamp_multiset_match,
+        not capture_interval_stamp_multiset_match,
         "reference_transponder_tracked_stamp_mismatch",
+    )
+    _add_failure(
+        failures,
+        len(boundary_tracked_stamps) > MAXIMUM_RECORDING_BOUNDARY_ARRAYS,
+        "reference_tracked_recording_boundary_count_exceeded",
+    )
+    _add_failure(
+        failures,
+        max(
+            maximum_leading_boundary_gap_s,
+            maximum_trailing_boundary_gap_s,
+        )
+        > MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S,
+        "reference_tracked_recording_boundary_time_gap_exceeded",
     )
 
     target_team_topic = TEAM_ODOMETRY_TOPICS.get(config.target_id)
@@ -1189,12 +1311,18 @@ def _reference_integrity(
         "reference_ego_frame_contract_mismatch",
     )
 
+    # Only exact upstream/converter joins are eligible as the target reference.
+    # Recording-boundary arrays remain provenance diagnostics and can never add
+    # unverified pose samples to the scoring reference.
     target_samples = tuple(
         PoseSample(obj.stamp_ns, obj.pose)
         for array in reference.tracked_arrays
         for obj in array.objects
         if (
-            obj.object_id == config.target_id
+            array.stamp_ns in transponders_by_stamp
+            and transponders_by_stamp[array.stamp_ns].car_id
+            == config.target_id
+            and obj.object_id == config.target_id
             and obj.source == config.expected_source
             and obj.frame_id == EXPECTED_MAP_FRAME_ID
             and obj.stamp_ns == array.stamp_ns
@@ -1241,6 +1369,49 @@ def _reference_integrity(
             "transponder_tracked_exact_stamp_multiset_match": (
                 exact_stamp_multiset_match
             ),
+            "transponder_tracked_capture_interval_stamp_multiset_match": (
+                capture_interval_stamp_multiset_match
+            ),
+            "tracked_recording_boundary_arrays": {
+                "allowed_only_outside_transponder_capture_interval": True,
+                "contract_enforced": True,
+                "maximum_allowed_count": (
+                    MAXIMUM_RECORDING_BOUNDARY_ARRAYS
+                ),
+                "maximum_allowed_time_gap_s": (
+                    MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S
+                ),
+                "count": len(boundary_tracked_stamps),
+                "leading_count": sum(
+                    stamp_ns < transponder_capture_minimum_ns
+                    for stamp_ns in boundary_tracked_stamps
+                )
+                if transponder_capture_minimum_ns is not None
+                else 0,
+                "trailing_count": sum(
+                    stamp_ns > transponder_capture_maximum_ns
+                    for stamp_ns in boundary_tracked_stamps
+                )
+                if transponder_capture_maximum_ns is not None
+                else 0,
+                "minimum_stamp_ns": (
+                    min(boundary_tracked_stamps)
+                    if boundary_tracked_stamps
+                    else None
+                ),
+                "maximum_stamp_ns": (
+                    max(boundary_tracked_stamps)
+                    if boundary_tracked_stamps
+                    else None
+                ),
+                "maximum_leading_gap_s": (
+                    maximum_leading_boundary_gap_s
+                ),
+                "maximum_trailing_gap_s": (
+                    maximum_trailing_boundary_gap_s
+                ),
+                "excluded_from_target_reference": True,
+            },
             "transponder_tracked_one_to_one_match": (
                 not one_to_one_mismatches
             ),
@@ -1261,6 +1432,29 @@ def _reference_integrity(
     )
 
 
+def _detection_capture_stamp_ns(
+    frame_stamp_ns: int,
+    detection: Detection,
+    temporal_contract: str,
+) -> tuple[int, float]:
+    contract = _validate_temporal_contract(temporal_contract)
+    if contract == SCAN_END_TEMPORAL_CONTRACT:
+        offset_s = _validated_scan_end_offset_s(
+            detection.measurement_time_offset_s
+        )
+    else:
+        offset_s = float(detection.measurement_time_offset_s)
+        if not math.isfinite(offset_s) or offset_s != 0.0:
+            raise RuntimeError(
+                "legacy-header detection has a non-zero or non-finite "
+                "measurement_time_offset_s"
+            )
+    return (
+        int(frame_stamp_ns) + int(round(offset_s * 1.0e9)),
+        offset_s,
+    )
+
+
 def _result_integrity(
     result: ResultCapture,
     failures: list[str],
@@ -1269,6 +1463,20 @@ def _result_integrity(
     dict[int, DetectionFrame],
     dict[int, ClusterFrame],
 ]:
+    temporal_contract = _validate_temporal_contract(
+        result.temporal_contract
+    )
+    capture_stamps: list[int] = []
+    measurement_offsets_s: list[float] = []
+    for frame in result.detection_frames:
+        for detection in frame.detections:
+            capture_stamp_ns, offset_s = _detection_capture_stamp_ns(
+                frame.stamp_ns,
+                detection,
+                temporal_contract,
+            )
+            capture_stamps.append(capture_stamp_ns)
+            measurement_offsets_s.append(offset_s)
     for topic, expected_type in RESULT_TOPIC_TYPES.items():
         _add_failure(
             failures,
@@ -1343,6 +1551,32 @@ def _result_integrity(
             "detection_duplicate_stamps": detection_duplicates,
             "cluster_duplicate_stamps": cluster_duplicates,
             "exact_stamp_multiset_join": exact_stamp_join,
+            "temporal_contract": temporal_contract,
+            "detection_point_step_bytes": (
+                84
+                if temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+                else 80
+            ),
+            "wire_schema_validation": "exact_explicit_contract",
+            "measurement_time_offsets": {
+                "detections": len(measurement_offsets_s),
+                "minimum_s": (
+                    min(measurement_offsets_s)
+                    if measurement_offsets_s
+                    else None
+                ),
+                "maximum_s": (
+                    max(measurement_offsets_s)
+                    if measurement_offsets_s
+                    else None
+                ),
+                "capture_stamp_minimum_ns": (
+                    min(capture_stamps) if capture_stamps else None
+                ),
+                "capture_stamp_maximum_ns": (
+                    max(capture_stamps) if capture_stamps else None
+                ),
+            },
             "topic_types": dict(sorted(result.topic_types.items())),
             "topic_counts": dict(sorted(result.topic_counts.items())),
         },
@@ -1392,6 +1626,12 @@ def _variant_summary(
                         "detection_x_m": detection.x,
                         "detection_y_m": detection.y,
                         "detection_point_count": detection.point_count,
+                        "measurement_time_offset_s": candidate[
+                            "measurement_time_offset_s"
+                        ],
+                        "measurement_stamp_ns": candidate[
+                            "measurement_stamp_ns"
+                        ],
                         "point_count": int(
                             candidate["points_xy"].shape[0]
                         ),
@@ -1426,9 +1666,38 @@ def _variant_summary(
         target_bin = _signed_x_bin(target.x)
         target_bins[target_bin] += 1
         for candidate in candidates:
+            detection = candidate["detection"]
+            candidate_target = candidate.get("target")
+            if candidate_target is None:
+                classification_counts["unresolved_reference"] += 1
+                scans_with_unresolved_reference.add(stamp_ns)
+                if retain_frames:
+                    frame_classifications.append(
+                        {
+                            "cluster_label": detection.cluster_label,
+                            "detection_x_m": detection.x,
+                            "detection_y_m": detection.y,
+                            "detection_point_count": detection.point_count,
+                            "measurement_time_offset_s": candidate[
+                                "measurement_time_offset_s"
+                            ],
+                            "measurement_stamp_ns": candidate[
+                                "measurement_stamp_ns"
+                            ],
+                            "point_count": int(
+                                candidate["points_xy"].shape[0]
+                            ),
+                            "classification": "unresolved_reference",
+                            "unresolved_reason": "reference_not_resolved",
+                            "reference_rejection_reason": candidate.get(
+                                "reference_rejection_reason"
+                            ),
+                        }
+                    )
+                continue
             classification = classify_cluster(
                 candidate["points_xy"],
-                target,
+                candidate_target,
                 footprint,
                 epsilon_m,
                 outside_classification,
@@ -1449,13 +1718,23 @@ def _variant_summary(
             else:
                 scans_with_ambiguous.add(stamp_ns)
             if retain_frames:
-                detection = candidate["detection"]
                 frame_classifications.append(
                     {
                         "cluster_label": detection.cluster_label,
                         "detection_x_m": detection.x,
                         "detection_y_m": detection.y,
                         "detection_point_count": detection.point_count,
+                        "measurement_time_offset_s": candidate[
+                            "measurement_time_offset_s"
+                        ],
+                        "measurement_stamp_ns": candidate[
+                            "measurement_stamp_ns"
+                        ],
+                        "target_at_measurement": {
+                            "x_m": candidate_target.x,
+                            "y_m": candidate_target.y,
+                            "yaw_rad": candidate_target.yaw,
+                        },
                         **classification,
                     }
                 )
@@ -1464,11 +1743,32 @@ def _variant_summary(
         target_event_bins[target_bin] += int(target_event)
         oversegmentation_fragments += max(0, inside_count - 1)
         if retain_frames:
+            reference_rejection_reasons = sorted(
+                {
+                    str(candidate["reference_rejection_reason"])
+                    for candidate in candidates
+                    if candidate.get("reference_rejection_reason") is not None
+                }
+            )
             frame_reports.append(
                 {
                     "stamp_ns": stamp_ns,
-                    "reference_resolved": True,
+                    "reference_resolved": not reference_rejection_reasons,
+                    "reference_rejection_reason": (
+                        reference_rejection_reasons[0]
+                        if len(reference_rejection_reasons) == 1
+                        else None
+                    ),
+                    "reference_rejection_reasons": (
+                        reference_rejection_reasons
+                    ),
                     "target": {
+                        "x_m": target.x,
+                        "y_m": target.y,
+                        "yaw_rad": target.yaw,
+                        "signed_x_bin_m": target_bin,
+                    },
+                    "target_at_header": {
                         "x_m": target.x,
                         "y_m": target.y,
                         "yaw_rad": target.yaw,
@@ -1490,6 +1790,10 @@ def _variant_summary(
                     ),
                     "unresolved_count": sum(
                         item["classification"] == "unresolved"
+                        for item in frame_classifications
+                    ),
+                    "unresolved_reference_count": sum(
+                        item["classification"] == "unresolved_reference"
                         for item in frame_classifications
                     ),
                     "classifications": frame_classifications,
@@ -1651,6 +1955,8 @@ def audit_false_positive_proxy(
     join_failures: Counter[str] = Counter()
     reference_resolution_failures: Counter[str] = Counter()
     resolved_frames = 0
+    resolved_detections = 0
+    measurement_target_extended_gate_uses = 0
     total_candidates = 0
     for detection_frame in result.detection_frames:
         cluster_frame = clusters_by_stamp.get(detection_frame.stamp_ns)
@@ -1670,7 +1976,7 @@ def audit_false_positive_proxy(
         ]
         if len(labels) != len(set(labels)):
             join_failures["duplicate_detection_cluster_label"] += 1
-        candidates = []
+        candidate_inputs = []
         for detection in detection_frame.detections:
             points = cluster_frame.clusters_xy.get(detection.cluster_label)
             if points is None:
@@ -1679,7 +1985,7 @@ def audit_false_positive_proxy(
             if int(points.shape[0]) != detection.point_count:
                 join_failures["point_count_mismatch"] += 1
                 continue
-            candidates.append(
+            candidate_inputs.append(
                 {"detection": detection, "points_xy": points}
             )
         total_candidates += len(detection_frame.detections)
@@ -1709,7 +2015,85 @@ def audit_false_positive_proxy(
                 target_interp.pose,
                 config.ego_rear_to_cg_x_m,
             )
-            resolved_frames += 1
+        candidates = []
+        for candidate in candidate_inputs:
+            detection = candidate["detection"]
+            measurement_stamp_ns, measurement_time_offset_s = (
+                _detection_capture_stamp_ns(
+                    detection_frame.stamp_ns,
+                    detection,
+                    result.temporal_contract,
+                )
+            )
+            candidate_target = None
+            candidate_rejection_reason = reference_rejection_reason
+            target_measurement_interp = target_interp
+            if (
+                candidate_rejection_reason is None
+                and result.temporal_contract
+                == SCAN_END_TEMPORAL_CONTRACT
+            ):
+                target_measurement_interp = interpolate_with_side_gate(
+                    target_samples,
+                    measurement_stamp_ns,
+                    config.measurement_target_maximum_side_gap_s,
+                )
+                if target_measurement_interp.pose is None:
+                    candidate_rejection_reason = (
+                        "measurement_target_"
+                        f"{target_measurement_interp.reason}"
+                    )
+                    reference_resolution_failures[
+                        candidate_rejection_reason
+                    ] += 1
+                else:
+                    before_gap_s = target_measurement_interp.before_gap_s
+                    after_gap_s = target_measurement_interp.after_gap_s
+                    measurement_target_extended_gate_uses += int(
+                        before_gap_s is not None
+                        and after_gap_s is not None
+                        and (
+                            before_gap_s
+                            > config.target_maximum_side_gap_s
+                            or after_gap_s
+                            > config.target_maximum_side_gap_s
+                        )
+                    )
+            if (
+                candidate_rejection_reason is None
+                and ego_interp.pose is not None
+                and target_measurement_interp.pose is not None
+            ):
+                # Stage-A deskewed points and Stage-B detections are expressed
+                # in the scan-header base frame.  Sample the moving target at
+                # capture time, but retain ego(header) for that common frame.
+                candidate_target = target_cg_in_base(
+                    ego_interp.pose,
+                    target_measurement_interp.pose,
+                    config.ego_rear_to_cg_x_m,
+                )
+                resolved_detections += 1
+            candidates.append(
+                {
+                    **candidate,
+                    "target": candidate_target,
+                    "measurement_time_offset_s": (
+                        measurement_time_offset_s
+                    ),
+                    "measurement_stamp_ns": measurement_stamp_ns,
+                    "reference_rejection_reason": (
+                        candidate_rejection_reason
+                    ),
+                }
+            )
+        frame_reference_resolved = (
+            reference_rejection_reason is None
+            and all(
+                candidate["reference_rejection_reason"] is None
+                for candidate in candidates
+            )
+        )
+        resolved_frames += int(frame_reference_resolved)
         prepared_frames.append(
             {
                 "stamp_ns": detection_frame.stamp_ns,
@@ -1819,6 +2203,29 @@ def audit_false_positive_proxy(
                 "clusters are over-segmentation"
             ),
             "false_positive_denominator": "all Stage-B output frames",
+            "recording_boundary_array_contract": {
+                "purpose": "bounded converter-buffer recording artifact",
+                "maximum_count": MAXIMUM_RECORDING_BOUNDARY_ARRAYS,
+                "maximum_time_gap_s": (
+                    MAXIMUM_RECORDING_BOUNDARY_TIME_GAP_S
+                ),
+                "vehicle_or_detection_count_prior": False,
+            },
+            "temporal_contract": result.temporal_contract,
+            "frame_header_reference": (
+                "scan_end"
+                if result.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+                else "legacy_header_time"
+            ),
+            "ground_truth_alignment": "per_detection_capture_time",
+            "capture_time_definition": (
+                "header_stamp_plus_measurement_time_offset_s"
+                if result.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+                else "header_stamp"
+            ),
+            "coordinate_frame_alignment": (
+                "target(capture_time) expressed in ego(header) base frame"
+            ),
             "online_classifier_changed": False,
             "minimum_return_gate_added": False,
             "height_gate_added": False,
@@ -1851,6 +2258,9 @@ def audit_false_positive_proxy(
             "target_maximum_side_gap_s": (
                 config.target_maximum_side_gap_s
             ),
+            "measurement_target_maximum_side_gap_s": (
+                config.measurement_target_maximum_side_gap_s
+            ),
             "ego_maximum_side_gap_s": (
                 config.ego_maximum_side_gap_s
             ),
@@ -1874,6 +2284,10 @@ def audit_false_positive_proxy(
         "result_integrity": {
             **result_integrity,
             "candidate_detections": total_candidates,
+            "resolved_reference_detections": resolved_detections,
+            "measurement_target_extended_gate_uses": (
+                measurement_target_extended_gate_uses
+            ),
             "resolved_reference_frames": resolved_frames,
             "reference_resolution_fraction": (
                 resolved_frames / len(result.detection_frames)
@@ -1908,6 +2322,12 @@ def audit_false_positive_proxy(
                 "S_all and every candidate on them is classified as "
                 "unresolved_reference; this is not a semantic false-positive "
                 "label."
+            ),
+            (
+                "Under scan-end-offset-v1 each moving-target reference is "
+                "sampled at that detection's capture time; ego remains at "
+                "the scan header because the deskewed points are expressed "
+                "in that common base frame."
             ),
             (
                 "Intersecting clusters remain ambiguous and are excluded "
@@ -1949,6 +2369,15 @@ def argument_parser() -> argparse.ArgumentParser:
         help="accepted canonical manifest for --stage-b-result-bag",
     )
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--temporal-contract",
+        choices=TEMPORAL_CONTRACTS,
+        default=LEGACY_TEMPORAL_CONTRACT,
+        help=(
+            "legacy 80-byte header-time detections or strict 84-byte "
+            "scan-end detections with per-detection capture-time offsets"
+        ),
+    )
     parser.add_argument("--target-id", type=int, default=10)
     parser.add_argument(
         "--assume-single-opponent-no-other-on-track-obstacle",
@@ -2007,6 +2436,15 @@ def argument_parser() -> argparse.ArgumentParser:
         default=0.25,
     )
     parser.add_argument(
+        "--measurement-target-maximum-side-gap-s",
+        type=_positive_float,
+        default=0.40,
+        help=(
+            "per-side id=10 interpolation gate at each detection capture "
+            "time under scan-end-offset-v1"
+        ),
+    )
+    parser.add_argument(
         "--ego-maximum-side-gap-s",
         type=_positive_float,
         default=0.020,
@@ -2058,16 +2496,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             target_maximum_side_gap_s=(
                 arguments.target_maximum_side_gap_s
             ),
+            measurement_target_maximum_side_gap_s=(
+                arguments.measurement_target_maximum_side_gap_s
+            ),
             ego_maximum_side_gap_s=arguments.ego_maximum_side_gap_s,
             boundary_epsilon_m=arguments.boundary_epsilon_m,
         )
-        result = read_result_capture(arguments.stage_b_result_bag)
+        result = read_result_capture(
+            arguments.stage_b_result_bag,
+            arguments.temporal_contract,
+        )
         if not result.detection_frames:
             raise RuntimeError("Stage-B result bag has no output frames")
+        reference_stamps = [
+            frame.stamp_ns for frame in result.detection_frames
+        ]
+        reference_stamps.extend(
+            _detection_capture_stamp_ns(
+                frame.stamp_ns,
+                detection,
+                result.temporal_contract,
+            )[0]
+            for frame in result.detection_frames
+            for detection in frame.detections
+        )
         reference = read_reference_capture(
             arguments.raw_reference_bag,
-            min(frame.stamp_ns for frame in result.detection_frames),
-            max(frame.stamp_ns for frame in result.detection_frames),
+            min(reference_stamps),
+            max(reference_stamps),
         )
         report = audit_false_positive_proxy(
             result,

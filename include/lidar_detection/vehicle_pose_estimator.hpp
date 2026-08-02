@@ -139,6 +139,12 @@ struct VehiclePoseEstimationConfig {
   double vehicle_length_m{4.8666334};
   double vehicle_width_m{2.0241857};
 
+  /// Laguna operational-range adapter. Section III-B does not define
+  /// a detection-range cutoff. Runtime applies this symmetric radial limit to
+  /// the unmodified cluster XY centroid before convex-hull/MBR work. It is not
+  /// a front/rear/side target-count policy.
+  double maximum_operating_range_m{100.0};
+
   double track_margin_m{0.0};
   double fixed_rectangle_inlier_margin_m{0.0};
   double variance_search_step_rad{0.017453292519943295}; // one degree
@@ -182,6 +188,7 @@ struct VehiclePoseEstimationStats {
   std::size_t input_clusters{0U};
   std::size_t rejected_too_few_points{0U};
   std::size_t rejected_non_finite{0U};
+  std::size_t rejected_operating_range{0U};
   std::size_t rejected_size{0U};
   std::size_t accepted_robust_size{0U};
   std::size_t rejected_track{0U};

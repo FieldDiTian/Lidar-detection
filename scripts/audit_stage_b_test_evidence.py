@@ -5,7 +5,9 @@ The normal full-suite run intentionally skips the large Laguna map audit.  A
 valid report therefore requires two independent JUnit evidence sets:
 
 * every test registered in this package's generated ``CTestTestfile.cmake``;
-  the exact real-map test must be the only skipped test; and
+  the exact real-map test must be skipped, while skips from not-yet-accepted
+  Stage C suites are allowed only for their explicit optional-recording
+  contracts; and
 * a dedicated one-test GTest XML in which that real-map test completed.
 
 Exit status 0 means accepted, 2 means complete but rejected evidence, and 1
@@ -41,6 +43,27 @@ REAL_MAP_TEST = (
     "lidar_detection.MapSurfaceIndexTest."
     "OptInExactLagunaMasterRuntimeAudit"
 )
+STAGE_C_FULL_OPTIONAL_SKIP_SUITES = {
+    "test_stage_c_runner": (
+        "optional recorded Stage-B replay artifacts are absent; "
+        "provenance/contract tests remain covered by self-contained fixtures"
+    ),
+    "test_stage_c_evaluator": (
+        "optional recorded Stage-B evaluator artifacts are absent; "
+        "recorded-data regression tests are opt-in"
+    ),
+    "test_stage_c_replay_time": (
+        "optional recorded Stage-B replay-time artifact is absent; "
+        "recorded-data regression tests are opt-in"
+    ),
+}
+STAGE_C_SINGLE_OPTIONAL_SKIP_CASES = {
+    (
+        "test_stage_c_motion_guard_acceptance",
+        "lidar_detection.test.test_stage_c_motion_guard_acceptance."
+        "test_optional_live_artifacts_match_every_bound_hash_and_metric",
+    ): "optional ignored live replay artifacts are absent",
+}
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -555,16 +578,70 @@ def assess(
         default_real_map_status != "skipped",
         "default_real_map_test_not_skipped",
     )
-    skipped_names = sorted(
-        case.fully_qualified_name
-        for result in default_results
-        for case in result.cases
-        if case.status == "skipped"
+    skipped_names: list[str] = []
+    allowed_stage_c_optional_skips: list[str] = []
+    unexpected_skipped_names: list[str] = []
+    invalid_stage_c_optional_skip_suites: list[str] = []
+    for result in default_results:
+        registered_test = expected_by_file[result.path.resolve()]
+        skipped_cases = [
+            case for case in result.cases if case.status == "skipped"
+        ]
+        skipped_names.extend(
+            case.fully_qualified_name for case in skipped_cases
+        )
+
+        full_suite_reason = STAGE_C_FULL_OPTIONAL_SKIP_SUITES.get(
+            registered_test.name
+        )
+        if full_suite_reason is not None and skipped_cases:
+            full_suite_contract_holds = bool(result.cases) and all(
+                case.status == "skipped"
+                and case.skip_message == full_suite_reason
+                for case in result.cases
+            )
+            if full_suite_contract_holds:
+                allowed_stage_c_optional_skips.extend(
+                    case.fully_qualified_name for case in skipped_cases
+                )
+            else:
+                invalid_stage_c_optional_skip_suites.append(
+                    registered_test.name
+                )
+                unexpected_skipped_names.extend(
+                    case.fully_qualified_name for case in skipped_cases
+                )
+            continue
+
+        for case in skipped_cases:
+            if case.fully_qualified_name == REAL_MAP_TEST:
+                continue
+            expected_reason = STAGE_C_SINGLE_OPTIONAL_SKIP_CASES.get(
+                (registered_test.name, case.fully_qualified_name)
+            )
+            if expected_reason is not None and (
+                case.skip_message == expected_reason
+            ):
+                allowed_stage_c_optional_skips.append(
+                    case.fully_qualified_name
+                )
+            else:
+                unexpected_skipped_names.append(
+                    case.fully_qualified_name
+                )
+    skipped_names.sort()
+    allowed_stage_c_optional_skips.sort()
+    unexpected_skipped_names.sort()
+    invalid_stage_c_optional_skip_suites.sort()
+    _append_if(
+        failures,
+        bool(invalid_stage_c_optional_skip_suites),
+        "default_stage_c_optional_skip_suite_contract_mismatch",
     )
     _append_if(
         failures,
-        skipped_names != [REAL_MAP_TEST],
-        "default_skip_set_not_exact",
+        bool(unexpected_skipped_names),
+        "default_unexpected_skip_set_nonempty",
     )
 
     opt_in_result: JUnitResult | None = None
@@ -887,6 +964,18 @@ def assess(
             ],
             "result_parse_errors": result_parse_errors,
             "skipped_test_names": skipped_names,
+            "allowed_out_of_scope_stage_c_optional_skips": (
+                allowed_stage_c_optional_skips
+            ),
+            "unexpected_skipped_test_names": unexpected_skipped_names,
+            "invalid_stage_c_optional_skip_suites": (
+                invalid_stage_c_optional_skip_suites
+            ),
+            "stage_b_skip_contract_passed": (
+                default_real_map_status == "skipped"
+                and not unexpected_skipped_names
+                and not invalid_stage_c_optional_skip_suites
+            ),
             "only_expected_real_map_skip": skipped_names == [REAL_MAP_TEST],
         },
         "real_map_opt_in": {

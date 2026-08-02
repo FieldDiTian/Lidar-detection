@@ -51,12 +51,12 @@ The decoder configs, input audit, run_4 data-unavailable finding, and offline
 front/rear correspondence result are recorded in the
 [Jul26 run_2 data contract](docs/jul26_run2_data_contract.md).
 
-The current Stage A cohort is this new run_2 plus the existing run_1. The same
-final binary and parameters were selected and evaluated on both records, so
-this is cross-record consistency evidence, not a held-out generalization
-claim. run_4 is excluded as `DATA_UNAVAILABLE`: its MCAP is not readable as a
-finalized rosbag and its LiDAR PCAP is not finalized/does not contain a usable
-three-LiDAR data stream. It is not counted as an algorithm miss.
+The current cohort is this new run_2 plus the existing run_1. The same final
+binary and parameters were selected and evaluated on both records, so this is
+cross-record consistency evidence, not a held-out generalization claim. run_4
+is excluded as `DATA_UNAVAILABLE`: its raw information MCAP exists, but no
+independently validated decoded front/left/right PointCloud2 rosbag is
+available. It is not counted as an algorithm miss.
 
 Both PointCloud2 bags were decoded by the sibling checkout:
 
@@ -88,20 +88,20 @@ The final 2026-07-31 backend results, phased commit record, known limits, and
 workspace cleanup manifest are in the
 [final project outcome](docs/final_outcome_and_cleanup_20260731.md).
 
-Current cross-dataset cycle status: **Stage A run_2 + run_1 validation has
-passed and awaits its required phase commit.** The machine record reports
-`accepted=true`, `821/821` hash-bound report consistency checks passed, and no
-failures. Existing Stage B checkpoint `bf61bd1` and Stage C checkpoint
-`b9694fc` remain historical results bound to the earlier Stage A; they do not
-substitute for rerunning B and C after the new Stage A commit.
-Stage C's planar CVTR EKF, Mahalanobis/Hungarian association, M/N lifecycle,
-sensor-time reset contract, point-count update uncertainty, and canonical
-map-frame outputs pass the sealed Laguna replay and tested-source gates. See the
-[Stage A](docs/stage_a_acceptance.md),
-[Stage B](docs/stage_b_acceptance.md), and
-[Stage C](docs/stage_c_acceptance.md) acceptance records.
+Current cross-dataset cycle status: **Stage A is committed at `31b0019`; Stage
+B run_1 + run_2 engineering acceptance has passed and is ready for its required
+phase commit; Stage C has not yet been accepted for this cycle.** Stage B used
+the original information MCAP and existing decoded three-LiDAR MCAP
+concurrently, produced 600/600 complete outputs on each dataset, and passed
+the dual-record pose, latency, replay-time, wire, provenance, and test gates.
+Its unchanged all-`S_ref` comparison remains `COMPARISON_SHORTFALL`, so the
+next permitted work is a fresh Stage C tracking/velocity cycle. Historical
+checkpoints `bf61bd1` and `b9694fc` remain evidence for the earlier Stage A
+only. See the [Stage A](docs/stage_a_acceptance.md),
+[Stage B](docs/stage_b_acceptance.md), and historical
+[Stage C](docs/stage_c_acceptance.md) records.
 
-The Stage C checkpoint adds separate truth-free low-latency Foxglove topics
+The historical Stage C checkpoint adds separate truth-free low-latency Foxglove topics
 that show a first-hit tentative position and suppress coasting ghosts without
 changing the paper-aligned confirmed stream. The saved layout, exact v9 demo
 bag, real bridge subscriptions, advancing ROS clock, exact bag-bound marker
@@ -111,8 +111,9 @@ payloads, and Foxglove Desktop canvases were independently verified. See the
 The prior A+B+C Section V comparison remains recorded as the historical
 `COMPARISON_SHORTFALL`: raw confirmed tracking probability was `0.6446`
 versus Stage B's `0.6667`, and measured A+B+C mean was `26.0874 ms` versus the
-paper's approximately `26 ms`. It must be recomputed after the new Stage A
-commit and is not part of the current Stage A-only verdict.
+paper's approximately `26 ms`. It must be recomputed after the current Stage B
+commit and a fresh Stage C acceptance; it is not part of the current Stage B
+engineering verdict.
 
 ## Foxglove A/B/C replay
 
