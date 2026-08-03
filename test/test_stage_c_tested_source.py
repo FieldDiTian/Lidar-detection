@@ -321,8 +321,36 @@ def _fixture(
             },
             "output_bag_identity": bag_identity(bag),
         }
+    project_gates = {
+        "status": "PROJECT_GATE_PASS",
+        "checks": {},
+        "stage_b_shortfalls": [],
+        "stage_c_shortfalls": [],
+        "shortfalls": [],
+        "blocks_engineering": False,
+        "blocks_paper_results": False,
+    }
+    paper_results = {
+        "overall_status": "NOT_OBSERVABLE",
+        "figures": {
+            "figure_9": {"status": "NOT_REPRODUCED"},
+            "figure_10": {"status": "NOT_FULLY_OBSERVABLE"},
+            "figure_11": {"status": "NOT_OBSERVABLE"},
+            "figure_12": {
+                "status": "MEASURED_NO_NUMERIC_PAPER_GATE",
+                "paper_numeric_hard_gate": False,
+            },
+            "latency": {
+                "status": "ABOVE_REPORTED_APPROXIMATE_MEAN",
+                "paper_hard_gate": False,
+                "hardware_and_scan_regime_comparable": False,
+            },
+        },
+        "paper_defined_shortfalls": [],
+        "not_observable_claims": ["figure_9"],
+    }
     evaluation = {
-        "schema_version": 1,
+        "schema_version": 2,
         "artifact_kind": "stage_c_tracking_evaluation",
         "accepted": True,
         "evidence_status": (
@@ -350,6 +378,23 @@ def _fixture(
         },
         "paper_alignment": {
             "stage_b_temporal_contract": profile.temporal_contract,
+        },
+        "project_gates": project_gates,
+        "paper_results": paper_results,
+        "acceptance": {
+            "engineering_failures": [],
+            "project_gate_shortfalls": [],
+            "comparison_shortfalls": [],
+            "comparison_shortfalls_scope": (
+                "PROJECT_GATE_DEPRECATED_ALIAS"
+            ),
+            "comparison_shortfalls_block_engineering": False,
+        },
+        "section_v": {
+            "verdict": "NOT_OBSERVABLE",
+            "reproduced": False,
+            "project_gates": project_gates,
+            "paper_results": paper_results,
         },
         "canonical_output_stability": {
             "acceptance_gated": True,
@@ -1208,6 +1253,40 @@ def test_evaluation_canonical_reappearance_fails_tested_source(
     with pytest.raises(
         ManifestError, match="canonical output continuity"
     ):
+        build_manifest(**fixture["arguments"])
+
+
+def test_legacy_evaluation_schema_fails_tested_source(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"]["evaluation"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["schema_version"] = 1
+    _write_json(path, value)
+
+    with pytest.raises(
+        ManifestError, match="evaluation schema/evidence status"
+    ):
+        build_manifest(**fixture["arguments"])
+
+
+def test_project_gate_cannot_tamper_paper_results_in_tested_source(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"]["evaluation"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    paper = value["paper_results"]
+    paper["overall_status"] = "COMPARISON_SHORTFALL"
+    paper["paper_defined_shortfalls"] = ["tracking_probability"]
+    value["section_v"].update(
+        {
+            "verdict": "COMPARISON_SHORTFALL",
+            "paper_results": paper,
+        }
+    )
+    _write_json(path, value)
+
+    with pytest.raises(ManifestError, match="paper-results contract"):
         build_manifest(**fixture["arguments"])
 
 

@@ -1180,7 +1180,7 @@ def _validate_evaluation_contract(
     """Bind formal metric evidence to the selected Stage-B cohort."""
 
     if (
-        evaluation.get("schema_version") != 1
+        evaluation.get("schema_version") != 2
         or evaluation.get("artifact_kind")
         != "stage_c_tracking_evaluation"
         or evaluation.get("evidence_status") != "ROSBAG_EVALUATED"
@@ -1195,6 +1195,64 @@ def _validate_evaluation_contract(
         raise ManifestError("evaluation contract profile differs")
     if evaluation.get("result_binding") != _profile_result_binding(profile):
         raise ManifestError("evaluation Stage-B result binding differs")
+
+    project_gates = _mapping(
+        evaluation.get("project_gates"), "evaluation.project_gates"
+    )
+    if not (
+        project_gates.get("status")
+        in {"PROJECT_GATE_PASS", "PROJECT_GATE_SHORTFALL"}
+        and isinstance(project_gates.get("checks"), Mapping)
+        and isinstance(project_gates.get("shortfalls"), list)
+        and project_gates.get("blocks_engineering") is False
+        and project_gates.get("blocks_paper_results") is False
+    ):
+        raise ManifestError("evaluation project-gate contract differs")
+    paper_results = _mapping(
+        evaluation.get("paper_results"), "evaluation.paper_results"
+    )
+    paper_figures = _mapping(
+        paper_results.get("figures"), "evaluation.paper_results.figures"
+    )
+    expected_paper_statuses = {
+        "figure_9": "NOT_REPRODUCED",
+        "figure_10": "NOT_FULLY_OBSERVABLE",
+        "figure_11": "NOT_OBSERVABLE",
+    }
+    if (
+        paper_results.get("overall_status") != "NOT_OBSERVABLE"
+        or set(paper_figures)
+        != {"figure_9", "figure_10", "figure_11", "figure_12", "latency"}
+        or any(
+            _mapping(paper_figures[name], name).get("status") != status
+            for name, status in expected_paper_statuses.items()
+        )
+        or not isinstance(paper_results.get("paper_defined_shortfalls"), list)
+        or not isinstance(paper_results.get("not_observable_claims"), list)
+    ):
+        raise ManifestError("evaluation paper-results contract differs")
+    section_v = _mapping(
+        evaluation.get("section_v"), "evaluation.section_v"
+    )
+    if not (
+        section_v.get("verdict") == "NOT_OBSERVABLE"
+        and section_v.get("reproduced") is False
+        and section_v.get("paper_results") == paper_results
+        and section_v.get("project_gates") == project_gates
+    ):
+        raise ManifestError("evaluation Section-V partition differs")
+    acceptance = _mapping(
+        evaluation.get("acceptance"), "evaluation.acceptance"
+    )
+    if not (
+        isinstance(acceptance.get("project_gate_shortfalls"), list)
+        and acceptance.get("comparison_shortfalls")
+        == acceptance.get("project_gate_shortfalls")
+        and acceptance.get("comparison_shortfalls_scope")
+        == "PROJECT_GATE_DEPRECATED_ALIAS"
+        and acceptance.get("comparison_shortfalls_block_engineering") is False
+    ):
+        raise ManifestError("evaluation acceptance partition differs")
 
     stability = _mapping(
         evaluation.get("canonical_output_stability"),
