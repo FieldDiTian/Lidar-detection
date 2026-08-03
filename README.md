@@ -54,9 +54,9 @@ front/rear correspondence result are recorded in the
 The current cohort is this new run_2 plus the existing run_1. The same final
 binary and parameters were selected and evaluated on both records, so this is
 cross-record consistency evidence, not a held-out generalization claim. run_4
-is excluded as `DATA_UNAVAILABLE`: its raw information MCAP exists, but no
-independently validated decoded front/left/right PointCloud2 rosbag is
-available. It is not counted as an algorithm miss.
+is excluded as `DATA_UNAVAILABLE`: its raw information MCAP is corrupt at byte
+offset `799575`, and no independently validated decoded front/left/right
+PointCloud2 rosbag is available. It is not counted as an algorithm miss.
 
 Both PointCloud2 bags were decoded by the sibling checkout:
 
@@ -106,21 +106,30 @@ pose, latency, replay-time, wire, provenance, and test gates. All-`S_ref`
 recall is `44.56%/73.05%`; raw-ROI-observable recall is `90.00%/92.84%`.
 The Stage B engineering verdict is `PASS`, while Section V remains
 `COMPARISON_SHORTFALL`. See the current
-[Stage B acceptance](docs/stage_b_acceptance.md). The Stage C checkpoint below
-predates this detector contract and must be revalidated before it can serve as
-the current A+B+C result.
+[Stage B acceptance](docs/stage_b_acceptance.md).
 
-Historical cross-dataset checkpoint: **Stage A was committed at `31b0019`,
-Stage B at `7970654`, and the prior Stage C run_1 + run_2 windowed engineering
-acceptance passed.** The final Stage C cohort contains six frozen 12-second windows
-and 720/720 complete outputs per recording, plus exact slow-rate and four-epoch
-loop replays. Both datasets have zero feasible consecutive ID switches and zero
-fragmentations. The shared tracker yields position medians of `0.712/0.663 m`
-and speed-error medians of `0.667/0.155 m/s` on run_1/run_2. The all-`S_ref`
-paper comparison remains `COMPARISON_SHORTFALL`, mainly because the difficult
-rear windows have almost no raw target returns. See the
-[Stage A](docs/stage_a_acceptance.md),
-[Stage B](docs/stage_b_acceptance.md), and historical
+Current phased checkpoint: **Stage A was committed at `7103943`, Stage B at
+`5f7e520`, and the fresh Stage C v4b run_1 + run_2 engineering acceptance passed
+against that Stage B parent.** Stage C uses five frozen 12-second windows and
+600/600 complete outputs per recording, plus exact 2x equivalence and four
+20x replay epochs. Both datasets have zero feasible consecutive ID switches
+and zero canonical hide/reappear events. Position median/P95 is
+`0.325/0.959 m` on run_1 and `0.486/1.505 m` on run_2; speed-error median/P95
+is `0.298/0.919 m/s` and `0.387/1.261 m/s`.
+
+The Laguna canonical stream now requires consistent map-frame motion, prevents
+stationary strong geometry from entering canonical output by itself, and
+publishes through at most two consecutive misses for weak tracks or seven after
+20 lifetime hits. An exact
+baseline audit confirms that all 600 serialized `/tracked_vehicles_all`
+payloads are unchanged on both datasets while the intended canonical output
+changes are observed. This does not cap target count or consume GT.
+
+The all-`S_ref` paper comparison remains `COMPARISON_SHORTFALL`: tracking
+probability is `39.80%/48.98%`, run_2 paired tracking P95 is slightly worse than
+paired raw Stage B P95, and the Cybertruck has no GT for exhaustive semantic
+false-positive scoring. See the [Stage A](docs/stage_a_acceptance.md),
+[Stage B](docs/stage_b_acceptance.md), and current
 [Stage C](docs/stage_c_acceptance.md) records.
 
 The earlier Stage C checkpoint adds separate truth-free low-latency Foxglove topics
@@ -131,8 +140,8 @@ payloads, and Foxglove Desktop canvases were independently verified. See the
 [Foxglove acceptance record](docs/foxglove_acceptance.md).
 
 The current A+B+C Section V comparison remains `COMPARISON_SHORTFALL`. run_1
-has `1.727 m` position P95 and `30.14 ms` pipeline mean; run_2 has `1.688 m`
-position P95 and `27.18 ms` pipeline mean. Both retain the paper's `Mc=6`
+has `0.959 m` position P95 and `27.867 ms` pipeline mean; run_2 has `1.505 m`
+position P95 and `30.250 ms` pipeline mean. Both retain the paper's `Mc=6`
 confirmation delay and report all raw-unobservable reference frames instead of
 hiding them behind the engineering observability denominator. The Laguna-only
 one-sided sparse-update covariance never lowers R below the paper value and

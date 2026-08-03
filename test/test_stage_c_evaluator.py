@@ -341,8 +341,10 @@ def test_loads_exact_720_frame_raw_observability_from_bound_handoff(
     assert evidence.provenance["raw_observability"]["frame_count"] == 720
 
 
+@pytest.mark.parametrize("schema_version", (2, 3))
 def test_raw_observability_allows_null_roi_only_without_reference(
     monkeypatch: pytest.MonkeyPatch,
+    schema_version: int,
 ) -> None:
     contract_name = "raw-null-without-reference-fixture-v1"
     template = STAGE_B_CONTRACT_PROFILES[DEFAULT_STAGE_B_CONTRACT]
@@ -377,7 +379,7 @@ def test_raw_observability_allows_null_roi_only_without_reference(
         "semantic_stamp_sha256": profile.semantic_stamp_sha256,
     }
     raw = {
-        "schema_version": 2,
+        "schema_version": schema_version,
         "result_binding": binding,
         "aggregate": {"S_all": 2, "S_ref": 1},
         "frames": [
@@ -618,6 +620,24 @@ def test_ideal_real_capture_passes_engineering_but_carries_shortfall(
     assert reference["online_tracker_input"] is False
     assert reference["usage_scope"] == "offline_evaluation_only"
     assert report["paper_alignment"]["online_truth_used"] is False
+    assert report["canonical_output_stability"] == {
+        "acceptance_gated": True,
+        "ground_truth_used": False,
+        "maximum_consecutive_misses": 0,
+        "maximum_allowed_consecutive_misses": 7,
+        "frames_over_coasting_limit": 0,
+        "internal_track_lifecycle_evidence": (
+            "REQUIRES_SEPARATE_BASELINE_INVARIANCE_AUDIT"
+        ),
+        "target_count_cap_used": False,
+    }
+    continuity = report["canonical_output_continuity"]
+    assert continuity["acceptance_gated"] is True
+    assert continuity["ground_truth_used"] is False
+    assert continuity["reappearances_after_hidden_gap"] == 0
+    assert continuity["maximum_allowed_reappearances_after_hidden_gap"] == 0
+    assert continuity["uids_with_reappearance"] == []
+    assert continuity["target_count_cap_used"] is False
     diagnostics = report["stratified_diagnostics"]
     assert diagnostics["acceptance_gated"] is False
     assert diagnostics["uses_ground_truth_online"] is False
@@ -763,8 +783,26 @@ def test_update_state_diagnostics_stratify_coasting_miss_age(
         track["map_x_m"] += float(error)
         track["speed_mps"] += float(error)
 
-    report = evaluate_with_direct_truth(stage_b_evaluation, capture)
-    assert report["accepted"] is True
+    report = evaluate_with_direct_truth(
+        stage_b_evaluation,
+        capture,
+        thresholds=Thresholds(maximum_canonical_coasting_misses=2),
+    )
+    assert report["accepted"] is False
+    assert "canonical_maximum_consecutive_misses" in report[
+        "acceptance"
+    ]["engineering_failures"]
+    assert report["canonical_output_stability"] == {
+        "acceptance_gated": True,
+        "ground_truth_used": False,
+        "maximum_consecutive_misses": 3,
+        "maximum_allowed_consecutive_misses": 2,
+        "frames_over_coasting_limit": 1,
+        "internal_track_lifecycle_evidence": (
+            "REQUIRES_SEPARATE_BASELINE_INVARIANCE_AUDIT"
+        ),
+        "target_count_cap_used": False,
+    }
     diagnostics = report["stratified_diagnostics"]
     assert diagnostics["acceptance_gated"] is False
     coasting = diagnostics["matched_track_update_state"]["coasting"]
@@ -791,13 +829,45 @@ def test_update_state_diagnostics_stratify_coasting_miss_age(
     assert coasting["by_consecutive_misses"]["other"][
         "matched_track_frames"
     ] == 0
-
     first_report = next(
         frame for frame in report["frames"] if frame["S_track"]
     )
     assert first_report["matched_track_associated"] is False
     assert first_report["matched_track_consecutive_misses"] == 1
     assert first_report["matched_track_age_iterations"] == 1
+
+
+def test_canonical_hidden_gap_reappearance_is_truth_free_failure(
+    stage_b_evaluation: dict,
+) -> None:
+    capture = ideal_capture(stage_b_evaluation, "rosbag")
+    hidden_index = next(
+        index
+        for index in range(1, len(capture["frames"]) - 1)
+        if capture["frames"][index - 1]["tracks"]
+        and capture["frames"][index]["tracks"]
+        and capture["frames"][index + 1]["tracks"]
+        and capture["frames"][index - 1]["tracks"][0]["track_uid"]
+        == capture["frames"][index]["tracks"][0]["track_uid"]
+        == capture["frames"][index + 1]["tracks"][0]["track_uid"]
+    )
+    uid = capture["frames"][hidden_index]["tracks"][0]["track_uid"]
+    capture["frames"][hidden_index]["tracks"] = []
+
+    report = evaluate_with_direct_truth(stage_b_evaluation, capture)
+
+    assert report["accepted"] is False
+    assert "canonical_reappearances_after_hidden_gap" in report[
+        "acceptance"
+    ]["engineering_failures"]
+    continuity = report["canonical_output_continuity"]
+    assert continuity["reappearances_after_hidden_gap"] == 1
+    assert continuity["uids_with_reappearance"] == [uid]
+    track = next(
+        item for item in continuity["tracks"] if item["track_uid"] == uid
+    )
+    assert track["reappearances_after_hidden_gap"] == 1
+    assert len(track["runs"]) == 2
 
 
 def test_moving_speed_diagnostics_use_direct_offline_gt_thresholds(
@@ -1597,6 +1667,10 @@ def test_cli_requires_explicit_reference_bag_and_topic(
     assert parsed.capture_manifest is None
     assert parsed.minimum_raw_observable_post_cold_start_recall == 0.75
     assert parsed.maximum_raw_observable_missed_run_frames == 10
+    assert parsed.maximum_canonical_coasting_misses == 7
+    assert (
+        parsed.maximum_canonical_reappearances_after_hidden_gap == 0
+    )
     assert parsed.minimum_raw_observable_window_scans == 30
 
 
@@ -1762,6 +1836,8 @@ def test_velocity_thresholds_are_project_gates_not_paper_values() -> None:
     assert thresholds.minimum_raw_observable_post_cold_start_recall == 0.75
     assert thresholds.maximum_raw_observable_missed_run_frames == 10
     assert thresholds.minimum_raw_observable_window_scans == 30
+    assert thresholds.maximum_canonical_coasting_misses == 7
+    assert thresholds.maximum_canonical_reappearances_after_hidden_gap == 0
 
 
 def _track_cloud(

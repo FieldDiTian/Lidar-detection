@@ -437,6 +437,7 @@ install(
     scripts/audit_stage_b_test_evidence.py
     scripts/audit_stage_b_track_reference.py
     scripts/audit_stage_b_wire.py
+    scripts/audit_stage_c_internal_invariance.py
     scripts/audit_stage_c_replay_time.py
     scripts/evaluate_stage_a_ground_quality.py
     scripts/evaluate_stage_a_normal_knn.py
@@ -747,6 +748,10 @@ if(BUILD_TESTING)
     )
     ament_add_pytest_test(test_stage_c_replay_time
       test/test_stage_c_replay_time.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    ament_add_pytest_test(test_stage_c_internal_invariance
+      test/test_stage_c_internal_invariance.py
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
     ament_add_pytest_test(test_stage_c_acceptance

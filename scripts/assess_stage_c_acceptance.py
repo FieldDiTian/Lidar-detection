@@ -28,7 +28,7 @@ from run_stage_c_windows import (
 )
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 REPORT_KIND = "stage_c_compact_acceptance_summary"
 # Backward-compatible public alias for callers that build the legacy default
 # fixtures. Acceptance checks below always use the explicitly resolved profile.
@@ -94,6 +94,14 @@ def _mapping(value: Any, label: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ContractError(f"{label} must be an object")
     return value
+
+
+def _is_sha256(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
 
 
 def _binding(value: Any, label: str) -> dict[str, Any]:
@@ -395,6 +403,40 @@ def _check_evaluation(
         "association_is_geometric_proxy_not_semantic_proof"
     ) is not True:
         failures.append("geometric_proxy_disclaimer")
+    stability = _mapping(
+        evaluation.get("canonical_output_stability") or {},
+        "canonical_output_stability",
+    )
+    if not (
+        stability.get("acceptance_gated") is True
+        and stability.get("ground_truth_used") is False
+        and stability.get("maximum_allowed_consecutive_misses") == 7
+        and isinstance(stability.get("maximum_consecutive_misses"), int)
+        and not isinstance(stability.get("maximum_consecutive_misses"), bool)
+        and 0 <= stability["maximum_consecutive_misses"] <= 7
+        and stability.get("frames_over_coasting_limit") == 0
+        and stability.get("internal_track_lifecycle_evidence")
+        == "REQUIRES_SEPARATE_BASELINE_INVARIANCE_AUDIT"
+        and "internal_track_lifecycle_unchanged" not in stability
+        and stability.get("target_count_cap_used") is False
+    ):
+        failures.append("canonical_output_stability")
+    continuity = _mapping(
+        evaluation.get("canonical_output_continuity") or {},
+        "canonical_output_continuity",
+    )
+    if not (
+        continuity.get("acceptance_gated") is True
+        and continuity.get("ground_truth_used") is False
+        and continuity.get("reappearances_after_hidden_gap") == 0
+        and continuity.get(
+            "maximum_allowed_reappearances_after_hidden_gap"
+        )
+        == 0
+        and continuity.get("uids_with_reappearance") == []
+        and continuity.get("target_count_cap_used") is False
+    ):
+        failures.append("canonical_output_continuity")
     acceptance = _mapping(
         evaluation.get("acceptance") or {}, "evaluation.acceptance"
     )
@@ -498,6 +540,7 @@ def _check_tested_source(
     capture: Mapping[str, Any],
     evaluation: Mapping[str, Any],
     replay: Mapping[str, Any] | None,
+    internal_invariance: Mapping[str, Any] | None,
     live_failures: Sequence[str],
 ) -> list[str]:
     if tested_source is None:
@@ -566,6 +609,8 @@ def _check_tested_source(
     }
     if replay is not None:
         expected_json["replay_audit"] = replay
+    if internal_invariance is not None:
+        expected_json["internal_invariance"] = internal_invariance
     for label, value in expected_json.items():
         record = _mapping(artifacts.get(label) or {}, f"artifact.{label}")
         if record.get("canonical_json_sha256") != canonical_json_sha256(value):
@@ -582,6 +627,166 @@ def _check_tested_source(
     failures.extend(
         f"tested_source_live:{failure}" for failure in live_failures
     )
+    return failures
+
+
+def _check_internal_invariance(
+    invariance: Mapping[str, Any] | None,
+    *,
+    capture: Mapping[str, Any],
+    profile: StageBContractProfile,
+) -> list[str]:
+    """Require the independent baseline audit, not an evaluator assertion."""
+
+    if invariance is None:
+        return ["internal_invariance_missing"]
+    failures: list[str] = []
+    if (
+        invariance.get("schema_version") != 1
+        or invariance.get("artifact_kind")
+        != "stage_c_internal_track_invariance_audit"
+        or invariance.get("stage") != "C - Target Tracking"
+        or invariance.get("contract_profile") != profile.name
+        or invariance.get("accepted") is not True
+        or invariance.get("failures") != []
+        or invariance.get("topic")
+        != "/lidar_detection/tracked_vehicles_all"
+        or invariance.get("canonical_topic")
+        != "/lidar_detection/tracked_vehicles"
+        or invariance.get("topic_type")
+        != "sensor_msgs/msg/PointCloud2"
+        or invariance.get("canonical_topic_type")
+        != "sensor_msgs/msg/PointCloud2"
+        or invariance.get("expected_messages") != profile.frames
+    ):
+        failures.append("internal_invariance_status_or_contract")
+    comparison = _mapping(
+        invariance.get("comparison") or {},
+        "internal_invariance.comparison",
+    )
+    if not (
+        comparison.get("baseline_messages") == profile.frames
+        and comparison.get("candidate_messages") == profile.frames
+        and comparison.get("mismatched_messages") == 0
+        and comparison.get("mismatched_ordinals") == []
+        and comparison.get("exact_serialized_payload_equality") is True
+        and comparison.get("baseline_payload_stream_sha256")
+        == comparison.get("candidate_payload_stream_sha256")
+        and _is_sha256(
+            comparison.get("baseline_payload_stream_sha256")
+        )
+    ):
+        failures.append("internal_invariance_payload_comparison")
+    canonical = _mapping(
+        invariance.get("canonical_comparison") or {},
+        "internal_invariance.canonical_comparison",
+    )
+    canonical_ordinals = canonical.get("mismatched_ordinals")
+    if not (
+        canonical.get("baseline_messages") == profile.frames
+        and canonical.get("candidate_messages") == profile.frames
+        and canonical.get("exact_serialized_payload_equality") is False
+        and isinstance(canonical.get("mismatched_messages"), int)
+        and not isinstance(canonical.get("mismatched_messages"), bool)
+        and canonical["mismatched_messages"] > 0
+        and canonical["mismatched_messages"] <= profile.frames
+        and isinstance(canonical_ordinals, list)
+        and len(canonical_ordinals)
+        == canonical["mismatched_messages"]
+        and all(
+            isinstance(value, int) and not isinstance(value, bool)
+            for value in canonical_ordinals
+        )
+        and canonical_ordinals == sorted(set(canonical_ordinals))
+        and all(0 <= value < profile.frames for value in canonical_ordinals)
+        and canonical.get("baseline_payload_stream_sha256")
+        != canonical.get("candidate_payload_stream_sha256")
+        and _is_sha256(
+            canonical.get("baseline_payload_stream_sha256")
+        )
+        and _is_sha256(
+            canonical.get("candidate_payload_stream_sha256")
+        )
+    ):
+        failures.append("internal_invariance_canonical_comparison")
+    if invariance.get("claim_boundary") != {
+        "proves_serialized_all_tracks_payload_unchanged": True,
+        "canonical_output_observed_to_differ": True,
+        "recorder_receive_timestamps_compared": False,
+        "ground_truth_used": False,
+        "target_count_cap_used": False,
+        "association_or_mn_modified": False,
+    }:
+        failures.append("internal_invariance_claim_boundary")
+
+    candidate = _mapping(
+        invariance.get("candidate") or {}, "internal_invariance.candidate"
+    )
+    candidate_bag = _mapping(
+        candidate.get("bag_identity") or {},
+        "internal_invariance.candidate.bag_identity",
+    )
+    if Path(str(candidate_bag.get("path", ""))).resolve() != Path(
+        str(capture.get("output_bag", ""))
+    ).resolve():
+        failures.append("internal_invariance_candidate_bag")
+    output_bag_identity = capture.get("output_bag_identity")
+    if (
+        isinstance(output_bag_identity, Mapping)
+        and candidate_bag != output_bag_identity
+    ):
+        failures.append("internal_invariance_candidate_bag_identity")
+    candidate_capture = _mapping(
+        candidate.get("capture") or {},
+        "internal_invariance.candidate.capture",
+    )
+    if not (
+        isinstance(candidate_capture.get("path"), str)
+        and bool(candidate_capture.get("path"))
+        and isinstance(candidate_capture.get("size_bytes"), int)
+        and not isinstance(candidate_capture.get("size_bytes"), bool)
+        and candidate_capture["size_bytes"] > 0
+        and _is_sha256(candidate_capture.get("sha256"))
+    ):
+        failures.append("internal_invariance_candidate_capture")
+    capture_runtime = _mapping(
+        capture.get("runtime_binding") or {}, "capture.runtime_binding"
+    )
+    runtime_keys = (
+        "git_head",
+        "binary_sha256",
+        "config_sha256",
+        "source_manifest_sha256",
+        "compiled_source_manifest_sha256",
+    )
+    expected_runtime = {
+        key: capture_runtime.get(key) for key in runtime_keys
+    }
+    if candidate.get("runtime") != expected_runtime:
+        failures.append("internal_invariance_candidate_runtime")
+    baseline = _mapping(
+        invariance.get("baseline") or {}, "internal_invariance.baseline"
+    )
+    baseline_capture = _mapping(
+        baseline.get("capture") or {},
+        "internal_invariance.baseline.capture",
+    )
+    baseline_bag = _mapping(
+        baseline.get("bag_identity") or {},
+        "internal_invariance.baseline.bag_identity",
+    )
+    if not (
+        isinstance(baseline_capture.get("path"), str)
+        and bool(baseline_capture.get("path"))
+        and isinstance(baseline_capture.get("size_bytes"), int)
+        and not isinstance(baseline_capture.get("size_bytes"), bool)
+        and baseline_capture["size_bytes"] > 0
+        and _is_sha256(baseline_capture.get("sha256"))
+        and isinstance(baseline_bag.get("path"), str)
+        and bool(baseline_bag.get("path"))
+        and isinstance(baseline.get("runtime"), Mapping)
+    ):
+        failures.append("internal_invariance_baseline_provenance")
     return failures
 
 
@@ -613,6 +818,7 @@ def assess(
     evaluation: Mapping[str, Any],
     replay: Mapping[str, Any] | None,
     tested_source: Mapping[str, Any] | None = None,
+    internal_invariance: Mapping[str, Any] | None = None,
     tested_source_live_failures: Sequence[str] = (),
     contract_name: str = DEFAULT_STAGE_B_CONTRACT,
 ) -> dict[str, Any]:
@@ -630,12 +836,18 @@ def assess(
         *_check_evaluation(evaluation, profile),
         *_check_replay(replay, profile),
         *_check_cross_evidence(capture, evaluation, replay),
+        *_check_internal_invariance(
+            internal_invariance,
+            capture=capture,
+            profile=profile,
+        ),
         *_check_tested_source(
             tested_source,
             stage_b=stage_b,
             capture=capture,
             evaluation=evaluation,
             replay=replay,
+            internal_invariance=internal_invariance,
             live_failures=tested_source_live_failures,
         ),
     ]
@@ -717,15 +929,22 @@ def assess(
             "figure_11": evaluation.get("figure_11"),
             "figure_12": evaluation.get("figure_12"),
             "latency_ms": evaluation.get("latency_ms"),
+            "canonical_output_stability": evaluation.get(
+                "canonical_output_stability"
+            ),
+            "canonical_output_continuity": evaluation.get(
+                "canonical_output_continuity"
+            ),
         },
         "open_world": evaluation.get("open_world"),
         "replay_time": replay,
+        "internal_invariance": internal_invariance,
         "verdict_contract": {
             "capture_is_not_acceptance": True,
             "fixture_evidence_can_never_pass": True,
             "stage_c_commit_requires": (
-                "real ROS bag metric gates and formal/slow/loop replay-time "
-                "audit all PASS"
+                "real ROS bag metric gates, formal/slow/loop replay-time "
+                "audit, and independent internal-track invariance all PASS"
             ),
             "comparison_shortfall_is_not_relabelled_as_pass": True,
             "not_observable_is_not_pass": True,
@@ -751,6 +970,7 @@ def argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--capture-manifest", type=Path, required=True)
     parser.add_argument("--evaluation", type=Path, required=True)
     parser.add_argument("--replay-time-audit", type=Path)
+    parser.add_argument("--internal-invariance", type=Path, required=True)
     parser.add_argument("--tested-source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     return parser
@@ -767,6 +987,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if arguments.replay_time_audit is not None
             else None
         )
+        internal_invariance = _load_json(arguments.internal_invariance)
         tested_source = _load_json(arguments.tested_source)
         try:
             live_failures = verify_manifest(
@@ -781,6 +1002,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             evaluation,
             replay,
             tested_source,
+            internal_invariance,
             tested_source_live_failures=live_failures,
             contract_name=arguments.contract,
         )

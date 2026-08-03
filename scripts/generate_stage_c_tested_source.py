@@ -13,15 +13,21 @@ import argparse
 import hashlib
 import json
 import math
+import struct
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 ARTIFACT_KIND = "stage_c_tested_source_manifest"
 CAPTURE_ARTIFACT_KIND = "stage_c_formal_replay_capture_manifest"
+INTERNAL_INVARIANCE_ARTIFACT_KIND = (
+    "stage_c_internal_track_invariance_audit"
+)
+INTERNAL_TRACK_TOPIC = "/lidar_detection/tracked_vehicles_all"
+CANONICAL_TRACK_TOPIC = "/lidar_detection/tracked_vehicles"
 # Keep these names and values as sealed5-v1 compatibility aliases for callers
 # that imported the original single-contract generator.  All acceptance checks
 # below resolve their values from the selected runner profile instead.
@@ -149,6 +155,7 @@ REQUIRED_ARTIFACT_LABELS = frozenset(
         "slow_capture",
         "loop_capture",
         "evaluation",
+        "internal_invariance",
         "replay_audit",
     }
 )
@@ -190,6 +197,7 @@ MINIMUM_REQUIRED_PATHS = frozenset(
         "src/vehicle_detection_node.cpp",
         "src/vehicle_pose_estimator.cpp",
         "scripts/assess_stage_c_acceptance.py",
+        "scripts/audit_stage_c_internal_invariance.py",
         "scripts/audit_stage_c_replay_time.py",
         "scripts/evaluate_stage_c_tracking.py",
         "scripts/generate_stage_c_tested_source.py",
@@ -201,6 +209,7 @@ MINIMUM_REQUIRED_PATHS = frozenset(
         "test/test_stage_c_acceptance.py",
         "test/test_stage_c_config.py",
         "test/test_stage_c_evaluator.py",
+        "test/test_stage_c_internal_invariance.py",
         "test/test_stage_c_replay_time.py",
         "test/test_stage_c_runner.py",
         "test/test_stage_c_tested_source.py",
@@ -464,6 +473,121 @@ def bag_identity(path: Path) -> dict[str, Any]:
     return _bag_record(path)
 
 
+def _payload_stream_sha256(payloads: Sequence[bytes]) -> str:
+    """Hash an ordered serialized-message stream with length framing."""
+
+    digest = hashlib.sha256()
+    for payload in payloads:
+        digest.update(struct.pack("<Q", len(payload)))
+        digest.update(payload)
+    return digest.hexdigest()
+
+
+def _compare_serialized_payload_sequences(
+    baseline: Sequence[bytes], candidate: Sequence[bytes]
+) -> dict[str, Any]:
+    """Return the complete comparison encoded by the invariance audit."""
+
+    shared = min(len(baseline), len(candidate))
+    mismatched_ordinals = [
+        ordinal
+        for ordinal in range(shared)
+        if baseline[ordinal] != candidate[ordinal]
+    ]
+    if len(baseline) != len(candidate):
+        mismatched_ordinals.extend(
+            range(shared, max(len(baseline), len(candidate)))
+        )
+    return {
+        "baseline_messages": len(baseline),
+        "candidate_messages": len(candidate),
+        "baseline_payload_stream_sha256": _payload_stream_sha256(baseline),
+        "candidate_payload_stream_sha256": _payload_stream_sha256(candidate),
+        "mismatched_messages": len(mismatched_ordinals),
+        "mismatched_ordinals": mismatched_ordinals,
+        "exact_serialized_payload_equality": not mismatched_ordinals,
+    }
+
+
+def _read_serialized_topic(path: Path, topic: str) -> tuple[str, list[bytes]]:
+    """Read one complete serialized topic stream from a bound MCAP bag."""
+
+    try:
+        import rosbag2_py
+    except ImportError as error:
+        raise ManifestError(
+            "rosbag2_py is unavailable; source ROS 2 Jazzy before "
+            "validating Stage-C invariance"
+        ) from error
+
+    reader = rosbag2_py.SequentialReader()
+    try:
+        reader.open(
+            rosbag2_py.StorageOptions(uri=str(path), storage_id="mcap"),
+            rosbag2_py.ConverterOptions(
+                input_serialization_format="cdr",
+                output_serialization_format="cdr",
+            ),
+        )
+    except RuntimeError as error:
+        raise ManifestError(f"cannot open MCAP bag {path}: {error}") from error
+    topic_types = {
+        item.name: item.type for item in reader.get_all_topics_and_types()
+    }
+    topic_type = topic_types.get(topic)
+    expected_type = "sensor_msgs/msg/PointCloud2"
+    if topic_type != expected_type:
+        raise ManifestError(
+            f"{path} topic {topic} type differs: {topic_type!r}"
+        )
+    reader.set_filter(rosbag2_py.StorageFilter(topics=[topic]))
+    payloads: list[bytes] = []
+    while reader.has_next():
+        observed_topic, serialized, _ = reader.read_next()
+        if observed_topic != topic:
+            raise ManifestError(
+                "rosbag topic filter returned another topic while "
+                "validating Stage-C invariance"
+            )
+        payloads.append(bytes(serialized))
+    return topic_type, payloads
+
+
+def _recompute_internal_invariance_comparisons(
+    *, baseline_bag: Path, candidate_bag: Path
+) -> dict[str, Any]:
+    """Recompute both invariance comparisons from the bound bag payloads."""
+
+    baseline_type, baseline_payloads = _read_serialized_topic(
+        baseline_bag, INTERNAL_TRACK_TOPIC
+    )
+    candidate_type, candidate_payloads = _read_serialized_topic(
+        candidate_bag, INTERNAL_TRACK_TOPIC
+    )
+    baseline_canonical_type, baseline_canonical_payloads = (
+        _read_serialized_topic(baseline_bag, CANONICAL_TRACK_TOPIC)
+    )
+    candidate_canonical_type, candidate_canonical_payloads = (
+        _read_serialized_topic(candidate_bag, CANONICAL_TRACK_TOPIC)
+    )
+    return {
+        "topic_types": {
+            "baseline": baseline_type,
+            "candidate": candidate_type,
+        },
+        "canonical_topic_types": {
+            "baseline": baseline_canonical_type,
+            "candidate": candidate_canonical_type,
+        },
+        "comparison": _compare_serialized_payload_sequences(
+            baseline_payloads, candidate_payloads
+        ),
+        "canonical_comparison": _compare_serialized_payload_sequences(
+            baseline_canonical_payloads, candidate_canonical_payloads
+        ),
+    }
+
+
 def _runtime_record(path: Path) -> dict[str, Any]:
     requested = path.absolute()
     resolved = path.resolve()
@@ -477,6 +601,14 @@ def _mapping(value: Any, label: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ManifestError(f"{label} must be an object")
     return value
+
+
+def _is_sha256(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
 
 
 def _capture_bag(capture: Mapping[str, Any], label: str) -> Path:
@@ -1064,6 +1196,39 @@ def _validate_evaluation_contract(
     if evaluation.get("result_binding") != _profile_result_binding(profile):
         raise ManifestError("evaluation Stage-B result binding differs")
 
+    stability = _mapping(
+        evaluation.get("canonical_output_stability"),
+        "evaluation.canonical_output_stability",
+    )
+    if (
+        stability.get("acceptance_gated") is not True
+        or stability.get("ground_truth_used") is not False
+        or stability.get("maximum_allowed_consecutive_misses") != 7
+        or int(stability.get("maximum_consecutive_misses", -1)) > 7
+        or stability.get("frames_over_coasting_limit") != 0
+        or stability.get("internal_track_lifecycle_evidence")
+        != "REQUIRES_SEPARATE_BASELINE_INVARIANCE_AUDIT"
+        or "internal_track_lifecycle_unchanged" in stability
+        or stability.get("target_count_cap_used") is not False
+    ):
+        raise ManifestError("evaluation canonical output stability differs")
+    continuity = _mapping(
+        evaluation.get("canonical_output_continuity"),
+        "evaluation.canonical_output_continuity",
+    )
+    if (
+        continuity.get("acceptance_gated") is not True
+        or continuity.get("ground_truth_used") is not False
+        or continuity.get("reappearances_after_hidden_gap") != 0
+        or continuity.get(
+            "maximum_allowed_reappearances_after_hidden_gap"
+        )
+        != 0
+        or continuity.get("uids_with_reappearance") != []
+        or continuity.get("target_count_cap_used") is not False
+    ):
+        raise ManifestError("evaluation canonical output continuity differs")
+
     scan_sets = _mapping(evaluation.get("scan_sets"), "evaluation.scan_sets")
     expected_sets = _profile_frozen_sets(profile)
     for name, expected in expected_sets.items():
@@ -1150,6 +1315,241 @@ def _validate_replay_contract(
             )
 
 
+def _validate_internal_invariance_contract(
+    invariance: Mapping[str, Any],
+    *,
+    formal_capture_path: Path,
+    formal_capture_record: Mapping[str, Any],
+    formal_capture: Mapping[str, Any],
+    formal_bag_record: Mapping[str, Any],
+    profile: Any,
+) -> None:
+    """Bind the baseline comparison to the exact formal candidate runtime."""
+
+    if (
+        invariance.get("schema_version") != 1
+        or invariance.get("artifact_kind")
+        != INTERNAL_INVARIANCE_ARTIFACT_KIND
+        or invariance.get("stage") != "C - Target Tracking"
+        or invariance.get("contract_profile") != profile.name
+        or invariance.get("accepted") is not True
+        or invariance.get("failures") != []
+        or invariance.get("topic") != INTERNAL_TRACK_TOPIC
+        or invariance.get("canonical_topic") != CANONICAL_TRACK_TOPIC
+        or invariance.get("topic_type")
+        != "sensor_msgs/msg/PointCloud2"
+        or invariance.get("canonical_topic_type")
+        != "sensor_msgs/msg/PointCloud2"
+        or invariance.get("expected_messages") != profile.frames
+    ):
+        raise ManifestError("internal invariance status/contract differs")
+
+    comparison = _mapping(
+        invariance.get("comparison"), "internal_invariance.comparison"
+    )
+    if (
+        comparison.get("baseline_messages") != profile.frames
+        or comparison.get("candidate_messages") != profile.frames
+        or comparison.get("mismatched_messages") != 0
+        or comparison.get("mismatched_ordinals") != []
+        or comparison.get("exact_serialized_payload_equality") is not True
+        or comparison.get("baseline_payload_stream_sha256")
+        != comparison.get("candidate_payload_stream_sha256")
+    ):
+        raise ManifestError("internal invariance payload comparison differs")
+    internal_digest = comparison.get("baseline_payload_stream_sha256")
+    if not _is_sha256(internal_digest):
+        raise ManifestError("internal invariance payload digest differs")
+
+    canonical = _mapping(
+        invariance.get("canonical_comparison"),
+        "internal_invariance.canonical_comparison",
+    )
+    mismatched_ordinals = canonical.get("mismatched_ordinals")
+    if (
+        canonical.get("baseline_messages") != profile.frames
+        or canonical.get("candidate_messages") != profile.frames
+        or canonical.get("exact_serialized_payload_equality") is not False
+        or not isinstance(canonical.get("mismatched_messages"), int)
+        or isinstance(canonical.get("mismatched_messages"), bool)
+        or not 1 <= canonical["mismatched_messages"] <= profile.frames
+        or not isinstance(mismatched_ordinals, list)
+        or len(mismatched_ordinals) != canonical["mismatched_messages"]
+        or any(
+            not isinstance(value, int) or isinstance(value, bool)
+            for value in mismatched_ordinals
+        )
+        or mismatched_ordinals
+        != sorted(set(mismatched_ordinals))
+        or any(
+            value < 0 or value >= profile.frames
+            for value in mismatched_ordinals
+        )
+        or canonical.get("baseline_payload_stream_sha256")
+        == canonical.get("candidate_payload_stream_sha256")
+    ):
+        raise ManifestError("internal invariance canonical comparison differs")
+    for label in (
+        "baseline_payload_stream_sha256",
+        "candidate_payload_stream_sha256",
+    ):
+        digest = canonical.get(label)
+        if not _is_sha256(digest):
+            raise ManifestError("internal invariance canonical digest differs")
+
+    claim = _mapping(
+        invariance.get("claim_boundary"),
+        "internal_invariance.claim_boundary",
+    )
+    if claim != {
+        "proves_serialized_all_tracks_payload_unchanged": True,
+        "canonical_output_observed_to_differ": True,
+        "recorder_receive_timestamps_compared": False,
+        "ground_truth_used": False,
+        "target_count_cap_used": False,
+        "association_or_mn_modified": False,
+    }:
+        raise ManifestError("internal invariance claim boundary differs")
+
+    candidate = _mapping(
+        invariance.get("candidate"), "internal_invariance.candidate"
+    )
+    candidate_capture = _mapping(
+        candidate.get("capture"),
+        "internal_invariance.candidate.capture",
+    )
+    expected_capture = {
+        "path": str(formal_capture_path.resolve()),
+        "size_bytes": formal_capture_record.get("size_bytes"),
+        "sha256": formal_capture_record.get("sha256"),
+    }
+    if candidate_capture != expected_capture:
+        raise ManifestError(
+            "internal invariance candidate capture identity differs"
+        )
+    if candidate.get("bag_identity") != formal_bag_record:
+        raise ManifestError(
+            "internal invariance candidate bag identity differs"
+        )
+    formal_runtime = _mapping(
+        formal_capture.get("runtime_binding"), "formal_capture.runtime_binding"
+    )
+    runtime_keys = (
+        "git_head",
+        "binary_sha256",
+        "config_sha256",
+        "source_manifest_sha256",
+        "compiled_source_manifest_sha256",
+    )
+    expected_runtime = {key: formal_runtime.get(key) for key in runtime_keys}
+    if candidate.get("runtime") != expected_runtime:
+        raise ManifestError("internal invariance candidate runtime differs")
+
+    baseline = _mapping(
+        invariance.get("baseline"), "internal_invariance.baseline"
+    )
+    baseline_capture = _mapping(
+        baseline.get("capture"),
+        "internal_invariance.baseline.capture",
+    )
+    baseline_capture_path = Path(str(baseline_capture.get("path", "")))
+    observed_baseline_capture = _file_record(
+        baseline_capture_path,
+        str(baseline_capture_path.resolve()),
+    )
+    if baseline_capture != observed_baseline_capture:
+        raise ManifestError(
+            "internal invariance baseline capture identity differs"
+        )
+    baseline_capture_value = load_json(baseline_capture_path)
+    baseline_input = _mapping(
+        baseline_capture_value.get("input"),
+        "internal_invariance.baseline.capture.input",
+    )
+    baseline_counts = _mapping(
+        baseline_capture_value.get("topic_counts"),
+        "internal_invariance.baseline.capture.topic_counts",
+    )
+    if (
+        baseline_capture_value.get("schema_version") != 1
+        or baseline_capture_value.get("artifact_kind")
+        != CAPTURE_ARTIFACT_KIND
+        or baseline_capture_value.get("contract_profile") != profile.name
+        or baseline_capture_value.get("capture_role")
+        != "formal_evaluation"
+        or baseline_capture_value.get("execution_status")
+        != "CAPTURE_COMPLETE"
+        or baseline_capture_value.get("capture_completed") is not True
+        or baseline_capture_value.get("accepted_for_evaluation") is not True
+        or baseline_capture_value.get("formal_acceptance_eligible") is not True
+        or baseline_input.get("result_binding")
+        != _profile_result_binding(profile)
+        or baseline_counts.get(INTERNAL_TRACK_TOPIC) != profile.frames
+        or baseline_counts.get(CANONICAL_TRACK_TOPIC) != profile.frames
+    ):
+        raise ManifestError(
+            "internal invariance baseline capture contract differs"
+        )
+    baseline_runtime = _mapping(
+        baseline_capture_value.get("runtime_binding"),
+        "internal_invariance.baseline.capture.runtime_binding",
+    )
+    if baseline.get("runtime") != {
+        key: baseline_runtime.get(key) for key in runtime_keys
+    }:
+        raise ManifestError("internal invariance baseline runtime differs")
+    baseline_bag = _mapping(
+        baseline.get("bag_identity"),
+        "internal_invariance.baseline.bag_identity",
+    )
+    observed_baseline_bag = _bag_record(
+        Path(str(baseline_bag.get("path", "")))
+    )
+    if baseline_bag != observed_baseline_bag:
+        raise ManifestError(
+            "internal invariance baseline bag identity differs"
+        )
+    if (
+        Path(str(baseline_capture_value.get("output_bag", ""))).resolve()
+        != Path(str(baseline_bag.get("path", ""))).resolve()
+        or baseline_capture_value.get("output_bag_identity") != baseline_bag
+    ):
+        raise ManifestError(
+            "internal invariance baseline capture/bag binding differs"
+        )
+
+    observed_comparisons = _recompute_internal_invariance_comparisons(
+        baseline_bag=Path(str(baseline_bag.get("path", ""))).resolve(),
+        candidate_bag=Path(
+            str(formal_bag_record.get("path", ""))
+        ).resolve(),
+    )
+    expected_topic_type = invariance.get("topic_type")
+    if observed_comparisons["topic_types"] != {
+        "baseline": expected_topic_type,
+        "candidate": expected_topic_type,
+    }:
+        raise ManifestError(
+            "internal invariance live all-tracks topic types differ"
+        )
+    expected_canonical_type = invariance.get("canonical_topic_type")
+    if observed_comparisons["canonical_topic_types"] != {
+        "baseline": expected_canonical_type,
+        "candidate": expected_canonical_type,
+    }:
+        raise ManifestError(
+            "internal invariance live canonical topic types differ"
+        )
+    if observed_comparisons["comparison"] != comparison:
+        raise ManifestError(
+            "internal invariance live all-tracks payload comparison differs"
+        )
+    if observed_comparisons["canonical_comparison"] != canonical:
+        raise ManifestError(
+            "internal invariance live canonical payload comparison differs"
+        )
+
+
 def build_manifest(
     *,
     repository: Path,
@@ -1161,6 +1561,7 @@ def build_manifest(
     loop_capture_path: Path,
     evaluation_path: Path,
     replay_audit_path: Path,
+    internal_invariance_path: Path,
     contract_name: str = DEFAULT_STAGE_B_CONTRACT,
 ) -> dict[str, Any]:
     """Build a deterministic manifest after validating all cross-bindings."""
@@ -1176,6 +1577,7 @@ def build_manifest(
         "loop_capture": loop_capture_path.resolve(),
         "evaluation": evaluation_path.resolve(),
         "replay_audit": replay_audit_path.resolve(),
+        "internal_invariance": internal_invariance_path.resolve(),
     }
     artifacts: dict[str, dict[str, Any]] = {}
     artifact_values: dict[str, dict[str, Any]] = {}
@@ -1249,6 +1651,14 @@ def build_manifest(
         formal_bag=capture_bags["formal"],
         profile=profile,
     )
+    _validate_internal_invariance_contract(
+        artifact_values["internal_invariance"],
+        formal_capture_path=artifact_paths["formal_capture"],
+        formal_capture_record=artifacts["formal_capture"],
+        formal_capture=artifact_values["formal_capture"],
+        formal_bag_record=live_bags["formal"],
+        profile=profile,
+    )
 
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -1287,6 +1697,12 @@ def build_manifest(
             "all_capture_inputs_match_stage_b_acceptance": True,
             "replay_inputs_match_capture_bags": True,
             "evaluation_uses_formal_capture": True,
+            "internal_invariance_candidate_matches_formal_capture": True,
+            "internal_invariance_baseline_and_candidate_bags_match_live": (
+                True
+            ),
+            "internal_invariance_comparisons_match_live_bag_payloads": True,
+            "internal_invariance_runtime_matches_formal_capture": True,
         },
     }
     manifest["manifest_sha256"] = canonical_json_sha256(manifest)
@@ -1341,6 +1757,25 @@ def verify_manifest(
     recorded_digest = without_digest.pop("manifest_sha256", None)
     if canonical_json_sha256(without_digest) != recorded_digest:
         failures.append("manifest_sha256")
+    artifacts = _mapping(manifest.get("artifacts"), "artifacts")
+    if set(artifacts) != REQUIRED_ARTIFACT_LABELS:
+        failures.append("artifact_set")
+    expected_cross_bindings = {
+        "all_capture_runtime_hashes_match": True,
+        "all_capture_runtime_bindings_identical": True,
+        "all_capture_output_bag_identities_match_live": True,
+        "all_capture_content_contracts_verified": True,
+        "stage_b_sealed_contract_verified": True,
+        "all_capture_inputs_match_stage_b_acceptance": True,
+        "replay_inputs_match_capture_bags": True,
+        "evaluation_uses_formal_capture": True,
+        "internal_invariance_candidate_matches_formal_capture": True,
+        "internal_invariance_baseline_and_candidate_bags_match_live": True,
+        "internal_invariance_comparisons_match_live_bag_payloads": True,
+        "internal_invariance_runtime_matches_formal_capture": True,
+    }
+    if manifest.get("cross_bindings") != expected_cross_bindings:
+        failures.append("cross_bindings")
 
     repository = Path(str(manifest.get("repository", ""))).resolve()
     if (
@@ -1448,20 +1883,6 @@ def verify_manifest(
             failures.append("runtime:binary_stale_vs_compiled_source")
 
     if verify_live_artifacts:
-        if manifest.get("cross_bindings") != {
-            "all_capture_runtime_hashes_match": True,
-            "all_capture_runtime_bindings_identical": True,
-            "all_capture_output_bag_identities_match_live": True,
-            "all_capture_content_contracts_verified": True,
-            "stage_b_sealed_contract_verified": True,
-            "all_capture_inputs_match_stage_b_acceptance": True,
-            "replay_inputs_match_capture_bags": True,
-            "evaluation_uses_formal_capture": True,
-        }:
-            failures.append("cross_bindings")
-        artifacts = _mapping(manifest.get("artifacts"), "artifacts")
-        if set(artifacts) != REQUIRED_ARTIFACT_LABELS:
-            failures.append("artifact_set")
         artifact_values: dict[str, dict[str, Any]] = {}
         for label, record_value in artifacts.items():
             record = _mapping(record_value, f"artifact.{label}")
@@ -1550,6 +1971,24 @@ def verify_manifest(
                     )
                 except (ManifestError, TypeError, ValueError) as error:
                     failures.append(f"evaluation_contract:{error}")
+                try:
+                    _validate_internal_invariance_contract(
+                        artifact_values["internal_invariance"],
+                        formal_capture_path=Path(
+                            str(artifacts["formal_capture"].get("path", ""))
+                        ),
+                        formal_capture_record=artifacts["formal_capture"],
+                        formal_capture=artifact_values["formal_capture"],
+                        formal_bag_record=observed_bags["formal"],
+                        profile=profile,
+                    )
+                except (
+                    ManifestError,
+                    OSError,
+                    TypeError,
+                    ValueError,
+                ) as error:
+                    failures.append(f"internal_invariance_contract:{error}")
     return failures
 
 
@@ -1576,6 +2015,7 @@ def argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--loop-capture", type=Path, required=True)
     parser.add_argument("--evaluation", type=Path, required=True)
     parser.add_argument("--replay-audit", type=Path, required=True)
+    parser.add_argument("--internal-invariance", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     return parser
 
@@ -1595,6 +2035,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             loop_capture_path=arguments.loop_capture,
             evaluation_path=arguments.evaluation,
             replay_audit_path=arguments.replay_audit,
+            internal_invariance_path=arguments.internal_invariance,
             contract_name=arguments.contract,
         )
         failures = verify_manifest(manifest)

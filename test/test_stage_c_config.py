@@ -24,12 +24,15 @@ def node_source():
 
 
 def _declared_parameters(source):
-    return set(
-        re.findall(
-            r'declare_parameter(?:<[^>]+>)?\s*\(\s*"([^"]+)"',
-            source,
-        )
+    arguments = re.findall(
+        r'declare_parameter(?:<[^>]+>)?\s*\(\s*'
+        r'((?:"[^"]*"\s*)+),',
+        source,
     )
+    return {
+        "".join(re.findall(r'"([^"]*)"', argument))
+        for argument in arguments
+    }
 
 
 def test_paper_table_i_and_position_only_measurement_are_frozen(
@@ -63,6 +66,12 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     assert tracker["canonical_reportability"] == {
         "enabled": True,
         "history_frames": 12,
+        "maximum_coasting_misses": 2,
+        "mature_coasting": {
+            "enabled": True,
+            "minimum_total_hits": 20,
+            "maximum_misses": 7,
+        },
         "motion": {
             "minimum_point_count": 3,
             "minimum_samples": 8,
@@ -73,6 +82,7 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
             "required_consecutive_fits": 2,
         },
         "strong_geometry": {
+            "enabled": False,
             "required_hits": 8,
             "minimum_point_count": 20,
             "minimum_observed_area_m2": pytest.approx(1.5),
@@ -126,6 +136,16 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
         "tracker.association_cost.miss_cost_per_iteration",
         "tracker.canonical_reportability.enabled",
         "tracker.canonical_reportability.history_frames",
+        "tracker.canonical_reportability.maximum_coasting_misses",
+        "tracker.canonical_reportability.mature_coasting.enabled",
+        (
+            "tracker.canonical_reportability.mature_coasting."
+            "minimum_total_hits"
+        ),
+        (
+            "tracker.canonical_reportability.mature_coasting."
+            "maximum_misses"
+        ),
         "tracker.canonical_reportability.motion.minimum_point_count",
         "tracker.canonical_reportability.motion.minimum_samples",
         "tracker.canonical_reportability.motion.minimum_span_s",
@@ -138,6 +158,9 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
         (
             "tracker.canonical_reportability.motion."
             "required_consecutive_fits"
+        ),
+        (
+            "tracker.canonical_reportability.strong_geometry.enabled"
         ),
         (
             "tracker.canonical_reportability.strong_geometry."

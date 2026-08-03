@@ -1,9 +1,9 @@
 # Paper methodology and Laguna contract
 
-Status: **the current run_2 + run_1 Stage A cycle is committed at `7103943`;
-the corrective Stage B cycle has passed its dual-record engineering gate with
-`commit_allowed=true`; the earlier Stage C frozen-cohort-v2 result is
-historical until it is revalidated against this detector contract.**
+Status: **the current run_2 + run_1 Stage A cycle is committed at `7103943`,
+the corrective Stage B cycle is committed at `5f7e520`, and the fresh Stage C
+motion-adaptive final-v4b cycle has passed its dual-record engineering gate with
+`commit_allowed=true`.**
 Values marked
 “measured” below were read from the current local artifacts and must be
 re-audited if the bag, `perception-ws`, `race_common`, map, tested binary, or
@@ -130,10 +130,10 @@ set. Parameter selection and final scoring used this same two-bag cohort, so it
 is cross-record consistency evidence, **not held-out generalization**.
 
 Jul26 chasing run_4 is excluded as `DATA_UNAVAILABLE`: its raw information
-MCAP exists, but no independently validated decoded front/left/right
-PointCloud2 rosbag is available. This is missing input evidence, not an
-algorithm miss. A validated decoded bag is required before run_4 can enter the
-cohort.
+MCAP is corrupt at byte offset `799575`, and no independently validated decoded
+front/left/right PointCloud2 rosbag is available. This is missing usable input
+evidence, not an algorithm miss. A readable raw bag and validated decoded bag
+are required before run_4 can enter the cohort.
 
 The sibling SDK's structured-cloud row reordering helper cannot be called on
 this bag because the decoder intentionally publishes an unstructured
@@ -581,6 +581,16 @@ horizon. The implementation discloses rather than hides those choices:
   never receive less than the paper R, and every positive-count detection
   remains association eligible. This is update uncertainty weighting, not a
   point-count classifier;
+- Laguna canonical publication requires consistent map-frame motion. The
+  strong-geometry bypass is disabled in the accepted racing profile so a
+  large stationary fragment cannot enter canonical output through geometry
+  alone. A weak admitted track remains published through at most two
+  consecutive misses and is hidden
+  on the third; a mature track with at least 20 lifetime hits remains published
+  through at most seven misses. This changes only canonical publication. The
+  baseline audit finds the serialized lifecycle, association, state,
+  covariance, and ID fields on `/tracked_vehicles_all` exactly unchanged; it
+  makes no equality claim about unpublished private tracker variables;
 - a guarded provisional pre-bootstrap association experiment is implemented
   but disabled in the accepted Laguna profile. Production association support
   is therefore `MAP_XY_ONLY`; no provisional edge can be selected in the
@@ -636,8 +646,8 @@ equivalence, four replay epochs, and source/binary/config/artifact binding.
 A comparison shortfall remains `COMPARISON_SHORTFALL`; it is never relabelled
 `PASS`.
 
-The current evidence is split into six deliberately disjoint replay windows
-per recording.
+The current evidence is split into five deliberately disjoint 12-second replay
+windows, 600 Stage B frames per recording.
 Each reset makes a confirmed-only stream pay the paper's first `Mc-1=5`
 measurement hits again. The raw probability remains unmodified. An additional
 offline diagnostic defines `W` as the first five Stage B target measurements
@@ -645,17 +655,29 @@ in each reset window and reports probabilities on `S_ref \ W`; it is labelled
 post-sealed, comparison-only, and non-gating. It must not be substituted for a
 preregistered engineering threshold.
 
-The run_1/run_2 frozen-cohort-v2 cycle uses one source/config/binary identity.
-The same six-window cohort was used during v2 tuning, so this is a cross-record
-engineering regression rather than a held-out claim. Both datasets pass all
-engineering checks, slow-rate equivalence, and four-epoch reset tests. Final
-position median/P95 is `0.712/1.727 m` on run_1 and
-`0.663/1.688 m` on run_2; absolute speed-error median/P95 is
-`0.667/2.889 m/s` and `0.155/0.558 m/s`. Feasible consecutive ID switches,
-fragmentations, and duplicate-target-gate proxies are zero on both. The
-Section V verdict remains `COMPARISON_SHORTFALL`: confirmed coverage is reduced
-by the six-hit cold start and rear windows where the decoded three-LiDAR input
-contains almost no target returns. See
+The run_1/run_2 motion-adaptive final-v4b cycle uses one source/config/binary
+identity. The same five-window cohort was used during development, so this is
+a cross-record engineering regression rather than a held-out claim. Both
+datasets pass all engineering checks, exact slow-rate equivalence, 37/37
+replay-time checks, and four-epoch reset tests. Final position median/P95 is
+`0.325/0.959 m` on run_1 and `0.486/1.505 m` on run_2; absolute speed-error
+median/P95 is `0.298/0.919 m/s` and `0.387/1.261 m/s`. Both have zero feasible
+consecutive ID switches and zero canonical hide/reappear events. run_2 has one
+fragmentation only after the previous ID died during a long Stage B dropout;
+it is not a live feasible-ID switch.
+
+A separate fail-closed baseline audit proves exact serialized equality on
+`/tracked_vehicles_all` for all 600 frames on both datasets while requiring the
+canonical output to change (30 run_1 frames and 21 run_2 frames). This binds
+the claim to the published all-lifecycle payload; it does not claim equality
+of every private tracker variable or recorder receive timestamp.
+
+The Section V verdict remains `COMPARISON_SHORTFALL`: all-`S_ref` tracking
+probability is 39.80%/48.98%, run_2 paired tracking P95 is slightly worse than
+paired raw Stage B P95, and exhaustive semantic false-positive truth is absent.
+Both datasets have zero `S_ref` samples in the 75--85 m forward bin, so the
+paper's approximately 80 m effect is `NOT_OBSERVABLE`, not PASS.
+See
 `docs/stage_c_acceptance.md` for the exact per-window evidence and claim
 boundary.
 

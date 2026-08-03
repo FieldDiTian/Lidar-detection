@@ -101,6 +101,8 @@ class Thresholds:
     maximum_tracking_latency_p95_ms: float = 5.0
     maximum_tracking_latency_ms: float = 10.0
     maximum_pipeline_latency_ms: float = 100.0
+    maximum_canonical_coasting_misses: int = 7
+    maximum_canonical_reappearances_after_hidden_gap: int = 0
     minimum_tracking_probability: float | None = None
     minimum_persistent_true_frames: int = 1
     maximum_consecutive_id_switches: int = 0
@@ -280,8 +282,8 @@ def validate_raw_observability(
         "aggregate_sha256": profile.aggregate_sha256,
         "semantic_stamp_sha256": profile.semantic_stamp_sha256,
     }
-    if raw_observability.get("schema_version") != 2:
-        raise ContractError("raw-observability schema_version must be 2")
+    if raw_observability.get("schema_version") not in (2, 3):
+        raise ContractError("raw-observability schema_version must be 2 or 3")
     if raw_observability.get("result_binding") != expected_binding:
         raise ContractError("raw-observability result binding differs")
 
@@ -1775,8 +1777,15 @@ def evaluate(
         or thresholds.maximum_raw_observable_missed_run_frames < 0
         or isinstance(thresholds.minimum_raw_observable_window_scans, bool)
         or thresholds.minimum_raw_observable_window_scans <= 0
+        or isinstance(thresholds.maximum_canonical_coasting_misses, bool)
+        or thresholds.maximum_canonical_coasting_misses < 0
+        or isinstance(
+            thresholds.maximum_canonical_reappearances_after_hidden_gap,
+            bool,
+        )
+        or thresholds.maximum_canonical_reappearances_after_hidden_gap < 0
     ):
-        raise ContractError("raw-observable stability thresholds are invalid")
+        raise ContractError("output stability thresholds are invalid")
     if raw_observability is None and not profile.development_only:
         raise ContractError(
             "formal Stage-C evaluation requires bound raw-observability evidence"
@@ -1904,6 +1913,9 @@ def evaluate(
     track_matches = 0
     persistent_true_frames = 0
     unresolved_tracks = 0
+    canonical_maximum_consecutive_misses = 0
+    canonical_frames_over_coasting_limit = 0
+    canonical_presence_by_uid: dict[str, list[dict[str, Any]]] = {}
     duplicate_target_gate_tracks = 0
     pair_count = 0
     speed_count = 0
@@ -1981,6 +1993,38 @@ def evaluate(
             for track in capture_frame["tracks"]
             if track["lifecycle"] == "confirmed"
         ]
+        for track in confirmed:
+            canonical_presence_by_uid.setdefault(
+                str(track["track_uid"]), []
+            ).append(
+                {
+                    "ordinal": ordinal,
+                    "associated": bool(track["associated"]),
+                    "consecutive_misses": int(
+                        track["consecutive_misses"]
+                    ),
+                    "total_hits": int(track["total_hits"]),
+                    "source_index": int(track["source_index"]),
+                    "map_x_m": float(track["map_x_m"]),
+                    "map_y_m": float(track["map_y_m"]),
+                    "speed_mps": float(track["speed_mps"]),
+                    "position_covariance_trace": float(
+                        track["position_covariance_trace"]
+                    ),
+                }
+            )
+        frame_maximum_consecutive_misses = max(
+            (int(track["consecutive_misses"]) for track in confirmed),
+            default=0,
+        )
+        canonical_maximum_consecutive_misses = max(
+            canonical_maximum_consecutive_misses,
+            frame_maximum_consecutive_misses,
+        )
+        canonical_frames_over_coasting_limit += int(
+            frame_maximum_consecutive_misses
+            > thresholds.maximum_canonical_coasting_misses
+        )
         matched_track: Mapping[str, Any] | None = None
         matched_distance: float | None = None
         target_gate_count = 0
@@ -2256,6 +2300,88 @@ def evaluate(
                 "first_S_meas_stamp_ns": measurement_stamp,
                 "first_matched_confirmed_S_track_stamp_ns": track_stamp,
                 "confirmation_age_s": confirmation_age_s,
+            }
+        )
+
+    canonical_track_continuity: list[dict[str, Any]] = []
+    canonical_reappearances_after_hidden_gap = 0
+    for uid in sorted(
+        canonical_presence_by_uid,
+        key=lambda value: tuple(int(part) for part in value.split(":")),
+    ):
+        samples = canonical_presence_by_uid[uid]
+        runs: list[dict[str, int]] = []
+        run_start = int(samples[0]["ordinal"])
+        run_end = run_start
+        for sample in samples[1:]:
+            ordinal = int(sample["ordinal"])
+            if ordinal != run_end + 1:
+                runs.append(
+                    {
+                        "start_ordinal": run_start,
+                        "end_ordinal": run_end,
+                        "frames": run_end - run_start + 1,
+                    }
+                )
+                run_start = ordinal
+            run_end = ordinal
+        runs.append(
+            {
+                "start_ordinal": run_start,
+                "end_ordinal": run_end,
+                "frames": run_end - run_start + 1,
+            }
+        )
+        reappearances = len(runs) - 1
+        canonical_reappearances_after_hidden_gap += reappearances
+        path_length_m = sum(
+            math.hypot(
+                float(current["map_x_m"]) - float(previous["map_x_m"]),
+                float(current["map_y_m"]) - float(previous["map_y_m"]),
+            )
+            for previous, current in zip(samples, samples[1:])
+        )
+        state_displacement_m = math.hypot(
+            float(samples[-1]["map_x_m"]) - float(samples[0]["map_x_m"]),
+            float(samples[-1]["map_y_m"]) - float(samples[0]["map_y_m"]),
+        )
+        associated_frames = sum(
+            int(bool(sample["associated"])) for sample in samples
+        )
+        canonical_track_continuity.append(
+            {
+                "track_uid": uid,
+                "canonical_frames": len(samples),
+                "associated_frames": associated_frames,
+                "associated_fraction": associated_frames / len(samples),
+                "coasting_frames": len(samples) - associated_frames,
+                "associated_source_index_available_frames": sum(
+                    int(
+                        bool(sample["associated"])
+                        and int(sample["source_index"]) >= 0
+                    )
+                    for sample in samples
+                ),
+                "maximum_consecutive_misses": max(
+                    int(sample["consecutive_misses"])
+                    for sample in samples
+                ),
+                "maximum_total_hits": max(
+                    int(sample["total_hits"]) for sample in samples
+                ),
+                "state_path_length_m": path_length_m,
+                "state_displacement_m": state_displacement_m,
+                "speed_mps": distribution(
+                    [float(sample["speed_mps"]) for sample in samples]
+                ),
+                "position_covariance_trace": distribution(
+                    [
+                        float(sample["position_covariance_trace"])
+                        for sample in samples
+                    ]
+                ),
+                "runs": runs,
+                "reappearances_after_hidden_gap": reappearances,
             }
         )
 
@@ -2719,6 +2845,24 @@ def evaluate(
         and pipeline_latency["maximum"]
         < thresholds.maximum_pipeline_latency_ms,
     )
+    _check(
+        checks,
+        "canonical_maximum_consecutive_misses",
+        canonical_maximum_consecutive_misses,
+        "<=",
+        thresholds.maximum_canonical_coasting_misses,
+        canonical_maximum_consecutive_misses
+        <= thresholds.maximum_canonical_coasting_misses,
+    )
+    _check(
+        checks,
+        "canonical_reappearances_after_hidden_gap",
+        canonical_reappearances_after_hidden_gap,
+        "<=",
+        thresholds.maximum_canonical_reappearances_after_hidden_gap,
+        canonical_reappearances_after_hidden_gap
+        <= thresholds.maximum_canonical_reappearances_after_hidden_gap,
+    )
     if raw_observability is not None:
         _check(
             checks,
@@ -3035,6 +3179,46 @@ def evaluate(
                 ),
             },
         },
+        "canonical_output_stability": {
+            "acceptance_gated": True,
+            "ground_truth_used": False,
+            "maximum_consecutive_misses": (
+                canonical_maximum_consecutive_misses
+            ),
+            "maximum_allowed_consecutive_misses": (
+                thresholds.maximum_canonical_coasting_misses
+            ),
+            "frames_over_coasting_limit": (
+                canonical_frames_over_coasting_limit
+            ),
+            "internal_track_lifecycle_evidence": (
+                "REQUIRES_SEPARATE_BASELINE_INVARIANCE_AUDIT"
+            ),
+            "target_count_cap_used": False,
+        },
+        "canonical_output_continuity": {
+            "acceptance_gated": True,
+            "ground_truth_used": False,
+            "canonical_track_count": len(canonical_track_continuity),
+            "canonical_instances": sum(
+                track["canonical_frames"]
+                for track in canonical_track_continuity
+            ),
+            "reappearances_after_hidden_gap": (
+                canonical_reappearances_after_hidden_gap
+            ),
+            "maximum_allowed_reappearances_after_hidden_gap": (
+                thresholds
+                .maximum_canonical_reappearances_after_hidden_gap
+            ),
+            "uids_with_reappearance": [
+                track["track_uid"]
+                for track in canonical_track_continuity
+                if track["reappearances_after_hidden_gap"] > 0
+            ],
+            "tracks": canonical_track_continuity,
+            "target_count_cap_used": False,
+        },
         "figure_11": {
             "denominator": "S_ref",
             "signed_x_bins_m": bins,
@@ -3196,6 +3380,24 @@ def argument_parser() -> argparse.ArgumentParser:
         default=10,
     )
     parser.add_argument(
+        "--maximum-canonical-coasting-misses",
+        type=int,
+        default=7,
+        help=(
+            "truth-free maximum consecutive misses allowed on any canonical "
+            "track; the internal all_tracks M/N lifecycle remains separate"
+        ),
+    )
+    parser.add_argument(
+        "--maximum-canonical-reappearances-after-hidden-gap",
+        type=int,
+        default=0,
+        help=(
+            "truth-free maximum times a canonical UID may disappear and "
+            "later reappear within its tracker epoch"
+        ),
+    )
+    parser.add_argument(
         "--minimum-raw-observable-window-scans",
         type=int,
         default=30,
@@ -3278,6 +3480,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ),
                 maximum_raw_observable_missed_run_frames=(
                     arguments.maximum_raw_observable_missed_run_frames
+                ),
+                maximum_canonical_coasting_misses=(
+                    arguments.maximum_canonical_coasting_misses
+                ),
+                maximum_canonical_reappearances_after_hidden_gap=(
+                    arguments
+                    .maximum_canonical_reappearances_after_hidden_gap
                 ),
                 minimum_raw_observable_window_scans=(
                     arguments.minimum_raw_observable_window_scans

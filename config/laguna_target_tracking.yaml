@@ -68,18 +68,31 @@ laguna_target_tracking:
 
       # Laguna-only canonical-output admission latch. This does not change the
       # paper M/N lifecycle, association, EKF update, or track deletion.
-      # all_tracks retains every internal track. Canonical publication waits
-      # for either consistent map-frame motion or repeated vehicle-scale
-      # geometry. The geometry path preserves stopped/slow obstacle recall;
-      # the motion path preserves sparse moving-vehicle recall. Once admitted,
-      # a track remains admitted for its lifetime. Motion pair spacing and the
+      # all_tracks retains every internal track. Laguna canonical publication
+      # waits for consistent map-frame motion. This rejects stationary splash
+      # and map clutter: ego-relative speed would do the opposite (stationary
+      # map clutter moves relative to ego, while a same-speed racer can have
+      # near-zero relative speed). Once admitted, the motion decision remains
+      # latched internally. A weak newly admitted track is hidden after two
+      # consecutive missed measurements; a mature track with at least 20
+      # lifetime hits may coast for seven. The paper M/N track and ID remain
+      # alive in all_tracks and can be reacquired. This evidence-adaptive
+      # policy keeps the short run2 partial-return recovery bounded while
+      # seven is the smallest run1 value that avoids hide/reappear
+      # fragmentation of every persistent moving cohort. Motion pair spacing
+      # and the
       # physical maximum speed reuse bootstrap_minimum_dt_s and
       # bootstrap_maximum_speed_mps below. This policy has no vehicle count cap
-      # and consumes neither ego-relative speed, CVTR course, Stage B body
-      # heading, transponder identity, nor ground truth.
+      # and consumes neither CVTR course, Stage B body heading, transponder
+      # identity, nor ground truth.
       canonical_reportability:
         enabled: true
         history_frames: 12
+        maximum_coasting_misses: 2
+        mature_coasting:
+          enabled: true
+          minimum_total_hits: 20
+          maximum_misses: 7
         motion:
           minimum_point_count: 3
           minimum_samples: 8
@@ -89,6 +102,10 @@ laguna_target_tracking:
           maximum_model_residual_m: 1.25
           required_consecutive_fits: 2
         strong_geometry:
+          # Library support remains available for stopped-object deployments,
+          # but racing Laguna uses motion-only admission so a large static
+          # fragment cannot bypass the motion-consistency test.
+          enabled: false
           required_hits: 8
           minimum_point_count: 20
           minimum_observed_area_m2: 1.5

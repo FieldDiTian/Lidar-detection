@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import generate_stage_c_tested_source as tested_source_generator
 from generate_stage_c_tested_source import (
     CANONICAL_TOPIC_TYPES,
     CAPTURE_EXPECTATIONS,
@@ -56,6 +57,39 @@ def _make_bag(path: Path, token: str) -> None:
         encoding="utf-8",
     )
     (path / f"{token}.mcap").write_bytes(f"mcap-{token}".encode())
+
+
+def _fake_serialized_topic(
+    path: Path, topic: str
+) -> tuple[str, list[bytes]]:
+    """Provide deterministic serialized streams for unit-only fake bags."""
+
+    if topic == "/lidar_detection/tracked_vehicles_all":
+        payloads = [
+            f"all-tracks:{ordinal}".encode()
+            for ordinal in range(EXPECTED_FRAMES)
+        ]
+    elif topic == "/lidar_detection/tracked_vehicles":
+        payloads = [
+            f"canonical:{ordinal}".encode()
+            for ordinal in range(EXPECTED_FRAMES)
+        ]
+        if path.resolve().name == "formal":
+            payloads[0] = b"canonical:candidate-policy:0"
+    else:
+        raise AssertionError(topic)
+    return "sensor_msgs/msg/PointCloud2", payloads
+
+
+@pytest.fixture(autouse=True)
+def _stub_serialized_mcap_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep unit fixtures independent of ROS while exercising recomputation."""
+
+    monkeypatch.setattr(
+        tested_source_generator,
+        "_read_serialized_topic",
+        _fake_serialized_topic,
+    )
 
 
 def _git_init(repository: Path) -> str:
@@ -115,6 +149,8 @@ def _fixture(
     }
     for label, bag in bags.items():
         _make_bag(bag, label)
+    baseline_bag = tmp_path / "bags" / "baseline"
+    _make_bag(baseline_bag, "baseline")
     stage_b_bag = Path("/fixture/stage_b").resolve()
     runtime_binding = {
         "binary_path": str(binary.absolute()),
@@ -315,6 +351,25 @@ def _fixture(
         "paper_alignment": {
             "stage_b_temporal_contract": profile.temporal_contract,
         },
+        "canonical_output_stability": {
+            "acceptance_gated": True,
+            "ground_truth_used": False,
+            "maximum_consecutive_misses": 7,
+            "maximum_allowed_consecutive_misses": 7,
+            "frames_over_coasting_limit": 0,
+            "internal_track_lifecycle_evidence": (
+                "REQUIRES_SEPARATE_BASELINE_INVARIANCE_AUDIT"
+            ),
+            "target_count_cap_used": False,
+        },
+        "canonical_output_continuity": {
+            "acceptance_gated": True,
+            "ground_truth_used": False,
+            "reappearances_after_hidden_gap": 0,
+            "maximum_allowed_reappearances_after_hidden_gap": 0,
+            "uids_with_reappearance": [],
+            "target_count_cap_used": False,
+        },
         "scan_sets": {
             "S_all": {"scans": profile.frames},
             "S_ref": {"scans": profile.s_ref},
@@ -432,6 +487,80 @@ def _fixture(
     }
     for label, value in values.items():
         _write_json(paths[label], value)
+    baseline_capture = copy.deepcopy(captures["formal"])
+    baseline_capture["output_bag"] = str(baseline_bag.resolve())
+    baseline_capture["output_bag_identity"] = bag_identity(baseline_bag)
+    baseline_capture_path = tmp_path / "artifacts" / "baseline_capture.json"
+    _write_json(baseline_capture_path, baseline_capture)
+    runtime_keys = (
+        "git_head",
+        "binary_sha256",
+        "config_sha256",
+        "source_manifest_sha256",
+        "compiled_source_manifest_sha256",
+    )
+    observed_invariance = (
+        tested_source_generator._recompute_internal_invariance_comparisons(
+            baseline_bag=baseline_bag,
+            candidate_bag=bags["formal"],
+        )
+    )
+    internal_invariance = {
+        "schema_version": 1,
+        "artifact_kind": "stage_c_internal_track_invariance_audit",
+        "stage": "C - Target Tracking",
+        "contract_profile": profile.name,
+        "topic": "/lidar_detection/tracked_vehicles_all",
+        "topic_type": observed_invariance["topic_types"]["baseline"],
+        "canonical_topic": "/lidar_detection/tracked_vehicles",
+        "canonical_topic_type": observed_invariance[
+            "canonical_topic_types"
+        ]["baseline"],
+        "expected_messages": profile.frames,
+        "accepted": True,
+        "failures": [],
+        "comparison": observed_invariance["comparison"],
+        "canonical_comparison": observed_invariance[
+            "canonical_comparison"
+        ],
+        "baseline": {
+            "capture": {
+                "path": str(baseline_capture_path.resolve()),
+                "size_bytes": baseline_capture_path.stat().st_size,
+                "sha256": sha256_file(baseline_capture_path),
+            },
+            "bag_identity": bag_identity(baseline_bag),
+            "runtime": {
+                key: baseline_capture["runtime_binding"][key]
+                for key in runtime_keys
+            },
+        },
+        "candidate": {
+            "capture": {
+                "path": str(paths["formal_capture"].resolve()),
+                "size_bytes": paths["formal_capture"].stat().st_size,
+                "sha256": sha256_file(paths["formal_capture"]),
+            },
+            "bag_identity": bag_identity(bags["formal"]),
+            "runtime": {
+                key: captures["formal"]["runtime_binding"][key]
+                for key in runtime_keys
+            },
+        },
+        "claim_boundary": {
+            "proves_serialized_all_tracks_payload_unchanged": True,
+            "canonical_output_observed_to_differ": True,
+            "recorder_receive_timestamps_compared": False,
+            "ground_truth_used": False,
+            "target_count_cap_used": False,
+            "association_or_mn_modified": False,
+        },
+    }
+    values["internal_invariance"] = internal_invariance
+    paths["internal_invariance"] = (
+        tmp_path / "artifacts" / "internal_invariance.json"
+    )
+    _write_json(paths["internal_invariance"], internal_invariance)
     arguments = {
         "repository": repository,
         "installed_binary": binary,
@@ -442,6 +571,7 @@ def _fixture(
         "loop_capture_path": paths["loop_capture"],
         "evaluation_path": paths["evaluation"],
         "replay_audit_path": paths["replay_audit"],
+        "internal_invariance_path": paths["internal_invariance"],
         "contract_name": profile.name,
     }
     manifest = build_manifest(**arguments)
@@ -493,6 +623,10 @@ def test_generator_is_reproducible_and_self_verifying(tmp_path: Path) -> None:
         "all_capture_inputs_match_stage_b_acceptance": True,
         "evaluation_uses_formal_capture": True,
         "replay_inputs_match_capture_bags": True,
+        "internal_invariance_candidate_matches_formal_capture": True,
+        "internal_invariance_baseline_and_candidate_bags_match_live": True,
+        "internal_invariance_comparisons_match_live_bag_payloads": True,
+        "internal_invariance_runtime_matches_formal_capture": True,
     }
 
 
@@ -539,6 +673,7 @@ def test_nondefault_formal_profiles_drive_every_frozen_contract(
         ("loop_capture", "loop capture contract profile differs"),
         ("evaluation", "evaluation contract profile differs"),
         ("replay_audit", "replay contract profile differs"),
+        ("internal_invariance", "internal invariance status/contract differs"),
     ],
 )
 def test_mixed_profile_artifacts_fail_closed(
@@ -605,6 +740,8 @@ def test_cli_exposes_explicit_contract_selector(tmp_path: Path) -> None:
         str(tmp_path / "evaluation.json"),
         "--replay-audit",
         str(tmp_path / "replay.json"),
+        "--internal-invariance",
+        str(tmp_path / "internal_invariance.json"),
         "--output",
         str(tmp_path / "tested_source.json"),
     ]
@@ -696,6 +833,215 @@ def test_source_binary_config_and_artifact_tampering_are_rejected(
     _write_json(replay_path, replay)
     failures = verify_manifest(fixture["manifest"])
     assert "artifact:replay_audit:sha256" in failures
+
+    fixture = _fixture(tmp_path / "internal_invariance")
+    invariance_path = fixture["paths"]["internal_invariance"]
+    invariance = json.loads(invariance_path.read_text(encoding="utf-8"))
+    invariance["accepted"] = False
+    _write_json(invariance_path, invariance)
+    failures = verify_manifest(fixture["manifest"])
+    assert "artifact:internal_invariance:sha256" in failures
+
+
+def test_internal_invariance_is_mandatory_even_without_live_verification(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    manifest = copy.deepcopy(fixture["manifest"])
+    del manifest["artifacts"]["internal_invariance"]
+    _redigest(manifest)
+    assert "artifact_set" in verify_manifest(
+        manifest, verify_live_artifacts=False
+    )
+
+
+@pytest.mark.parametrize(
+    "case,match",
+    [
+        ("rejected", "status/contract"),
+        ("internal_changed", "payload comparison"),
+        ("canonical_noop", "canonical comparison"),
+        ("candidate_capture", "candidate capture identity"),
+        ("candidate_bag", "candidate bag identity"),
+        ("candidate_runtime", "candidate runtime"),
+        ("unsafe_claim", "claim boundary"),
+    ],
+)
+def test_internal_invariance_semantic_tampering_fails_closed(
+    tmp_path: Path,
+    case: str,
+    match: str,
+) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"]["internal_invariance"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if case == "rejected":
+        value["accepted"] = False
+        value["failures"] = ["serialized_payload_equality"]
+    elif case == "internal_changed":
+        value["comparison"].update(
+            {
+                "candidate_payload_stream_sha256": "9" * 64,
+                "mismatched_messages": 1,
+                "mismatched_ordinals": [0],
+                "exact_serialized_payload_equality": False,
+            }
+        )
+    elif case == "canonical_noop":
+        baseline_digest = value["canonical_comparison"][
+            "baseline_payload_stream_sha256"
+        ]
+        value["canonical_comparison"].update(
+            {
+                "candidate_payload_stream_sha256": baseline_digest,
+                "mismatched_messages": 0,
+                "mismatched_ordinals": [],
+                "exact_serialized_payload_equality": True,
+            }
+        )
+    elif case == "candidate_capture":
+        value["candidate"]["capture"]["sha256"] = "9" * 64
+    elif case == "candidate_bag":
+        value["candidate"]["bag_identity"]["aggregate_sha256"] = "9" * 64
+    elif case == "candidate_runtime":
+        value["candidate"]["runtime"]["binary_sha256"] = "9" * 64
+    elif case == "unsafe_claim":
+        value["claim_boundary"]["ground_truth_used"] = True
+    else:
+        raise AssertionError(case)
+    _write_json(path, value)
+    with pytest.raises(ManifestError, match=match):
+        build_manifest(**fixture["arguments"])
+
+
+def test_self_consistent_declared_payload_hash_forgery_is_recomputed(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"]["internal_invariance"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["comparison"]["baseline_payload_stream_sha256"] = "9" * 64
+    value["comparison"]["candidate_payload_stream_sha256"] = "9" * 64
+    _write_json(path, value)
+
+    with pytest.raises(
+        ManifestError, match="live all-tracks payload comparison differs"
+    ):
+        build_manifest(**fixture["arguments"])
+
+
+def test_live_verify_rejects_redigested_declared_payload_hash_forgery(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"]["internal_invariance"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["comparison"]["baseline_payload_stream_sha256"] = "9" * 64
+    value["comparison"]["candidate_payload_stream_sha256"] = "9" * 64
+    _write_json(path, value)
+
+    manifest = copy.deepcopy(fixture["manifest"])
+    artifact = manifest["artifacts"]["internal_invariance"]
+    artifact["size_bytes"] = path.stat().st_size
+    artifact["sha256"] = sha256_file(path)
+    artifact["canonical_json_sha256"] = canonical_json_sha256(value)
+    _redigest(manifest)
+
+    failures = verify_manifest(manifest)
+    assert any(
+        failure.startswith("internal_invariance_contract:")
+        and "live all-tracks payload comparison differs" in failure
+        for failure in failures
+    )
+
+
+def test_declared_canonical_mismatch_ordinals_are_recomputed(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"]["internal_invariance"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["canonical_comparison"]["mismatched_ordinals"] = [1]
+    _write_json(path, value)
+
+    with pytest.raises(
+        ManifestError, match="live canonical payload comparison differs"
+    ):
+        build_manifest(**fixture["arguments"])
+
+
+def test_live_verification_rereads_both_bound_bag_payloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _fixture(tmp_path)
+
+    def changed_candidate_stream(
+        path: Path, topic: str
+    ) -> tuple[str, list[bytes]]:
+        topic_type, payloads = _fake_serialized_topic(path, topic)
+        if (
+            path.resolve().name == "formal"
+            and topic == "/lidar_detection/tracked_vehicles_all"
+        ):
+            payloads[-1] = b"changed-live-candidate-payload"
+        return topic_type, payloads
+
+    monkeypatch.setattr(
+        tested_source_generator,
+        "_read_serialized_topic",
+        changed_candidate_stream,
+    )
+    failures = verify_manifest(fixture["manifest"])
+    assert any(
+        failure.startswith("internal_invariance_contract:")
+        and "live all-tracks payload comparison differs" in failure
+        for failure in failures
+    )
+
+
+def test_live_topic_type_mismatch_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _fixture(tmp_path)
+
+    def changed_candidate_type(
+        path: Path, topic: str
+    ) -> tuple[str, list[bytes]]:
+        topic_type, payloads = _fake_serialized_topic(path, topic)
+        if (
+            path.resolve().name == "formal"
+            and topic == "/lidar_detection/tracked_vehicles"
+        ):
+            topic_type = "example_msgs/msg/Forged"
+        return topic_type, payloads
+
+    monkeypatch.setattr(
+        tested_source_generator,
+        "_read_serialized_topic",
+        changed_candidate_type,
+    )
+    with pytest.raises(
+        ManifestError, match="live canonical topic types differ"
+    ):
+        build_manifest(**fixture["arguments"])
+
+
+def test_internal_invariance_baseline_assets_remain_live_bound(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    baseline_capture = Path(
+        fixture["values"]["internal_invariance"]["baseline"]["capture"][
+            "path"
+        ]
+    )
+    baseline_capture.write_text("{}\n", encoding="utf-8")
+    failures = verify_manifest(fixture["manifest"])
+    assert any(
+        failure.startswith("internal_invariance_contract:")
+        and "baseline capture identity differs" in failure
+        for failure in failures
+    )
 
 
 def test_compiled_source_newer_than_binary_is_rejected_without_hash_change(
@@ -841,6 +1187,26 @@ def test_capture_runtime_bindings_must_be_identical(
     _write_json(path, value)
     with pytest.raises(
         ManifestError, match="recorded_before_replay differs"
+    ):
+        build_manifest(**fixture["arguments"])
+
+
+def test_evaluation_canonical_reappearance_fails_tested_source(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"]["evaluation"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["canonical_output_continuity"][
+        "reappearances_after_hidden_gap"
+    ] = 1
+    value["canonical_output_continuity"][
+        "uids_with_reappearance"
+    ] = ["2:10"]
+    _write_json(path, value)
+
+    with pytest.raises(
+        ManifestError, match="canonical output continuity"
     ):
         build_manifest(**fixture["arguments"])
 

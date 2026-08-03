@@ -1,8 +1,9 @@
 {
-  "schema_version": 6,
-  "report_kind": "stage_c_dual_dataset_blind6_compact_acceptance_summary",
+  "schema_version": 8,
+  "report_kind": "stage_c_dual_dataset_motion_adaptive_acceptance_summary",
   "stage": "C - Target Tracking",
-  "cycle": "Laguna jul_26(chasing) run_1 + run_2 frozen-cohort v2",
+  "cycle": "Laguna jul_26(chasing) run_1 + run_2 motion-adaptive final v4b",
+  "artifact_root": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_c/run1_run2_nms001_motion_adaptive_final_v4b",
   "engineering_verdict": "PASS",
   "engineering_checkpoint_passed": true,
   "engineering_accepted": true,
@@ -16,22 +17,19 @@
       "tracking_probability"
     ],
     "laguna_jul26_run2": [
+      "paired_tracking_p95_not_worse_than_raw",
       "tracking_probability"
     ]
-  },
-  "verdict_contract": {
-    "stage_c_commit_requires": "observable Stage C engineering and evidence checks PASS",
-    "comparison_shortfalls_block_engineering": false,
-    "comparison_thresholds_are_project_not_paper_values": true,
-    "comparison_shortfall_is_not_relabelled_as_pass": true,
-    "not_observable_is_not_pass": true
   },
   "validation_scope": {
     "window_blind": false,
     "dataset_blind": false,
-    "explanation": "The six windows per recording form an immutable semantic cohort, but v2 tuning and A/B selection used this same cohort. The v2 result is therefore a source/runtime/artifact-bound cross-record engineering regression, not held-out window or dataset generalization. The inherited blind6 text in contract profiles and paths is a historical identifier only.",
+    "windows_per_dataset": 5,
+    "frames_per_dataset": 600,
+    "explanation": "The same frozen run_1/run_2 cohort was used during development and final evaluation. This is source/runtime/artifact-bound cross-record engineering regression evidence, not held-out generalization.",
     "run2_raw_mcap_available_and_used": true,
-    "run4_status": "DATA_AVAILABLE_BUT_NO_INDEPENDENTLY_VALIDATED_DECODED_THREE_LIDAR_BAG"
+    "run4_status": "DATA_UNAVAILABLE_CORRUPT_RAW_MCAP_AND_NO_VALIDATED_DECODED_THREE_LIDAR_BAG",
+    "run4_corrupt_offset_bytes": 799575
   },
   "paper_alignment": {
     "stage_a": "3D points represented by reversible 2D range/elevation/label images",
@@ -59,19 +57,16 @@
       0.005,
       0.0005
     ],
-    "paper_measurement_noise_diagonal": [
+    "measurement_noise_diagonal": [
       5.0,
       5.0
     ],
-    "lifecycle": "M/N = 20/6/5",
+    "lifecycle": "N/Mc/Me = 20/6/5",
     "point_count_update_noise": {
       "project_extension": true,
-      "enabled": true,
       "formula": "R_update = R_paper * clamp(20 / point_count, 1.0, 4.0)",
       "association_uses_unscaled_paper_R": true,
-      "bootstrap_uses_unscaled_paper_R": true,
       "minimum_update_covariance_is_paper_R": true,
-      "dense_measurements_never_receive_lower_than_paper_R": true,
       "minimum_point_classifier": false,
       "all_positive_point_counts_association_eligible": true
     },
@@ -82,12 +77,37 @@
       "provisional_state_published_or_serialized": false
     }
   },
+  "canonical_publication_policy": {
+    "truth_free": true,
+    "map_motion_required": true,
+    "strong_geometry_enabled": false,
+    "weak_maximum_coasting_misses": 2,
+    "mature_coasting_enabled": true,
+    "mature_minimum_total_hits": 20,
+    "mature_maximum_coasting_misses": 7,
+    "changes_association_or_mn_lifecycle": false,
+    "target_count_cap": false,
+    "front_rear_quota": false,
+    "ground_truth_or_transponder_input": false,
+    "scope": "canonical confirmed and predicted publication only",
+    "canonical_conflict_suppression_limits_target_count": false,
+    "coasting_hidden_diagnostic_separate_from_conflict_suppression": true,
+    "formal_diagnostic_observation": {
+      "laguna_jul26_run1": {
+        "coasting_hidden_track_instances": 0,
+        "conflict_suppressed_track_instances": 0
+      },
+      "laguna_jul26_run2": {
+        "coasting_hidden_track_instances": 19,
+        "conflict_suppressed_track_instances": 0
+      }
+    }
+  },
   "runtime_contract": {
     "upstream_stage_b_raw_information_and_decoded_lidar_opened_concurrently": true,
     "stage_c_isolated_acceptance_input": "content-bound immutable Stage B result bag",
     "result_bag_used_as_isolated_stage_c_acceptance_input": true,
     "result_bag_used_as_live_pipeline_input": false,
-    "full_continuous_online_abc_replay_is_separate_next_gate": true,
     "perception_ws_decoder_reused": true,
     "race_common_extrinsics_reused": true,
     "fixed_map": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
@@ -95,281 +115,247 @@
     "temporal_contract": "scan-end-offset-v1",
     "online_ground_truth_used": false,
     "online_transponder_used": false,
-    "target_count_cap": false,
-    "front_rear_target_quota": false,
     "cybertruck_ground_truth_available": false,
-    "semantic_false_positive_rate_available": false
+    "semantic_false_positive_rate": "NOT_OBSERVABLE"
   },
-  "shared_runtime_binding": {
-    "base_commit": "7970654fb3f64e0b6f9c49bc83cbc8bd1f9845a2",
+  "shared_source_identity": {
+    "base_commit": "5f7e5207efa4cc45d4d34baf8f26b459f186ed77",
     "git_head_contract": "PRE_COMMIT_PROVENANCE_SOURCE_HASHES_AUTHORITATIVE",
-    "source_files": 62,
-    "compiled_source_files": 31,
-    "source_manifest_sha256": "ae51eb8502a51e1e8cd5c01583e724396bd5e56ef981f2a2c9e6a1b448c2d1ed",
-    "compiled_manifest_sha256": "f807f8b93064a2eb8469e9513c08ef4fff2c6d0b5bd86e153c4201590850bd64",
-    "runtime_binding_sha256": "62e340fe0f93134a1697cd1aedaa109657df628c65961c27fac47f2847936e4b",
-    "tracker_binary_sha256": "3927393e6cd82f91b0bbce8043181b205c54b5ceca9513b4c53f2c57d841ef73",
-    "tracker_config_sha256": "1fc57d5d0896229aa42108f95b87437a0d7d17081071342b54365c45123983b8",
-    "point_count_measurement_noise_enabled": true,
-    "point_count_reference_count": 20,
-    "point_count_minimum_scale": 1.0,
-    "point_count_maximum_scale": 4.0,
-    "association_and_bootstrap_use_paper_fixed_R": true,
-    "minimum_update_covariance_is_paper_R": true,
-    "bootstrap_maximum_model_residual_m": 2.0,
-    "provisional_association_enabled": false
+    "source_file_count": 72,
+    "compiled_source_file_count": 38,
+    "source_manifest_sha256": "2a965fc8a3d745f99ddb92bfcecb366593e8ca37fe22889e68614427ffe39ebf",
+    "compiled_source_manifest_sha256": "d314d13b71498961d7875055dd481e42560c28d242986d8cc643ecf6f64584a7",
+    "binary_sha256": "ceeddd2eec70a4b55dccba11cfd0360d54a768e01630d368a135cb2168ba2ed3",
+    "config_sha256": "69a33b91e9ef3b9d6c6a5e8a7548b78298dca370e877cb83802269b650b9ca50",
+    "runtime_binding_sha256": "f235fc454c8c59b5877a86a346396bc61951583c2acde3f97464803de44a166e",
+    "binary_fresh_against_compiled_sources": true
   },
-  "source_identity": {
-    "base_commit": "7970654fb3f64e0b6f9c49bc83cbc8bd1f9845a2",
-    "git_head_contract": "PRE_COMMIT_PROVENANCE_SOURCE_HASHES_AUTHORITATIVE",
-    "source_file_count": 62,
-    "compiled_source_file_count": 31,
-    "source_manifest_sha256": "ae51eb8502a51e1e8cd5c01583e724396bd5e56ef981f2a2c9e6a1b448c2d1ed",
-    "compiled_source_manifest_sha256": "f807f8b93064a2eb8469e9513c08ef4fff2c6d0b5bd86e153c4201590850bd64",
-    "binary_sha256": "3927393e6cd82f91b0bbce8043181b205c54b5ceca9513b4c53f2c57d841ef73",
-    "config_sha256": "1fc57d5d0896229aa42108f95b87437a0d7d17081071342b54365c45123983b8",
-    "tested_source_manifest_sha256": "04b070b6bd40f85f0a2da41986e19451cdf5cd3110a2d1fba5d91ae40d9d59cb",
-    "primary_tested_source_dataset": "laguna_jul26_run1",
-    "per_dataset_tested_source_manifest_sha256": {
-      "laguna_jul26_run1": "04b070b6bd40f85f0a2da41986e19451cdf5cd3110a2d1fba5d91ae40d9d59cb",
-      "laguna_jul26_run2": "b05ab94785fe301e2f84ee639a9d1a79a08ef32c27b2fc214c9fe20708592c1a"
-    }
+  "test_summary": {
+    "registered_targets_passed": 60,
+    "registered_targets_total": 60,
+    "tests": 1489,
+    "errors": 0,
+    "failures": 0,
+    "skipped": 35
   },
   "datasets": {
     "laguna_jul26_run1": {
-      "contract_profile": "laguna-jul26-run1-blind6-v1",
+      "contract_profile": "laguna-jul26-run1-nms001-v1",
       "raw_information_mcap": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
       "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
+      "reference_topic": "/perception/tracked_objects",
+      "reference_usage": "offline_evaluation_only",
+      "aligned_direct_speed_samples": 588,
       "stage_b_result_binding": {
-        "aggregate_sha256": "8a2c449b49de2d36b13b1c5f0d6a2f5ecf2c32b0062c972d7858b559064811fd",
-        "semantic_stamp_sha256": "4953719c4c46538f56605c38717d3ece9647c91d38af576fb86dd058d9789ea0"
+        "aggregate_sha256": "e8ab59c35aad941c6fb79583eb61d78e6d53bac1ebc42eb2c4443e398d47e76e",
+        "semantic_stamp_sha256": "aacdded3af68f6185af3dbff479625bb9b284d1e743787e6479c3c9c03896cfd"
       },
-      "stage_b_handoff_sha256": "142ee2101905820830947f21d1d7642539a9ec372c236d5205da889fa3a1aca8",
-      "tested_source_manifest_sha256": "04b070b6bd40f85f0a2da41986e19451cdf5cd3110a2d1fba5d91ae40d9d59cb",
+      "stage_b_handoff_sha256": "1f67e7ebe2ba1a5d0cfac75b25ee0a02db287b87897f206b6856ce7f5ee52ee2",
       "scan_sets": {
-        "S_all": 720,
-        "S_ref": 707,
-        "S_meas": 580,
-        "S_track": 428,
-        "S_pair": 408,
-        "S_speed": 428
+        "S_all": 600,
+        "S_ref": 588,
+        "S_meas": 262,
+        "S_track": 234,
+        "S_pair": 232,
+        "S_speed": 234
       },
-      "raw_observable_stage_b": {
-        "minimum_raw_points": 3,
-        "eligible": 481,
-        "matched": 457,
-        "recall": 0.9501039501039501,
-        "position_error_m": {
-          "median": 0.712462490711236,
-          "p95": 2.1935497806845747
-        }
+      "tracking_probability": 0.3979591836734694,
+      "position_error_m": {
+        "median": 0.3252139228723401,
+        "p95": 0.9587102385575956
       },
-      "raw_observable_stage_c": {
-        "eligible": 481,
-        "tracked": 423,
-        "recall": 0.8794178794178794,
-        "post_cold_start_eligible": 456,
-        "post_cold_start_tracked": 423,
-        "post_cold_start_recall": 0.9276315789473685,
-        "longest_missed_run_frames_in_qualifying_windows": 0
+      "paired_raw_stage_b_position_error_m": {
+        "median": 0.34364995479125926,
+        "p95": 1.176789874500109
       },
-      "tracking": {
-        "matched_by_window": [
-          0,
-          0,
-          100,
-          112,
-          112,
-          104
-        ],
-        "tracking_probability_over_all_S_ref": 0.6053748231966054,
-        "persistent_true_frames": 20,
-        "consecutive_id_switches": 0,
+      "absolute_speed_error_mps": {
+        "median": 0.29847725706575545,
+        "p95": 0.9189841956025893
+      },
+      "raw_observable_post_cold_start": {
+        "eligible": 275,
+        "tracked": 234,
+        "recall": 0.850909090909091,
+        "longest_missed_run_frames": 0
+      },
+      "stage_b_raw_observable": {
+        "eligible": 290,
+        "matched": 261,
+        "recall": 0.9
+      },
+      "id_continuity": {
+        "persistent_matched_frames": 2,
+        "consecutive_feasible_switches": 0,
         "fragmentations": 0,
-        "duplicate_target_gate_track_proxy": 0,
-        "position_error_m": {
-          "median": 0.7118582306411856,
-          "p95": 1.7270410198726764
-        },
-        "paired_raw_stage_b_position_error_m": {
-          "median": 0.6934804400248558,
-          "p95": 1.869091273153808
-        },
-        "absolute_speed_error_mps": {
-          "median": 0.6669008748057257,
-          "p95": 2.889124602979063
-        }
+        "reidentifications_after_gap": 0,
+        "same_id_gap_recoveries": 1
+      },
+      "canonical_output": {
+        "track_count": 7,
+        "instances": 415,
+        "reappearances_after_hidden_gap": 0,
+        "maximum_consecutive_misses": 7,
+        "frames_over_coasting_limit": 0
       },
       "latency_ms": {
-        "tracking_core_mean": 0.12729203333333333,
-        "tracking_core_p95": 0.24739059999999996,
-        "tracking_core_maximum": 0.420344,
-        "pipeline_mean": 30.139748494444444,
-        "pipeline_p95": 40.38236015,
-        "pipeline_maximum": 55.666053
+        "tracking_core_mean": 0.09302500999999999,
+        "tracking_core_p95": 0.14225544999999998,
+        "tracking_core_maximum": 0.307875,
+        "pipeline_mean": 27.866687698333337,
+        "pipeline_p95": 37.14704355000001,
+        "pipeline_maximum": 61.769888
       },
       "replay_time": {
         "audit_checks_passed": 37,
         "audit_checks_total": 37,
-        "formal_frames": 720,
-        "formal_track_semantic_sequence_sha256": "4d52cd8ab4a103d4f2e7fca1e0e1351aa810b67f5f3620656c4faccd1a2db005",
-        "slow_frames": 720,
+        "formal_frames": 600,
+        "slow_frames": 600,
         "slow_full_track_payloads_equal": true,
-        "loop_frames": 2880,
+        "loop_frames": 2400,
         "loop_epochs": 4,
-        "all_loop_epochs_reconfirmed": true,
         "backward_time_resets": 3,
         "accepted": true
       },
-      "bag_aggregate_sha256": {
-        "formal": "005dc16659505f93edf64e7bae134e4cb397d62fe018b3d5b3686910e8cc5ad1",
-        "slow": "6c6856a779b371c166aaf9e8bc951f2667bcf3b0213a52fd26e3c06755363d57",
-        "loop": "fc33980e11c7385218750e1d6bc0b01910639307165df9bc1f53c6ad176b96bd"
+      "internal_invariance": {
+        "accepted": true,
+        "all_tracks_exact_messages": 600,
+        "all_tracks_mismatches": 0,
+        "all_tracks_payload_stream_sha256": "bb0e829dcb1d02b62b96cc5ba15dd6f7dd9a13867a9ecd4bb0af0ed13701c891",
+        "canonical_changed_messages": 30,
+        "canonical_baseline_payload_stream_sha256": "1058190c23c86def60459b7b3af536f22a0d1f6f00d5c3cace9189f45ee565c0",
+        "canonical_candidate_payload_stream_sha256": "bcc0ede8b6a3d7e2d2c6955a1f0e109e7e48a3755dee30e390d335300897fec0"
       },
-      "engineering_failures": [],
+      "tested_source_manifest_sha256": "1296e07f8dca31aa0cd3d30434cc6a9630f9266e5b223f3e3d8f38cc862680c4",
+      "forward_75_to_85_m": {
+        "eligible": 0,
+        "tracked": 0,
+        "status": "NOT_OBSERVABLE"
+      },
+      "artifact_sha256": {
+        "acceptance": "d4098af8e89d581a6eb4248e5a6b0b9239484e85120c226221e2c5c60e2d2495",
+        "evaluation": "c031ecb3444bdf32fb4c2f7eb9a4140b58423552e9879c89884691f8ed329a9d",
+        "replay_time": "a6661896dc333762222cc6a16d78224eb0e6980e532546aab04e9bdf46d33bd9",
+        "internal_invariance": "83de120cdc9446aafd02f78c78d93be9cf072a637e8af69a307d48c9c1e5553f",
+        "tested_source": "37ab684ad554a520ae0519c54536efc85f89c0397c5f69c3fd1f79ae9bc69294"
+      },
       "section_v_verdict": "COMPARISON_SHORTFALL"
     },
     "laguna_jul26_run2": {
-      "contract_profile": "laguna-jul26-run2-blind6-v1",
+      "contract_profile": "laguna-jul26-run2-nms001-v1",
       "raw_information_mcap": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap",
       "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded",
+      "reference_topic": "/perception/tracked_objects",
+      "reference_usage": "offline_evaluation_only",
+      "aligned_direct_speed_samples": 590,
+      "reference_side_gap_rejections": 0,
       "stage_b_result_binding": {
-        "aggregate_sha256": "1b7448068e18d5780051c17388443a726be1287a530613377a3581937482a61b",
-        "semantic_stamp_sha256": "aff40c37b75e437cf2c5798902315b748e36bde61dcb0927c22e7520476728b8"
+        "aggregate_sha256": "c19502b0b15d7c587a09067c9a1365fab6aeaa44d040568fafa7d94b90c0e5d1",
+        "semantic_stamp_sha256": "3cd685d44feaff25d5cf7aa343fd17017eddc73829711e4fc1c6637828b27839"
       },
-      "stage_b_handoff_sha256": "c508d550c9ac8883e194ad2f2b98d601ab1f7aa26aa799c2bd165355d15469c1",
-      "tested_source_manifest_sha256": "b05ab94785fe301e2f84ee639a9d1a79a08ef32c27b2fc214c9fe20708592c1a",
+      "stage_b_handoff_sha256": "c1e6791b905f5c848d6e86a0a82986cf46862b4fa57f9e186afcaf1ba4aeffef",
       "scan_sets": {
-        "S_all": 720,
-        "S_ref": 688,
-        "S_meas": 357,
-        "S_track": 314,
-        "S_pair": 313,
-        "S_speed": 314
+        "S_all": 600,
+        "S_ref": 590,
+        "S_meas": 431,
+        "S_track": 289,
+        "S_pair": 278,
+        "S_speed": 289
       },
-      "raw_observable_stage_b": {
-        "minimum_raw_points": 3,
-        "eligible": 368,
-        "matched": 357,
-        "recall": 0.970108695652174,
-        "position_error_m": {
-          "median": 0.6763233469204051,
-          "p95": 1.9268282941789179
-        }
+      "tracking_probability": 0.48983050847457626,
+      "position_error_m": {
+        "median": 0.4863416997923568,
+        "p95": 1.505117420052748
       },
-      "raw_observable_stage_c": {
-        "eligible": 368,
-        "tracked": 314,
-        "recall": 0.8532608695652174,
-        "post_cold_start_eligible": 353,
-        "post_cold_start_tracked": 314,
-        "post_cold_start_recall": 0.8895184135977338,
-        "longest_missed_run_frames_in_qualifying_windows": 0
+      "paired_raw_stage_b_position_error_m": {
+        "median": 0.5221441103717348,
+        "p95": 1.4638919282036587
       },
-      "tracking": {
-        "matched_by_window": [
-          0,
-          0,
-          0,
-          113,
-          113,
-          88
-        ],
-        "tracking_probability_over_all_S_ref": 0.4563953488372093,
-        "persistent_true_frames": 1,
-        "consecutive_id_switches": 0,
-        "fragmentations": 0,
-        "duplicate_target_gate_track_proxy": 0,
-        "position_error_m": {
-          "median": 0.6629505793866025,
-          "p95": 1.6881968057515087
-        },
-        "paired_raw_stage_b_position_error_m": {
-          "median": 0.6485237811143705,
-          "p95": 1.7240211763818054
-        },
-        "absolute_speed_error_mps": {
-          "median": 0.15488401631735282,
-          "p95": 0.5584604749367905
-        }
+      "absolute_speed_error_mps": {
+        "median": 0.3868939608044579,
+        "p95": 1.260650585004115
+      },
+      "raw_observable_post_cold_start": {
+        "eligible": 319,
+        "tracked": 285,
+        "recall": 0.8934169278996865,
+        "longest_missed_run_frames": 8
+      },
+      "stage_b_raw_observable": {
+        "eligible": 335,
+        "matched": 311,
+        "recall": 0.9283582089552239
+      },
+      "id_continuity": {
+        "persistent_matched_frames": 11,
+        "consecutive_feasible_switches": 0,
+        "fragmentations": 1,
+        "previous_not_alive": 1,
+        "reidentifications_after_gap": 1,
+        "same_id_gap_recoveries": 8
+      },
+      "canonical_output": {
+        "track_count": 4,
+        "instances": 299,
+        "reappearances_after_hidden_gap": 0,
+        "maximum_consecutive_misses": 7,
+        "frames_over_coasting_limit": 0
       },
       "latency_ms": {
-        "tracking_core_mean": 0.09353621944444446,
-        "tracking_core_p95": 0.16576239999999998,
-        "tracking_core_maximum": 1.292037,
-        "pipeline_mean": 27.184724576388888,
-        "pipeline_p95": 33.877017849999994,
-        "pipeline_maximum": 72.468283
+        "tracking_core_mean": 0.080830495,
+        "tracking_core_p95": 0.13442679999999999,
+        "tracking_core_maximum": 0.259567,
+        "pipeline_mean": 30.250203451666668,
+        "pipeline_p95": 43.707555449999994,
+        "pipeline_maximum": 60.929956
       },
       "replay_time": {
         "audit_checks_passed": 37,
         "audit_checks_total": 37,
-        "formal_frames": 720,
-        "formal_track_semantic_sequence_sha256": "c07c626744bb66652604e98f0125633069854631934072271b9501dfc01ec0d4",
-        "slow_frames": 720,
+        "formal_frames": 600,
+        "slow_frames": 600,
         "slow_full_track_payloads_equal": true,
-        "loop_frames": 2880,
+        "loop_frames": 2400,
         "loop_epochs": 4,
-        "all_loop_epochs_reconfirmed": true,
         "backward_time_resets": 3,
         "accepted": true
       },
-      "bag_aggregate_sha256": {
-        "formal": "a4319696a6f5df1ef8ac96bedbf403b5e6ad1e30e873224ecbd74ad7a3143726",
-        "slow": "52b93ce1bbda464e51f5632c922ef1662c8ee1fdca03138ce8ce3e3f72106886",
-        "loop": "19e2abd09ff98b35e018e90e8b3c8d4438e67406a3e132fd2464ebd53665493c"
+      "internal_invariance": {
+        "accepted": true,
+        "all_tracks_exact_messages": 600,
+        "all_tracks_mismatches": 0,
+        "all_tracks_payload_stream_sha256": "75be74cbf196520464e07065bf17d53e8a6ed32a334ddd4df156e567f9d0a9d0",
+        "canonical_changed_messages": 21,
+        "canonical_baseline_payload_stream_sha256": "4dc5a1ea6c0b087025288d4af263b3671836f9cd6783b1a1bde9e5c4d790459e",
+        "canonical_candidate_payload_stream_sha256": "7a330a5c093125984eed18f86323a011331ee0cb74918df5fbf8dafbdeaf3116"
       },
-      "engineering_failures": [],
+      "tested_source_manifest_sha256": "5ce1d8e0f17df85ad5b730afce2860123a97e7073c0b1cf9120b1dc909182ea6",
+      "forward_75_to_85_m": {
+        "eligible": 0,
+        "tracked": 0,
+        "status": "NOT_OBSERVABLE"
+      },
+      "artifact_sha256": {
+        "acceptance": "0520e1d172639c82e7205e17603ba981d27a838c1669ec2d6c342522a10b28be",
+        "evaluation": "089653f50b9604424a92277ee09c3ef82e80aaf6560d90f769eee27216295973",
+        "replay_time": "78be6b1695c22bae12cdbb765de23d7554651d605613db40cc2d846cc571e2b0",
+        "internal_invariance": "17e66330c91903a3140084f374ca9bd1831d0749356e4b31ff3c2c20011a34d9",
+        "tested_source": "377ec4a450d127495d328697acbbd46c5e69687aa921ab92e45c088d80f010d7"
+      },
       "section_v_verdict": "COMPARISON_SHORTFALL"
     }
   },
-  "rear_observability_audit": {
-    "run1_window0_raw_points_ge_3_frames": 4,
-    "run1_window1_raw_points_ge_3_frames": 11,
-    "run2_window0_raw_points_ge_3_frames": 0,
-    "run2_window1_raw_points_ge_3_frames": 0,
-    "run2_window2_raw_points_ge_3_frames": 8,
-    "interpretation": "The poor all-reference rear recall is dominated by absence of target returns in the decoded three-LiDAR input. It is not corrected by GT injection or by admitting tiny noise clusters."
+  "internal_invariance_claim_boundary": {
+    "tested_source_recomputes_bound_bag_payloads": true,
+    "proves_serialized_all_tracks_payload_unchanged": true,
+    "published_lifecycle_association_state_and_covariance_included": true,
+    "private_tracker_state_equality_claimed": false,
+    "recorder_receive_timestamp_equality_claimed": false,
+    "canonical_output_observed_to_differ": true
   },
-  "replay_time": {
-    "formal_rate": 20.0,
-    "slow_rate": 2.0,
-    "loop_epochs": 4,
-    "run1_accepted": true,
-    "run2_accepted": true,
-    "semantic_sequences_equal_across_rates": true,
-    "backward_epoch_resets_verified": true,
-    "per_frame_output_accounting_verified": true
-  },
-  "tests": {
-    "release_registered_suites": 53,
-    "release_registered_suites_passed": 53,
-    "release_registered_suites_failed": 0,
-    "direct_pytest": {
-      "passed": 868,
-      "skipped": 35,
-      "failures": 0
-    }
-  },
-  "evidence_root": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_c/run1_run2_blind6_v2",
-  "evidence": {
-    "laguna_jul26_run1": {
-      "acceptance_sha256": "76bc2e4912df94a7830ed17c027ff79c3c3ff63568e55c8ae1aef56fa223c75a",
-      "evaluation_sha256": "936cd635a2c5d3abcfa98901c1adb7e048fb632fd15519f76fd00d8b8e3fb057",
-      "formal_capture_sha256": "e4cf04cdc406874e76302a5824c988e13ee02e664b417efa9870ffaffb2f8b6e",
-      "slow_capture_sha256": "2e8a43ed63d16d4ceb2743e8732976bc45a669a29d2c24b24ce91a48377acd75",
-      "loop_capture_sha256": "bcd73d786a8a24d825906828e16a6689359e28b41bcdd5daba69c7918118d1e2",
-      "replay_time_sha256": "7b84bc9eb1d3eb9a74481543827f1464be683de7e1657360c52a81ceec04f5c2",
-      "tested_source_artifact_sha256": "a8463a767005a338c726c7b869f71013a0a066ac6b98814d5f400874b4863d9b"
-    },
-    "laguna_jul26_run2": {
-      "acceptance_sha256": "169da87ac825dfd3d2632132110faa752da8cdd1423671d89e9c11bc4ca56999",
-      "evaluation_sha256": "70fde75e44ae975d138ef060effe220e5751bd57ad0c81cdcef438ae55716713",
-      "formal_capture_sha256": "72e61f5be0a1280ec7b80e3c5aebd37a64f72c33cfb706e542eb93bcf5c08d82",
-      "slow_capture_sha256": "165203132b9b1aade2896658d9f6ff354c0f7528e592df1973812552a14f8e14",
-      "loop_capture_sha256": "4f888c8955176660da0f67953280f4c40043b0e13d74c7ecb91b8063c61b9e92",
-      "replay_time_sha256": "1b45d2eda088a850e5349cefad3bc5e2acfc4122f8d80bf5867804106dbbf4cd",
-      "tested_source_artifact_sha256": "a12b03beef0ef4d63f6f0d9520f2460eacfde30b48465d6ad96f58b38eda353d"
-    }
+  "verdict_contract": {
+    "comparison_shortfalls_block_engineering": false,
+    "comparison_shortfall_is_not_relabelled_as_pass": true,
+    "not_observable_is_not_pass": true,
+    "full_continuous_online_abc_replay_is_separate_next_gate": true
   }
 }

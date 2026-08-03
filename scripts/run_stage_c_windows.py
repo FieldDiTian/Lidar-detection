@@ -60,6 +60,22 @@ STAGE_B_PATH_POLICIES = frozenset(
 
 
 @dataclass(frozen=True)
+class StageBCheckpointBinding:
+    """Immutable Stage-B checkpoint and runtime evidence required by Stage C."""
+
+    checkpoint_commit: str
+    acceptance_sha256: str
+    acceptance_repository_path: Path
+    acceptance_dataset_key: str
+    required_stage_a_commit: str
+    tested_repository_head: str
+    segmentation_config_sha256: str
+    vehicle_detection_config_sha256: str
+    segmentation_node_sha256: str
+    vehicle_detection_node_sha256: str
+
+
+@dataclass(frozen=True)
 class StageBContractProfile:
     """One exact, allowlisted Stage-B input cohort."""
 
@@ -80,6 +96,7 @@ class StageBContractProfile:
     s_meas_by_window: tuple[int, ...]
     temporal_contract: str = LEGACY_TEMPORAL_CONTRACT
     path_policy: str = REPOSITORY_RELATIVE_PATH_POLICY
+    checkpoint_binding: StageBCheckpointBinding | None = None
 
 
 DEFAULT_STAGE_B_CONTRACT = "sealed5-v1"
@@ -387,6 +404,136 @@ STAGE_B_CONTRACT_PROFILES = {
         s_ref_by_window=(120, 110, 120, 120, 120),
         s_meas_by_window=(1, 110, 119, 73, 120),
     ),
+    "laguna-jul26-run1-nms001-v1": StageBContractProfile(
+        name="laguna-jul26-run1-nms001-v1",
+        development_only=False,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        aggregate_sha256=(
+            "e8ab59c35aad941c6fb79583eb61d78e"
+            "6d53bac1ebc42eb2c4443e398d47e76e"
+        ),
+        semantic_stamp_sha256=(
+            "aacdded3af68f6185af3dbff479625bb"
+            "9b284d1e743787e6479c3c9c03896cfd"
+        ),
+        bag_relative_path=Path(
+            "stage_c_artifacts/run1_run2_nms001_v1/run1_stage_b"
+        ),
+        manifest_relative_path=Path(
+            "stage_c_artifacts/run1_run2_nms001_v1/"
+            "run1_stage_b_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_c_artifacts/run1_run2_nms001_v1/"
+            "run1_stage_b_evaluation.json"
+        ),
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=588,
+        s_meas=262,
+        s_ref_by_window=(120, 109, 120, 119, 120),
+        s_meas_by_window=(0, 1, 24, 119, 118),
+        checkpoint_binding=StageBCheckpointBinding(
+            checkpoint_commit=(
+                "5f7e5207efa4cc45d4d34baf8f26b459f186ed77"
+            ),
+            acceptance_sha256=(
+                "a02f3a5bb2d9e52f2572b77354878177"
+                "354d4e90ba06446884c382de87408cf6"
+            ),
+            acceptance_repository_path=Path("docs/stage_b_acceptance.json"),
+            acceptance_dataset_key="laguna_jul26_run1",
+            required_stage_a_commit=(
+                "7103943143562dc3948acdd3ee33bd92849936da"
+            ),
+            tested_repository_head=(
+                "7103943143562dc3948acdd3ee33bd92849936da"
+            ),
+            segmentation_config_sha256=(
+                "a59e5fccc4274b3bcba8fbecf5f01b4"
+                "f1adfbb61613075353f7ba5d79fc2fcb9"
+            ),
+            vehicle_detection_config_sha256=(
+                "b4ef159876f032603d287a43cafb46ed"
+                "39fd44c7da4174915e2e655060d481e0"
+            ),
+            segmentation_node_sha256=(
+                "cf335a61d4e18ab9ff35f4adedcb280b"
+                "ce1181235eb821e67b041b10bd769ce6"
+            ),
+            vehicle_detection_node_sha256=(
+                "ab5b615921cb17f96a2f80b35d442640"
+                "372ee5c9ea6a34c88f30221c4d51e1d0"
+            ),
+        ),
+    ),
+    "laguna-jul26-run2-nms001-v1": StageBContractProfile(
+        name="laguna-jul26-run2-nms001-v1",
+        development_only=False,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        aggregate_sha256=(
+            "c19502b0b15d7c587a09067c9a1365fa"
+            "b6aeaa44d040568fafa7d94b90c0e5d1"
+        ),
+        semantic_stamp_sha256=(
+            "3cd685d44feaff25d5cf7aa343fd1701"
+            "7eddc73829711e4fc1c6637828b27839"
+        ),
+        bag_relative_path=Path(
+            "stage_c_artifacts/run1_run2_nms001_v1/run2_stage_b"
+        ),
+        manifest_relative_path=Path(
+            "stage_c_artifacts/run1_run2_nms001_v1/"
+            "run2_stage_b_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_c_artifacts/run1_run2_nms001_v1/"
+            "run2_stage_b_evaluation.json"
+        ),
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=590,
+        s_meas=431,
+        s_ref_by_window=(120, 110, 120, 120, 120),
+        s_meas_by_window=(1, 110, 120, 80, 120),
+        checkpoint_binding=StageBCheckpointBinding(
+            checkpoint_commit=(
+                "5f7e5207efa4cc45d4d34baf8f26b459f186ed77"
+            ),
+            acceptance_sha256=(
+                "a02f3a5bb2d9e52f2572b77354878177"
+                "354d4e90ba06446884c382de87408cf6"
+            ),
+            acceptance_repository_path=Path("docs/stage_b_acceptance.json"),
+            acceptance_dataset_key="laguna_jul26_run2",
+            required_stage_a_commit=(
+                "7103943143562dc3948acdd3ee33bd92849936da"
+            ),
+            tested_repository_head=(
+                "7103943143562dc3948acdd3ee33bd92849936da"
+            ),
+            segmentation_config_sha256=(
+                "a59e5fccc4274b3bcba8fbecf5f01b4"
+                "f1adfbb61613075353f7ba5d79fc2fcb9"
+            ),
+            vehicle_detection_config_sha256=(
+                "b4ef159876f032603d287a43cafb46ed"
+                "39fd44c7da4174915e2e655060d481e0"
+            ),
+            segmentation_node_sha256=(
+                "cf335a61d4e18ab9ff35f4adedcb280b"
+                "ce1181235eb821e67b041b10bd769ce6"
+            ),
+            vehicle_detection_node_sha256=(
+                "ab5b615921cb17f96a2f80b35d442640"
+                "372ee5c9ea6a34c88f30221c4d51e1d0"
+            ),
+        ),
+    ),
     "laguna-jul26-run1-blind6-v1": StageBContractProfile(
         name="laguna-jul26-run1-blind6-v1",
         development_only=False,
@@ -646,6 +793,67 @@ def stage_b_contract_profile(name: str) -> StageBContractProfile:
             raise ContractError(
                 f"Stage-B profile {profile.name} manifest-bound-any-path "
                 "must not carry a hidden repository path allowlist"
+            )
+    checkpoint = profile.checkpoint_binding
+    if checkpoint is not None:
+        if profile.development_only:
+            raise ContractError(
+                f"Stage-B profile {profile.name} cannot bind a formal "
+                "checkpoint while development_only"
+            )
+
+        def lowercase_hex(value: Any, length: int) -> bool:
+            return (
+                isinstance(value, str)
+                and len(value) == length
+                and all(character in "0123456789abcdef" for character in value)
+            )
+
+        if not lowercase_hex(checkpoint.checkpoint_commit, 40):
+            raise ContractError(
+                f"Stage-B profile {profile.name} checkpoint commit is invalid"
+            )
+        for label, value in (
+            ("acceptance", checkpoint.acceptance_sha256),
+            ("segmentation config", checkpoint.segmentation_config_sha256),
+            (
+                "vehicle detection config",
+                checkpoint.vehicle_detection_config_sha256,
+            ),
+            ("segmentation node", checkpoint.segmentation_node_sha256),
+            (
+                "vehicle detection node",
+                checkpoint.vehicle_detection_node_sha256,
+            ),
+        ):
+            if not lowercase_hex(value, 64):
+                raise ContractError(
+                    f"Stage-B profile {profile.name} {label} SHA-256 is invalid"
+                )
+        for label, value in (
+            ("required Stage-A commit", checkpoint.required_stage_a_commit),
+            ("tested repository head", checkpoint.tested_repository_head),
+        ):
+            if not lowercase_hex(value, 40):
+                raise ContractError(
+                    f"Stage-B profile {profile.name} {label} is invalid"
+                )
+        acceptance_path = checkpoint.acceptance_repository_path
+        if (
+            not isinstance(acceptance_path, Path)
+            or acceptance_path.is_absolute()
+            or acceptance_path == Path(".")
+            or ".." in acceptance_path.parts
+        ):
+            raise ContractError(
+                f"Stage-B profile {profile.name} acceptance path is unsafe"
+            )
+        if (
+            not isinstance(checkpoint.acceptance_dataset_key, str)
+            or not checkpoint.acceptance_dataset_key
+        ):
+            raise ContractError(
+                f"Stage-B profile {profile.name} acceptance dataset key is invalid"
             )
     _detection_wire_contract(profile.temporal_contract)
     return profile

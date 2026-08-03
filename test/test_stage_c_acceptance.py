@@ -162,6 +162,78 @@ def capture(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
     }
 
 
+def internal_invariance(
+    profile: StageBContractProfile = DEFAULT_PROFILE,
+    capture_value: dict | None = None,
+) -> dict:
+    capture_value = capture_value or capture(profile)
+    runtime = capture_value["runtime_binding"]
+    runtime_keys = (
+        "git_head",
+        "binary_sha256",
+        "config_sha256",
+        "source_manifest_sha256",
+        "compiled_source_manifest_sha256",
+    )
+    return {
+        "schema_version": 1,
+        "artifact_kind": "stage_c_internal_track_invariance_audit",
+        "stage": "C - Target Tracking",
+        "contract_profile": profile.name,
+        "topic": "/lidar_detection/tracked_vehicles_all",
+        "topic_type": "sensor_msgs/msg/PointCloud2",
+        "canonical_topic": "/lidar_detection/tracked_vehicles",
+        "canonical_topic_type": "sensor_msgs/msg/PointCloud2",
+        "expected_messages": profile.frames,
+        "accepted": True,
+        "failures": [],
+        "comparison": {
+            "baseline_messages": profile.frames,
+            "candidate_messages": profile.frames,
+            "baseline_payload_stream_sha256": "2" * 64,
+            "candidate_payload_stream_sha256": "2" * 64,
+            "mismatched_messages": 0,
+            "mismatched_ordinals": [],
+            "exact_serialized_payload_equality": True,
+        },
+        "canonical_comparison": {
+            "baseline_messages": profile.frames,
+            "candidate_messages": profile.frames,
+            "baseline_payload_stream_sha256": "3" * 64,
+            "candidate_payload_stream_sha256": "4" * 64,
+            "mismatched_messages": 1,
+            "mismatched_ordinals": [0],
+            "exact_serialized_payload_equality": False,
+        },
+        "baseline": {
+            "capture": {
+                "path": "/fixture/baseline_capture.json",
+                "size_bytes": 1,
+                "sha256": "5" * 64,
+            },
+            "bag_identity": {"path": "/fixture/stage_c_baseline"},
+            "runtime": {key: runtime.get(key) for key in runtime_keys},
+        },
+        "candidate": {
+            "capture": {
+                "path": "/fixture/formal_capture.json",
+                "size_bytes": 1,
+                "sha256": "6" * 64,
+            },
+            "bag_identity": {"path": capture_value["output_bag"]},
+            "runtime": {key: runtime.get(key) for key in runtime_keys},
+        },
+        "claim_boundary": {
+            "proves_serialized_all_tracks_payload_unchanged": True,
+            "canonical_output_observed_to_differ": True,
+            "recorder_receive_timestamps_compared": False,
+            "ground_truth_used": False,
+            "target_count_cap_used": False,
+            "association_or_mn_modified": False,
+        },
+    }
+
+
 def evaluation(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
     binding = profile_binding(profile)
     comparison_shortfalls = [
@@ -191,6 +263,25 @@ def evaluation(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
         },
         "paper_alignment": {
             "stage_b_temporal_contract": profile.temporal_contract
+        },
+        "canonical_output_stability": {
+            "acceptance_gated": True,
+            "ground_truth_used": False,
+            "maximum_consecutive_misses": 7,
+            "maximum_allowed_consecutive_misses": 7,
+            "frames_over_coasting_limit": 0,
+            "internal_track_lifecycle_evidence": (
+                "REQUIRES_SEPARATE_BASELINE_INVARIANCE_AUDIT"
+            ),
+            "target_count_cap_used": False,
+        },
+        "canonical_output_continuity": {
+            "acceptance_gated": True,
+            "ground_truth_used": False,
+            "reappearances_after_hidden_gap": 0,
+            "maximum_allowed_reappearances_after_hidden_gap": 0,
+            "uids_with_reappearance": [],
+            "target_count_cap_used": False,
         },
         "open_world": {
             "semantic_false_positive_probability": {
@@ -275,7 +366,15 @@ def make_tested_source(
     capture_value: dict,
     evaluation_value: dict,
     replay_value: dict | None,
+    internal_invariance_value: dict | None = None,
 ) -> dict:
+    if internal_invariance_value is None:
+        profile = stage_b_contract_profile(
+            str(evaluation_value["contract_profile"])
+        )
+        internal_invariance_value = internal_invariance(
+            profile, capture_value
+        )
     artifacts = {
         "stage_b_acceptance": {
             "canonical_json_sha256": canonical_json_sha256(stage_b_value)
@@ -288,6 +387,11 @@ def make_tested_source(
         },
         "slow_capture": {"canonical_json_sha256": "f" * 64},
         "loop_capture": {"canonical_json_sha256": "0" * 64},
+        "internal_invariance": {
+            "canonical_json_sha256": canonical_json_sha256(
+                internal_invariance_value
+            )
+        },
     }
     if replay_value is not None:
         artifacts["replay_audit"] = {
@@ -324,22 +428,31 @@ def make_tested_source(
             "all_capture_inputs_match_stage_b_acceptance": True,
             "replay_inputs_match_capture_bags": True,
             "evaluation_uses_formal_capture": True,
+            "internal_invariance_candidate_matches_formal_capture": True,
+            "internal_invariance_baseline_and_candidate_bags_match_live": (
+                True
+            ),
+            "internal_invariance_runtime_matches_formal_capture": True,
         },
     }
 
 
 def evidence(
     profile: StageBContractProfile = DEFAULT_PROFILE,
-) -> tuple[dict, dict, dict, dict, dict]:
+) -> tuple[dict, dict, dict, dict, dict, dict]:
     stage_b_value = stage_b(profile)
     capture_value = capture(profile)
     evaluation_value = evaluation(profile)
     replay_value = replay(profile)
+    internal_invariance_value = internal_invariance(
+        profile, capture_value
+    )
     source_value = make_tested_source(
         stage_b_value,
         capture_value,
         evaluation_value,
         replay_value,
+        internal_invariance_value,
     )
     return (
         stage_b_value,
@@ -347,6 +460,7 @@ def evidence(
         evaluation_value,
         replay_value,
         source_value,
+        internal_invariance_value,
     )
 
 
@@ -365,11 +479,15 @@ def test_legacy_stage_b_formal_replay_schema_is_rejected() -> None:
     capture_value = capture()
     evaluation_value = evaluation()
     replay_value = replay()
+    internal_invariance_value = internal_invariance(
+        DEFAULT_PROFILE, capture_value
+    )
     source_value = make_tested_source(
         stage_b_value,
         capture_value,
         evaluation_value,
         replay_value,
+        internal_invariance_value,
     )
     report = assess(
         stage_b_value,
@@ -377,6 +495,7 @@ def test_legacy_stage_b_formal_replay_schema_is_rejected() -> None:
         evaluation_value,
         replay_value,
         source_value,
+        internal_invariance_value,
     )
     assert "stage_b_stage" in report["blocking_failures"]
     assert "stage_b_capture_status" in report["blocking_failures"]
@@ -387,8 +506,15 @@ def test_missing_replay_audit_is_honest_failure() -> None:
     stage_b_value = stage_b()
     capture_value = capture()
     evaluation_value = evaluation()
+    internal_invariance_value = internal_invariance(
+        DEFAULT_PROFILE, capture_value
+    )
     source_value = make_tested_source(
-        stage_b_value, capture_value, evaluation_value, None
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        None,
+        internal_invariance_value,
     )
     report = assess(
         stage_b_value,
@@ -396,6 +522,7 @@ def test_missing_replay_audit_is_honest_failure() -> None:
         evaluation_value,
         None,
         source_value,
+        internal_invariance_value,
     )
     assert report["commit_allowed"] is False
     assert "replay_time_audit_missing" in report["blocking_failures"]
@@ -442,6 +569,7 @@ def test_capture_and_evaluation_profile_bindings_fail_closed() -> None:
         evaluation_value,
         replay_value,
         _,
+        internal_invariance_value,
     ) = evidence(profile)
     capture_value.pop("contract_profile")
     evaluation_value["contract_profile"] = DEFAULT_STAGE_B_CONTRACT
@@ -450,6 +578,7 @@ def test_capture_and_evaluation_profile_bindings_fail_closed() -> None:
         capture_value,
         evaluation_value,
         replay_value,
+        internal_invariance_value,
     )
 
     report = assess(
@@ -458,6 +587,7 @@ def test_capture_and_evaluation_profile_bindings_fail_closed() -> None:
         evaluation_value,
         replay_value,
         source_value,
+        internal_invariance_value,
         contract_name=profile.name,
     )
 
@@ -482,7 +612,14 @@ def test_development_contract_cannot_self_promote_to_formal_pass() -> None:
 
 
 def test_engineering_failure_blocks_commit_but_is_not_comparison() -> None:
-    stage_b_value, capture_value, evaluation_value, replay_value, _ = evidence()
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+        internal_invariance_value,
+    ) = evidence()
     evaluation_value["accepted"] = False
     evaluation_value["acceptance"]["engineering_failures"] = [
         "tracking_latency_p95_ms"
@@ -492,6 +629,7 @@ def test_engineering_failure_blocks_commit_but_is_not_comparison() -> None:
         capture_value,
         evaluation_value,
         replay_value,
+        internal_invariance_value,
     )
     report = assess(
         stage_b_value,
@@ -499,6 +637,7 @@ def test_engineering_failure_blocks_commit_but_is_not_comparison() -> None:
         evaluation_value,
         replay_value,
         source_value,
+        internal_invariance_value,
     )
     assert "engineering:tracking_latency_p95_ms" in report[
         "blocking_failures"
@@ -507,8 +646,51 @@ def test_engineering_failure_blocks_commit_but_is_not_comparison() -> None:
     assert "tracking_latency_p95_ms" not in report["comparison_shortfalls"]
 
 
+def test_canonical_hidden_gap_reappearance_blocks_commit() -> None:
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+        internal_invariance_value,
+    ) = evidence()
+    evaluation_value["canonical_output_continuity"].update(
+        {
+            "reappearances_after_hidden_gap": 1,
+            "uids_with_reappearance": ["2:10"],
+        }
+    )
+    source_value = make_tested_source(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        internal_invariance_value,
+    )
+
+    report = assess(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        source_value,
+        internal_invariance_value,
+    )
+
+    assert report["commit_allowed"] is False
+    assert "canonical_output_continuity" in report["blocking_failures"]
+
+
 def test_fixture_claim_can_never_pass() -> None:
-    stage_b_value, capture_value, evaluation_value, replay_value, _ = evidence()
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+        internal_invariance_value,
+    ) = evidence()
     evaluation_value["evidence_status"] = "FIXTURE_ONLY"
     replay_value["evidence_status"] = "FIXTURE_ONLY"
     source_value = make_tested_source(
@@ -516,6 +698,7 @@ def test_fixture_claim_can_never_pass() -> None:
         capture_value,
         evaluation_value,
         replay_value,
+        internal_invariance_value,
     )
     report = assess(
         stage_b_value,
@@ -523,13 +706,21 @@ def test_fixture_claim_can_never_pass() -> None:
         evaluation_value,
         replay_value,
         source_value,
+        internal_invariance_value,
     )
     assert "evaluation_real_rosbag_missing" in report["blocking_failures"]
     assert "replay_time_real_rosbag_missing" in report["blocking_failures"]
 
 
 def test_numeric_open_world_false_positive_claim_is_rejected() -> None:
-    stage_b_value, capture_value, evaluation_value, replay_value, _ = evidence()
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+        internal_invariance_value,
+    ) = evidence()
     semantic = evaluation_value["open_world"][
         "semantic_false_positive_probability"
     ]
@@ -539,6 +730,7 @@ def test_numeric_open_world_false_positive_claim_is_rejected() -> None:
         capture_value,
         evaluation_value,
         replay_value,
+        internal_invariance_value,
     )
     report = assess(
         stage_b_value,
@@ -546,6 +738,7 @@ def test_numeric_open_world_false_positive_claim_is_rejected() -> None:
         evaluation_value,
         replay_value,
         source_value,
+        internal_invariance_value,
     )
     assert "open_world_semantic_false_positive_contract" in (
         report["blocking_failures"]
@@ -553,7 +746,14 @@ def test_numeric_open_world_false_positive_claim_is_rejected() -> None:
 
 
 def test_truncated_loop_report_is_rejected_even_if_accepted() -> None:
-    stage_b_value, capture_value, evaluation_value, replay_value, _ = evidence()
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+        internal_invariance_value,
+    ) = evidence()
     replay_value["loop"]["frame_count"] = (
         EXPECTED_FRAMES * EXPECTED_LOOP_EPOCHS - 43
     )
@@ -566,6 +766,7 @@ def test_truncated_loop_report_is_rejected_even_if_accepted() -> None:
         capture_value,
         evaluation_value,
         replay_value,
+        internal_invariance_value,
     )
     report = assess(
         stage_b_value,
@@ -573,6 +774,7 @@ def test_truncated_loop_report_is_rejected_even_if_accepted() -> None:
         evaluation_value,
         replay_value,
         source_value,
+        internal_invariance_value,
     )
     assert "replay_time_loop_exact_four_epochs" in (
         report["blocking_failures"]
@@ -591,6 +793,110 @@ def test_tested_source_live_failure_blocks_commit() -> None:
     )
 
 
+def test_internal_invariance_is_required_for_commit() -> None:
+    values = evidence()
+    report = assess(*values[:5])
+    assert report["commit_allowed"] is False
+    assert "internal_invariance_missing" in report["blocking_failures"]
+
+
+def test_internal_invariance_rejection_blocks_commit() -> None:
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+        invariance_value,
+    ) = evidence()
+    invariance_value["accepted"] = False
+    invariance_value["failures"] = ["serialized_payload_equality"]
+    source_value = make_tested_source(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        invariance_value,
+    )
+    report = assess(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        source_value,
+        invariance_value,
+    )
+    assert report["commit_allowed"] is False
+    assert "internal_invariance_status_or_contract" in report[
+        "blocking_failures"
+    ]
+
+
+def test_internal_invariance_noop_and_candidate_mismatch_fail_closed() -> None:
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+        invariance_value,
+    ) = evidence()
+    baseline_digest = invariance_value["canonical_comparison"][
+        "baseline_payload_stream_sha256"
+    ]
+    invariance_value["canonical_comparison"].update(
+        {
+            "candidate_payload_stream_sha256": baseline_digest,
+            "mismatched_messages": 0,
+            "mismatched_ordinals": [],
+            "exact_serialized_payload_equality": True,
+        }
+    )
+    invariance_value["candidate"]["bag_identity"]["path"] = (
+        "/fixture/not_formal"
+    )
+    invariance_value["candidate"]["runtime"]["binary_sha256"] = "9" * 64
+    source_value = make_tested_source(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        invariance_value,
+    )
+    report = assess(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        source_value,
+        invariance_value,
+    )
+    assert report["commit_allowed"] is False
+    assert "internal_invariance_canonical_comparison" in report[
+        "blocking_failures"
+    ]
+    assert "internal_invariance_candidate_bag" in report[
+        "blocking_failures"
+    ]
+    assert "internal_invariance_candidate_runtime" in report[
+        "blocking_failures"
+    ]
+
+
+def test_tested_source_binds_the_exact_internal_invariance_json() -> None:
+    values = list(evidence())
+    invariance_value = copy.deepcopy(values[5])
+    invariance_value["claim_boundary"]["ground_truth_used"] = True
+    report = assess(*values[:5], invariance_value)
+    assert report["commit_allowed"] is False
+    assert "tested_source_artifact:internal_invariance" in report[
+        "blocking_failures"
+    ]
+    assert "internal_invariance_claim_boundary" in report[
+        "blocking_failures"
+    ]
+
+
 def test_cli_explicit_contract_accepts_matching_nondefault_profile(
     tmp_path: Path,
     monkeypatch,
@@ -599,7 +905,14 @@ def test_cli_explicit_contract_accepts_matching_nondefault_profile(
     values = evidence(profile)
     paths = {}
     for label, value in zip(
-        ("stage_b", "capture", "evaluation", "replay", "source"),
+        (
+            "stage_b",
+            "capture",
+            "evaluation",
+            "replay",
+            "source",
+            "internal_invariance",
+        ),
         values,
         strict=True,
     ):
@@ -625,6 +938,8 @@ def test_cli_explicit_contract_accepts_matching_nondefault_profile(
             str(paths["evaluation"]),
             "--replay-time-audit",
             str(paths["replay"]),
+            "--internal-invariance",
+            str(paths["internal_invariance"]),
             "--tested-source",
             str(paths["source"]),
             "--output",
@@ -646,14 +961,22 @@ def test_cli_writes_fail_report_without_ignored_artifacts(
     stage_b_value = stage_b()
     capture_value = capture()
     evaluation_value = evaluation()
+    internal_invariance_value = internal_invariance(
+        DEFAULT_PROFILE, capture_value
+    )
     source_value = make_tested_source(
-        stage_b_value, capture_value, evaluation_value, None
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        None,
+        internal_invariance_value,
     )
     paths = {}
     for label, value in {
         "stage_b": stage_b_value,
         "capture": capture_value,
         "evaluation": evaluation_value,
+        "internal_invariance": internal_invariance_value,
         "source": source_value,
     }.items():
         path = tmp_path / f"{label}.json"
@@ -673,6 +996,8 @@ def test_cli_writes_fail_report_without_ignored_artifacts(
             str(paths["capture"]),
             "--evaluation",
             str(paths["evaluation"]),
+            "--internal-invariance",
+            str(paths["internal_invariance"]),
             "--tested-source",
             str(paths["source"]),
             "--output",

@@ -93,13 +93,16 @@ struct CvtrTrackerConfig {
   //  * repeated vehicle-scale observed geometry in the same rolling frame
   //    window, which preserves stopped/slow obstacle recall.
   //
+  // The strong-geometry path can be disabled for motion-only deployments.
   // The motion path deliberately uses map-frame absolute motion, not
   // ego-relative speed. Pair spacing and the physical maximum speed reuse the
   // explicitly configured bootstrap_minimum_dt_s and
   // bootstrap_maximum_speed_mps bounds. Once either path succeeds,
   // reportability remains latched for the track lifetime. There is no
   // track-count cap and no body-heading, course, class, transponder, or truth
-  // input.
+  // input. Canonical publication may be bounded to a smaller number of
+  // consecutive misses than the internal paper M/N lifecycle; this hides a
+  // stale extrapolated box without deleting the track or changing its ID.
   bool canonical_reportability_enabled{false};
   std::size_t canonical_reportability_history_frames{12U};
   std::size_t canonical_reportability_motion_minimum_point_count{3U};
@@ -109,10 +112,19 @@ struct CvtrTrackerConfig {
   double canonical_reportability_motion_minimum_speed_mps{2.0};
   double canonical_reportability_motion_maximum_model_residual_m{1.25};
   std::size_t canonical_reportability_motion_required_consecutive_fits{2U};
+  bool canonical_reportability_strong_geometry_enabled{true};
   std::size_t canonical_reportability_strong_geometry_required_hits{8U};
   std::size_t canonical_reportability_strong_geometry_minimum_point_count{20U};
   double canonical_reportability_strong_geometry_minimum_observed_area_m2{1.5};
   double canonical_reportability_strong_geometry_minimum_observed_span_m{2.0};
+  // Weak newly-admitted tracks receive the base coast budget. A track with
+  // enough accumulated associated evidence may receive a larger bounded
+  // budget. This changes canonical publication only; association, EKF state,
+  // paper M/N lifecycle, and identifiers remain untouched.
+  std::size_t canonical_reportability_maximum_coasting_misses{20U};
+  bool canonical_reportability_mature_coasting_enabled{false};
+  std::size_t canonical_reportability_mature_minimum_total_hits{20U};
+  std::size_t canonical_reportability_mature_maximum_coasting_misses{20U};
 
   // Canonical-output-only physical conflict suppression. It never deletes an
   // internal track or limits the number of spatially distinct tracks. Two
@@ -222,6 +234,10 @@ struct CvtrTrackEstimate {
   std::size_t reportability_motion_consecutive_fits{0U};
   double reportability_motion_speed_mps{0.0};
   bool reportable{true};
+  // C++ diagnostics view of the complete canonical admission/coasting gate
+  // before spatial conflict suppression. This is intentionally not added to
+  // the ROS PointCloud2 schema, so all_tracks wire compatibility is preserved.
+  bool canonical_publication_eligible{true};
 };
 
 struct CvtrStepStats {
@@ -384,6 +400,10 @@ class CvtrTracker {
   reportability_motion_fit_speed(const Track &track) const;
   void update_reportability(Track &track, std::int64_t observation_stamp_ns,
                             const CvtrMeasurement *measurement) const;
+  [[nodiscard]] std::size_t
+  canonical_coasting_limit(const Track &track) const;
+  [[nodiscard]] bool
+  canonical_publication_eligible(const Track &track) const;
   void update_track(Track &track, const CvtrMeasurement &measurement,
                     double innovation_squared,
                     bool provisional_association_used) const;

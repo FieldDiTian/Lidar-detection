@@ -84,17 +84,41 @@ std::string bool_string(bool value) { return value ? "true" : "false"; }
 
 std::string canonical_reportability_contract(
     const CvtrTrackerConfig &config) {
-  return "MAP_MOTION_SPEED_GE_" +
-         value_string(
-             config.canonical_reportability_motion_minimum_speed_mps) +
-         "MPS_FOR_" +
-         value_string(
-             config.canonical_reportability_motion_required_consecutive_fits) +
-         "_FITS_OR_" +
-         value_string(
-             config.canonical_reportability_strong_geometry_required_hits) +
-         "_OF_" + value_string(config.canonical_reportability_history_frames) +
-         "_STRONG_GEOMETRY_FRAMES";
+  std::string contract =
+      "MAP_MOTION_SPEED_GE_" +
+      value_string(
+          config.canonical_reportability_motion_minimum_speed_mps) +
+      "MPS_FOR_" +
+      value_string(
+          config.canonical_reportability_motion_required_consecutive_fits) +
+      "_FITS";
+  if (config.canonical_reportability_strong_geometry_enabled) {
+    contract +=
+        "_OR_" +
+        value_string(
+            config.canonical_reportability_strong_geometry_required_hits) +
+        "_OF_" +
+        value_string(config.canonical_reportability_history_frames) +
+        "_STRONG_GEOMETRY_FRAMES";
+  } else {
+    contract += "_STRONG_GEOMETRY_DISABLED";
+  }
+  contract += "_WEAK_MAX_CANONICAL_COAST_MISSES_" +
+              value_string(
+                  config.canonical_reportability_maximum_coasting_misses);
+  if (config.canonical_reportability_mature_coasting_enabled) {
+    contract +=
+        "_MATURE_TOTAL_HITS_GE_" +
+        value_string(
+            config.canonical_reportability_mature_minimum_total_hits) +
+        "_MAX_CANONICAL_COAST_MISSES_" +
+        value_string(
+            config
+                .canonical_reportability_mature_maximum_coasting_misses);
+  } else {
+    contract += "_MATURE_COASTING_DISABLED";
+  }
+  return contract;
 }
 
 geometry_msgs::msg::Quaternion yaw_quaternion(double yaw) {
@@ -113,6 +137,14 @@ std::uint32_t bounded_uint32(std::size_t value) {
 std::size_t positive_size(std::int64_t value, const std::string &name) {
   if (value <= 0) {
     throw std::invalid_argument(name + " must be positive");
+  }
+  return static_cast<std::size_t>(value);
+}
+
+std::size_t nonnegative_size(std::int64_t value,
+                             const std::string &name) {
+  if (value < 0) {
+    throw std::invalid_argument(name + " must be nonnegative");
   }
   return static_cast<std::size_t>(value);
 }
@@ -155,6 +187,7 @@ struct TrackingCounters {
   std::uint64_t measurement_time_offsets{0U};
   std::uint64_t measurement_time_past_applied{0U};
   std::uint64_t measurement_time_future_clamped{0U};
+  std::uint64_t canonical_coasting_hidden_tracks{0U};
   std::uint64_t canonical_conflict_suppressed_tracks{0U};
   std::uint64_t primary_output_frames{0U};
   double maximum_latency_ms{0.0};
@@ -478,6 +511,10 @@ private:
                 config
                     .canonical_reportability_motion_required_consecutive_fits)),
         "tracker.canonical_reportability.motion.required_consecutive_fits");
+    config.canonical_reportability_strong_geometry_enabled =
+        declare_parameter<bool>(
+            "tracker.canonical_reportability.strong_geometry.enabled",
+            config.canonical_reportability_strong_geometry_enabled);
     config
         .canonical_reportability_strong_geometry_required_hits = positive_size(
         declare_parameter<std::int64_t>(
@@ -503,6 +540,33 @@ private:
             "tracker.canonical_reportability.strong_geometry.minimum_observed_span_m",
             config
                 .canonical_reportability_strong_geometry_minimum_observed_span_m);
+    config.canonical_reportability_maximum_coasting_misses = nonnegative_size(
+        declare_parameter<std::int64_t>(
+            "tracker.canonical_reportability.maximum_coasting_misses",
+            static_cast<std::int64_t>(
+                config.canonical_reportability_maximum_coasting_misses)),
+        "tracker.canonical_reportability.maximum_coasting_misses");
+    config.canonical_reportability_mature_coasting_enabled =
+        declare_parameter<bool>(
+            "tracker.canonical_reportability.mature_coasting.enabled",
+            config.canonical_reportability_mature_coasting_enabled);
+    config.canonical_reportability_mature_minimum_total_hits = positive_size(
+        declare_parameter<std::int64_t>(
+            "tracker.canonical_reportability.mature_coasting."
+            "minimum_total_hits",
+            static_cast<std::int64_t>(
+                config
+                    .canonical_reportability_mature_minimum_total_hits)),
+        "tracker.canonical_reportability.mature_coasting.minimum_total_hits");
+    config.canonical_reportability_mature_maximum_coasting_misses =
+        nonnegative_size(
+            declare_parameter<std::int64_t>(
+                "tracker.canonical_reportability.mature_coasting."
+                "maximum_misses",
+                static_cast<std::int64_t>(
+                    config
+                        .canonical_reportability_mature_maximum_coasting_misses)),
+            "tracker.canonical_reportability.mature_coasting.maximum_misses");
     config.canonical_conflict_suppression_enabled = declare_parameter<bool>(
         "tracker.canonical_conflict_suppression.enabled",
         config.canonical_conflict_suppression_enabled);
@@ -907,10 +971,26 @@ private:
                                    TrackLifecycle::kConfirmed &&
                                track.reportable;
                       }));
+    const auto canonical_eligible_internal_tracks =
+        static_cast<std::size_t>(std::count_if(
+            all_tracks.begin(), all_tracks.end(),
+            [](const CvtrTrackEstimate &track) {
+              return track.lifecycle == TrackLifecycle::kConfirmed &&
+                     track.canonical_publication_eligible;
+            }));
+    const auto coasting_hidden_tracks = static_cast<std::size_t>(
+        std::count_if(all_tracks.begin(), all_tracks.end(),
+                      [](const CvtrTrackEstimate &track) {
+                        return track.lifecycle ==
+                                   TrackLifecycle::kConfirmed &&
+                               track.reportable &&
+                               !track.canonical_publication_eligible;
+                      }));
     const auto conflict_suppressed_tracks =
-        reportable_internal_tracks >= confirmed_tracks.size()
-            ? reportable_internal_tracks - confirmed_tracks.size()
+        canonical_eligible_internal_tracks >= confirmed_tracks.size()
+            ? canonical_eligible_internal_tracks - confirmed_tracks.size()
             : 0U;
+    counters_.canonical_coasting_hidden_tracks += coasting_hidden_tracks;
     counters_.canonical_conflict_suppressed_tracks +=
         conflict_suppressed_tracks;
 
@@ -942,7 +1022,9 @@ private:
     }
     publish_diagnostics(cloud.header, diagnostic_level, outcome, reset_reason,
                         measurement_stamp_s, measurement_timing, step_stats,
-                        reportable_internal_tracks, confirmed_tracks.size(),
+                        reportable_internal_tracks,
+                        canonical_eligible_internal_tracks,
+                        coasting_hidden_tracks, confirmed_tracks.size(),
                         low_latency_tracks.size(), primary_index, ui_selection,
                         latency_ms);
   }
@@ -1492,6 +1574,8 @@ private:
                            const MeasurementTimingFrameStats &measurement_timing,
                            const CvtrStepStats &step_stats,
                            std::size_t reportable_internal_tracks,
+                           std::size_t canonical_eligible_internal_tracks,
+                           std::size_t coasting_hidden_tracks,
                            std::size_t confirmed_output_tracks,
                            std::size_t low_latency_output_tracks,
                            std::optional<std::size_t> primary_index,
@@ -1616,10 +1700,15 @@ private:
                 ? step_stats.confirmed_tracks - reportable_internal_tracks
                 : 0U));
     add_value(
+        status, "canonical_coasting_hidden_tracks_frame",
+        value_string(coasting_hidden_tracks));
+    add_value(status, "canonical_coasting_hidden_tracks_total",
+              value_string(counters_.canonical_coasting_hidden_tracks));
+    add_value(
         status, "canonical_conflict_suppressed_tracks_frame",
         value_string(
-            reportable_internal_tracks >= confirmed_output_tracks
-                ? reportable_internal_tracks - confirmed_output_tracks
+            canonical_eligible_internal_tracks >= confirmed_output_tracks
+                ? canonical_eligible_internal_tracks - confirmed_output_tracks
                 : 0U));
     add_value(status, "canonical_conflict_suppressed_tracks_total",
               value_string(
@@ -1728,6 +1817,11 @@ private:
         value_string(
             tracker_->config()
                 .canonical_reportability_motion_required_consecutive_fits));
+    add_value(
+        status, "canonical_reportability_strong_geometry_enabled",
+        bool_string(
+            tracker_->config()
+                .canonical_reportability_strong_geometry_enabled));
     add_value(status, "canonical_reportability_strong_geometry_required_hits",
               value_string(
                   tracker_->config()
@@ -1749,8 +1843,34 @@ private:
         value_string(
             tracker_->config()
                 .canonical_reportability_strong_geometry_minimum_observed_span_m));
+    add_value(
+        status, "canonical_reportability_maximum_coasting_misses",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_maximum_coasting_misses));
+    add_value(
+        status, "canonical_reportability_mature_coasting_enabled",
+        bool_string(
+            tracker_->config()
+                .canonical_reportability_mature_coasting_enabled));
+    add_value(
+        status,
+        "canonical_reportability_mature_minimum_total_hits",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_mature_minimum_total_hits));
+    add_value(
+        status,
+        "canonical_reportability_mature_maximum_coasting_misses",
+        value_string(
+            tracker_->config()
+                .canonical_reportability_mature_maximum_coasting_misses));
     add_value(status, "canonical_reportability_policy",
-              "ROLLING_MAP_MOTION_OR_STRONG_GEOMETRY_PERMANENT_LATCH");
+              tracker_->config()
+                      .canonical_reportability_strong_geometry_enabled
+                  ? "ROLLING_MAP_MOTION_OR_STRONG_GEOMETRY_LATCH_"
+                    "WITH_BOUNDED_CANONICAL_COAST"
+                  : "ROLLING_MAP_MOTION_LATCH_WITH_BOUNDED_CANONICAL_COAST");
     add_value(
         status, "canonical_reportability_contract",
         canonical_reportability_contract(tracker_->config()));

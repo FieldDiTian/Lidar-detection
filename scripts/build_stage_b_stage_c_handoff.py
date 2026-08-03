@@ -29,6 +29,7 @@ from run_stage_c_windows import (
     DEFAULT_STAGE_B_CONTRACT,
     PASS_THROUGH_TOPICS,
     STAGE_B_CONTRACT_PROFILES,
+    StageBContractProfile,
     stage_b_contract_profile,
     validate_stage_b_contract,
 )
@@ -68,6 +69,262 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _git_commit(repository: Path, commit: str, label: str) -> str:
+    try:
+        resolved = subprocess.run(
+            ("git", "rev-parse", "--verify", f"{commit}^{{commit}}"),
+            cwd=repository,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except subprocess.SubprocessError as error:
+        raise HandoffError(f"{label} is not a repository commit: {commit}") from error
+    if resolved != commit:
+        raise HandoffError(
+            f"{label} must be a full immutable commit: {commit} != {resolved}"
+        )
+    return resolved
+
+
+def _require_ancestor(
+    repository: Path,
+    ancestor: str,
+    descendant: str,
+    label: str,
+) -> None:
+    completed = subprocess.run(
+        ("git", "merge-base", "--is-ancestor", ancestor, descendant),
+        cwd=repository,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode == 1:
+        raise HandoffError(f"{label} is not an ancestor: {ancestor} -> {descendant}")
+    if completed.returncode != 0:
+        raise HandoffError(
+            f"cannot verify {label} ancestry: {completed.stderr.strip()}"
+        )
+
+
+def _validate_stage_b_checkpoint(
+    *,
+    profile: StageBContractProfile,
+    acceptance_path: Path | None,
+    source_capture: Mapping[str, Any],
+    repository: Path,
+    current_head: str,
+) -> dict[str, Any] | None:
+    binding = profile.checkpoint_binding
+    if binding is None:
+        if acceptance_path is not None:
+            raise HandoffError(
+                "contract profile does not bind a Stage-B acceptance artifact"
+            )
+        return None
+    if acceptance_path is None:
+        raise HandoffError(
+            "contract profile requires --stage-b-acceptance"
+        )
+
+    acceptance_repository_path = binding.acceptance_repository_path
+    if (
+        acceptance_repository_path.is_absolute()
+        or ".." in acceptance_repository_path.parts
+    ):
+        raise HandoffError("Stage-B acceptance repository path is unsafe")
+    expected_acceptance_path = (
+        repository / acceptance_repository_path
+    ).resolve()
+    if acceptance_path.resolve() != expected_acceptance_path:
+        raise HandoffError(
+            "Stage-B acceptance path is not the checkpoint-bound repository file"
+        )
+
+    checkpoint_commit = _git_commit(
+        repository,
+        binding.checkpoint_commit,
+        "Stage-B checkpoint",
+    )
+
+    acceptance_sha256 = _sha256(acceptance_path)
+    if acceptance_sha256 != binding.acceptance_sha256:
+        raise HandoffError("Stage-B acceptance SHA-256 differs")
+    try:
+        committed_acceptance = subprocess.run(
+            (
+                "git",
+                "show",
+                f"{checkpoint_commit}:{acceptance_repository_path.as_posix()}",
+            ),
+            cwd=repository,
+            check=True,
+            capture_output=True,
+        ).stdout
+    except subprocess.SubprocessError as error:
+        raise HandoffError(
+            "Stage-B checkpoint does not contain the acceptance artifact"
+        ) from error
+    committed_acceptance_sha256 = hashlib.sha256(
+        committed_acceptance
+    ).hexdigest()
+    if committed_acceptance_sha256 != binding.acceptance_sha256:
+        raise HandoffError("committed Stage-B acceptance SHA-256 differs")
+    acceptance = _load(acceptance_path)
+    if (
+        acceptance.get("schema_version") != 5
+        or acceptance.get("stage")
+        != "B - Vehicle Detection and Pose Estimation"
+        or acceptance.get("engineering_verdict") != "PASS"
+        or acceptance.get("engineering_checkpoint_passed") is not True
+        or acceptance.get("engineering_accepted") is not True
+        or acceptance.get("commit_allowed") is not True
+        or acceptance.get("blocking_failures") != []
+    ):
+        raise HandoffError("Stage-B acceptance status differs")
+
+    acceptance_runtime = _mapping(
+        acceptance.get("runtime_binding"),
+        "stage_b_acceptance.runtime_binding",
+    )
+    expected_runtime = {
+        "required_stage_a_commit": binding.required_stage_a_commit,
+        "tested_repository_head": binding.tested_repository_head,
+        "segmentation_config_sha256": binding.segmentation_config_sha256,
+        "vehicle_detection_config_sha256": (
+            binding.vehicle_detection_config_sha256
+        ),
+        "segmentation_node_sha256": binding.segmentation_node_sha256,
+        "vehicle_detection_node_sha256": (
+            binding.vehicle_detection_node_sha256
+        ),
+    }
+    if any(
+        acceptance_runtime.get(key) != value
+        for key, value in expected_runtime.items()
+    ):
+        raise HandoffError("Stage-B acceptance runtime binding differs")
+
+    online_replay = _mapping(
+        acceptance.get("online_replay"),
+        "stage_b_acceptance.online_replay",
+    )
+    dataset = _mapping(
+        online_replay.get(binding.acceptance_dataset_key),
+        (
+            "stage_b_acceptance.online_replay."
+            f"{binding.acceptance_dataset_key}"
+        ),
+    )
+    if (
+        dataset.get("result_aggregate_sha256") != profile.aggregate_sha256
+        or dataset.get("semantic_stamp_sha256")
+        != profile.semantic_stamp_sha256
+    ):
+        raise HandoffError("Stage-B acceptance dataset result binding differs")
+
+    capture_runtime = _mapping(
+        source_capture.get("runtime_binding"),
+        "source_capture.runtime_binding",
+    )
+    segmentation_config = _mapping(
+        capture_runtime.get("segmentation_config"),
+        "source_capture.runtime_binding.segmentation_config",
+    )
+    detection_config = _mapping(
+        capture_runtime.get("vehicle_detection_config"),
+        "source_capture.runtime_binding.vehicle_detection_config",
+    )
+    runtime_package = _mapping(
+        capture_runtime.get("runtime_package"),
+        "source_capture.runtime_binding.runtime_package",
+    )
+    executables = _mapping(
+        runtime_package.get("executables"),
+        "source_capture.runtime_binding.runtime_package.executables",
+    )
+    segmentation_node = _mapping(
+        executables.get("segmentation_node"),
+        "source_capture.runtime_binding.runtime_package.executables."
+        "segmentation_node",
+    )
+    detection_node = _mapping(
+        executables.get("vehicle_detection_node"),
+        "source_capture.runtime_binding.runtime_package.executables."
+        "vehicle_detection_node",
+    )
+    capture_hashes = {
+        "segmentation_config_sha256": segmentation_config.get("sha256"),
+        "vehicle_detection_config_sha256": detection_config.get("sha256"),
+        "segmentation_node_sha256": segmentation_node.get("sha256"),
+        "vehicle_detection_node_sha256": detection_node.get("sha256"),
+    }
+    expected_capture_hashes = {
+        key: expected_runtime[key]
+        for key in (
+            "segmentation_config_sha256",
+            "vehicle_detection_config_sha256",
+            "segmentation_node_sha256",
+            "vehicle_detection_node_sha256",
+        )
+    }
+    if capture_hashes != expected_capture_hashes:
+        raise HandoffError("source capture Stage-B runtime binding differs")
+
+    required_stage_a_commit = _git_commit(
+        repository,
+        binding.required_stage_a_commit,
+        "required Stage-A checkpoint",
+    )
+    tested_repository_head = _git_commit(
+        repository,
+        binding.tested_repository_head,
+        "Stage-B tested repository head",
+    )
+    _require_ancestor(
+        repository,
+        required_stage_a_commit,
+        checkpoint_commit,
+        "required Stage-A checkpoint",
+    )
+    _require_ancestor(
+        repository,
+        tested_repository_head,
+        checkpoint_commit,
+        "Stage-B tested repository head",
+    )
+    _require_ancestor(
+        repository,
+        checkpoint_commit,
+        current_head,
+        "Stage-B checkpoint",
+    )
+
+    return {
+        "checkpoint_commit": checkpoint_commit,
+        "checkpoint_is_ancestor_of_current_head": True,
+        "required_stage_a_commit": required_stage_a_commit,
+        "required_stage_a_commit_is_ancestor": True,
+        "tested_repository_head": tested_repository_head,
+        "tested_repository_head_is_precommit_evidence": True,
+        "tested_repository_head_is_ancestor": True,
+        "acceptance": {
+            "path": str(acceptance_path.resolve()),
+            "size_bytes": acceptance_path.stat().st_size,
+            "sha256": acceptance_sha256,
+            "repository_path": acceptance_repository_path.as_posix(),
+            "checkpoint_blob_sha256": committed_acceptance_sha256,
+            "schema_version": acceptance["schema_version"],
+            "engineering_verdict": acceptance["engineering_verdict"],
+            "commit_allowed": acceptance["commit_allowed"],
+            "dataset_key": binding.acceptance_dataset_key,
+        },
+        "runtime_binding": expected_runtime,
+        "source_capture_runtime_binding_verified": True,
+    }
+
+
 def _percentile(values: Sequence[float], probability: float) -> float | None:
     if not values:
         return None
@@ -96,19 +353,31 @@ def _check_source_capture(
     frames: int,
     windows: int,
     expected_binding: Mapping[str, str],
-) -> None:
-    if (
-        capture.get("schema_version") != 1
-        or capture.get("artifact_kind")
-        != "stage_abc_window_replay_capture_report"
-        or capture.get("pipeline") != "stage-c"
-        or capture.get("execution_mode") != "composed"
-        or capture.get("accepted") is not True
-        or capture.get("capture_completed") is not True
-        or capture.get("execution_status") != "CAPTURE_COMPLETE"
-        or capture.get("stage_c_accepted") is not False
-    ):
-        raise HandoffError("source composed capture status differs")
+) -> str:
+    common_status_ok = (
+        capture.get("schema_version") == 1
+        and capture.get("accepted") is True
+        and capture.get("capture_completed") is True
+        and capture.get("execution_status") == "CAPTURE_COMPLETE"
+    )
+    composed = (
+        common_status_ok
+        and capture.get("artifact_kind")
+        == "stage_abc_window_replay_capture_report"
+        and capture.get("pipeline") == "stage-c"
+        and capture.get("execution_mode") == "composed"
+        and capture.get("stage_c_accepted") is False
+    )
+    standalone = (
+        common_status_ok
+        and capture.get("artifact_kind")
+        == "stage_b_window_replay_capture_report"
+        and capture.get("pipeline") == "stage-b"
+        and capture.get("execution_mode") == "standalone"
+        and capture.get("stage_c_accepted") in (None, False)
+    )
+    if not composed and not standalone:
+        raise HandoffError("source Stage-B capture status/mode differs")
     capture_windows = capture.get("windows")
     if not isinstance(capture_windows, list) or len(capture_windows) != windows:
         raise HandoffError("source composed capture window count differs")
@@ -126,12 +395,22 @@ def _check_source_capture(
     source_result = _mapping(
         source_manifest.get("result_bag"), "source_manifest.result_bag"
     )
-    if source_manifest.get("result_binding") != expected_binding:
+    if (
+        source_manifest.get("schema_version") != 1
+        or source_manifest.get("artifact_kind")
+        != "stage_b_canonical_result_manifest"
+        or source_manifest.get("accepted") is not True
+        or source_manifest.get("failures") != []
+        or source_manifest.get("result_binding") != expected_binding
+        or source_result.get("aggregate_sha256")
+        != expected_binding["aggregate_sha256"]
+    ):
         raise HandoffError("source manifest result binding differs")
     if Path(str(capture.get("output_bag", ""))).resolve() != Path(
         str(source_result.get("path", ""))
     ).resolve():
         raise HandoffError("source capture/result path differs")
+    return "composed" if composed else "standalone"
 
 
 def build_handoff(
@@ -143,6 +422,7 @@ def build_handoff(
     evaluation_path: Path,
     raw_observability_path: Path,
     repository: Path,
+    stage_b_acceptance_path: Path | None = None,
 ) -> dict[str, Any]:
     profile = stage_b_contract_profile(contract_name)
     if profile.development_only:
@@ -156,12 +436,26 @@ def build_handoff(
     manifest = _load(archived_manifest_path)
     evaluation = _load(evaluation_path)
     raw = _load(raw_observability_path)
-    _check_source_capture(
+    git_head = subprocess.run(
+        ("git", "rev-parse", "HEAD"),
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    source_capture_mode = _check_source_capture(
         source_capture,
         source_manifest,
         frames=profile.frames,
         windows=profile.windows,
         expected_binding=expected_binding,
+    )
+    checkpoint_provenance = _validate_stage_b_checkpoint(
+        profile=profile,
+        acceptance_path=stage_b_acceptance_path,
+        source_capture=source_capture,
+        repository=repository,
+        current_head=git_head,
     )
     try:
         frozen = validate_stage_b_contract(
@@ -260,19 +554,15 @@ def build_handoff(
         "output_bag": str(Path(str(result_bag["path"])).resolve()),
         "windows": list(semantic["windows"]),
         "topic_counts": dict(source_capture["topic_counts"]),
-        "derived_view_of_composed_capture": True,
+        "derived_view_of_composed_capture": (
+            source_capture_mode == "composed"
+        ),
+        "source_capture_mode": source_capture_mode,
         "source_artifact_kind": source_capture["artifact_kind"],
         "source_capture_sha256": _sha256(source_capture_path),
         "source_manifest_sha256": _sha256(source_manifest_path),
         "archived_bag_content_identity_unchanged": True,
     }
-    git_head = subprocess.run(
-        ("git", "rev-parse", "HEAD"),
-        cwd=repository,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
     section_v_failures = list(
         _mapping(evaluation.get("acceptance"), "evaluation.acceptance").get(
             "failures", []
@@ -340,6 +630,7 @@ def build_handoff(
                 "result_binding": expected_binding,
                 "frame_count": len(raw_frames),
             },
+            "stage_b_checkpoint": checkpoint_provenance,
         },
     }
 
@@ -357,6 +648,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--archived-manifest", type=Path, required=True)
     parser.add_argument("--evaluation", type=Path, required=True)
     parser.add_argument("--raw-observability", type=Path, required=True)
+    parser.add_argument("--stage-b-acceptance", type=Path)
     parser.add_argument("--repository", type=Path, default=root)
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args(argv)
@@ -369,6 +661,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             evaluation_path=arguments.evaluation.resolve(),
             raw_observability_path=arguments.raw_observability.resolve(),
             repository=arguments.repository.resolve(),
+            stage_b_acceptance_path=(
+                arguments.stage_b_acceptance.resolve()
+                if arguments.stage_b_acceptance is not None
+                else None
+            ),
         )
         arguments.output.parent.mkdir(parents=True, exist_ok=True)
         arguments.output.write_text(

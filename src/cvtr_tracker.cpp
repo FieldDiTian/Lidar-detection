@@ -185,6 +185,18 @@ void CvtrTracker::validate_config() const {
       !finite_positive(
           config_.canonical_reportability_motion_maximum_model_residual_m) ||
       config_.canonical_reportability_motion_required_consecutive_fits == 0U ||
+      (config_.canonical_reportability_enabled &&
+       config_.canonical_reportability_maximum_coasting_misses >
+           config_.management_window) ||
+      (config_.canonical_reportability_enabled &&
+       config_.canonical_reportability_mature_coasting_enabled &&
+       (config_.canonical_reportability_mature_minimum_total_hits == 0U ||
+        config_
+                .canonical_reportability_mature_maximum_coasting_misses >
+            config_.management_window ||
+        config_
+                .canonical_reportability_mature_maximum_coasting_misses <
+            config_.canonical_reportability_maximum_coasting_misses)) ||
       config_.canonical_reportability_strong_geometry_required_hits == 0U ||
       config_.canonical_reportability_strong_geometry_required_hits >
           config_.canonical_reportability_history_frames ||
@@ -643,8 +655,9 @@ void CvtrTracker::update_reportability(
     track.reportability_motion_consecutive_fits = 0U;
     track.reportability_motion_speed_mps = 0.0;
   }
-  if (track.reportability_quality_hits >=
-      config_.canonical_reportability_strong_geometry_required_hits ||
+  if ((config_.canonical_reportability_strong_geometry_enabled &&
+       track.reportability_quality_hits >=
+           config_.canonical_reportability_strong_geometry_required_hits) ||
       track.reportability_motion_consecutive_fits >=
           config_.canonical_reportability_motion_required_consecutive_fits) {
     track.reportable = true;
@@ -1519,6 +1532,8 @@ CvtrTrackEstimate CvtrTracker::make_estimate(const Track &track) const {
   estimate.reportability_motion_speed_mps =
       track.reportability_motion_speed_mps;
   estimate.reportable = track.reportable;
+  estimate.canonical_publication_eligible =
+      canonical_publication_eligible(track);
   return estimate;
 }
 
@@ -1609,14 +1624,33 @@ std::vector<CvtrTrackEstimate> CvtrTracker::suppress_canonical_conflicts(
   return retained;
 }
 
+std::size_t
+CvtrTracker::canonical_coasting_limit(const Track &track) const {
+  if (config_.canonical_reportability_mature_coasting_enabled &&
+      track.total_hits >=
+          config_.canonical_reportability_mature_minimum_total_hits) {
+    return config_
+        .canonical_reportability_mature_maximum_coasting_misses;
+  }
+  return config_.canonical_reportability_maximum_coasting_misses;
+}
+
+bool CvtrTracker::canonical_publication_eligible(const Track &track) const {
+  return !config_.canonical_reportability_enabled ||
+         (track.reportable &&
+          track.consecutive_misses <= canonical_coasting_limit(track));
+}
+
 std::vector<CvtrTrackEstimate> CvtrTracker::estimates(
     bool confirmed_only) const {
   std::vector<CvtrTrackEstimate> output;
   output.reserve(tracks_.size());
   for (const auto &track : tracks_) {
+    const bool canonical_filtered =
+        !canonical_publication_eligible(track);
     if (confirmed_only &&
         (track.lifecycle != TrackLifecycle::kConfirmed ||
-         !track.reportable)) {
+         canonical_filtered)) {
       continue;
     }
     output.push_back(make_estimate(track));
@@ -1641,9 +1675,11 @@ CvtrTracker::predicted_estimates_nanoseconds(
   std::vector<CvtrTrackEstimate> output;
   output.reserve(tracks_.size());
   for (const auto &source : tracks_) {
+    const bool canonical_filtered =
+        !canonical_publication_eligible(source);
     if (confirmed_only &&
         (source.lifecycle != TrackLifecycle::kConfirmed ||
-         !source.reportable)) {
+         canonical_filtered)) {
       continue;
     }
     Track predicted = source;
