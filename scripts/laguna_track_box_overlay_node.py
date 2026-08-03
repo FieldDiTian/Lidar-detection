@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Publish display-only body boxes for every canonical Stage-C track.
+"""Publish a stable display-only overlay for canonical Stage-C tracks.
 
 Stage C estimates planar motion course, not vehicle body heading.  Using course
 to orient a rectangular vehicle model is therefore geometrically wrong.  This
 frontend-only adapter reuses the Stage-C track's own ``source_index`` to retain
 the last Stage-B body yaw and dimensions associated with each composite
-``(track_epoch, track_id)``.  It never filters, caps, or republishes canonical
-tracks and it has no output edge back into Stage A, B, or C.
+``(track_epoch, track_id)``.  If body yaw is unavailable, it renders a
+non-directional position glyph instead of hiding the canonical track.  It also
+publishes a fixed ``base_link`` ego wire box on every track callback.  It never
+filters, caps, or republishes canonical tracks and it has no output edge back
+into Stage A, B, or C.
 """
 
 from __future__ import annotations
@@ -21,6 +24,24 @@ from typing import Any, Iterable, MutableMapping, Sequence
 DETECTION_TOPIC = "/lidar_detection/vehicle_detections"
 TRACK_TOPIC = "/lidar_detection/tracked_vehicles"
 OUTPUT_TOPIC = "/lidar_detection/frontend/canonical_track_boxes"
+
+MAP_FRAME = "map"
+EGO_FRAME = "base_link"
+DEFAULT_MARKER_LIFETIME_S = 0.5
+DEFAULT_EGO_LENGTH_M = 4.8666334
+DEFAULT_EGO_WIDTH_M = 2.0241857
+DEFAULT_EGO_HEIGHT_M = 1.2
+DEFAULT_EGO_REAR_TO_CG_X_M = 1.248
+DEFAULT_FALLBACK_RADIUS_M = 1.25
+VELOCITY_HORIZON_S = 0.5
+MAX_VELOCITY_ARROW_LENGTH_M = 20.0
+
+MARKER_ADD = "add"
+MARKER_DELETE_ALL = "delete_all"
+MARKER_LINE_LIST = "line_list"
+MARKER_LINE_STRIP = "line_strip"
+MARKER_ARROW = "arrow"
+MARKER_TEXT = "text"
 
 DETECTION_POINT_STEP = 84
 DETECTION_FIELDS = (
@@ -119,6 +140,24 @@ class TrackBox:
     @property
     def uid(self) -> tuple[int, int]:
         return (self.epoch, self.track_id)
+
+
+@dataclass(frozen=True)
+class MarkerSpec:
+    """ROS-independent marker description used by the frontend and tests."""
+
+    action: str
+    frame_id: str
+    namespace: str
+    marker_id: int
+    marker_type: str = ""
+    points: tuple[tuple[float, float, float], ...] = ()
+    position: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    color: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    text: str = ""
+    lifetime_s: float = 0.0
+    frame_locked: bool = False
 
 
 def _field_contract(message: Any) -> tuple[tuple[str, int, int, int], ...]:
@@ -261,7 +300,18 @@ def select_track_boxes(
         raise ValueError("cache_timeout_s must be positive and finite")
     maximum_age_ns = round(cache_timeout_s * 1.0e9)
     for uid, cached in list(body_cache.items()):
-        if stamp_ns < cached.last_update_stamp_ns:
+        cached_geometry = (
+            cached.body_yaw_rad,
+            cached.length_m,
+            cached.width_m,
+        )
+        if (
+            not all(math.isfinite(value) for value in cached_geometry)
+            or cached.length_m <= 0.0
+            or cached.width_m <= 0.0
+        ):
+            del body_cache[uid]
+        elif stamp_ns < cached.last_update_stamp_ns:
             del body_cache[uid]
         elif stamp_ns - cached.last_update_stamp_ns > maximum_age_ns:
             del body_cache[uid]
@@ -324,6 +374,198 @@ def rectangle_vertices(box: TrackBox) -> tuple[tuple[float, float], ...]:
     return tuple(vertices)
 
 
+def _wire_box_vertices(
+    *,
+    center_x_m: float,
+    length_m: float,
+    width_m: float,
+    height_m: float,
+) -> tuple[tuple[float, float, float], ...]:
+    """Return endpoint pairs for the 12 edges of a local 3-D wire box."""
+
+    half_length = 0.5 * length_m
+    half_width = 0.5 * width_m
+    x_rear = center_x_m - half_length
+    x_front = center_x_m + half_length
+    y_right = -half_width
+    y_left = half_width
+    corners = (
+        (x_rear, y_right, 0.0),
+        (x_front, y_right, 0.0),
+        (x_front, y_left, 0.0),
+        (x_rear, y_left, 0.0),
+        (x_rear, y_right, height_m),
+        (x_front, y_right, height_m),
+        (x_front, y_left, height_m),
+        (x_rear, y_left, height_m),
+    )
+    edges = (
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    )
+    return tuple(corners[index] for edge in edges for index in edge)
+
+
+def _position_ring_vertices(
+    map_x_m: float,
+    map_y_m: float,
+    *,
+    radius_m: float,
+    segments: int = 24,
+) -> tuple[tuple[float, float, float], ...]:
+    """Return a rotation-invariant glyph that makes no body-yaw claim."""
+
+    return tuple(
+        (
+            map_x_m + radius_m * math.cos(2.0 * math.pi * step / segments),
+            map_y_m + radius_m * math.sin(2.0 * math.pi * step / segments),
+            0.35,
+        )
+        for step in range(segments + 1)
+    )
+
+
+def build_frontend_marker_specs(
+    tracks: Sequence[CanonicalTrack],
+    boxes: Sequence[TrackBox],
+    *,
+    marker_lifetime_s: float = DEFAULT_MARKER_LIFETIME_S,
+) -> tuple[MarkerSpec, ...]:
+    """Build markers without inventing body yaw or suppressing valid tracks.
+
+    A reliable ``TrackBox`` can only come from the Stage-B yaw cache.  Tracks
+    without one remain visible as a circular fallback glyph.  CVTR course is
+    consumed exclusively by the velocity arrow.
+    """
+
+    if not math.isfinite(marker_lifetime_s) or marker_lifetime_s <= 0.0:
+        raise ValueError("marker_lifetime_s must be positive and finite")
+
+    reliable_boxes = {box.uid: box for box in boxes}
+    specs: list[MarkerSpec] = [
+        MarkerSpec(
+            action=MARKER_DELETE_ALL,
+            frame_id=MAP_FRAME,
+            namespace="",
+            marker_id=0,
+        ),
+        MarkerSpec(
+            action=MARKER_ADD,
+            frame_id=EGO_FRAME,
+            namespace="canonical_track_ego_box",
+            marker_id=0,
+            marker_type=MARKER_LINE_LIST,
+            points=_wire_box_vertices(
+                center_x_m=DEFAULT_EGO_REAR_TO_CG_X_M,
+                length_m=DEFAULT_EGO_LENGTH_M,
+                width_m=DEFAULT_EGO_WIDTH_M,
+                height_m=DEFAULT_EGO_HEIGHT_M,
+            ),
+            scale=(0.14, 0.0, 0.0),
+            color=(0.0, 0.95, 1.0, 1.0),
+            lifetime_s=marker_lifetime_s,
+            frame_locked=True,
+        ),
+    ]
+
+    for track in tracks:
+        marker_id = _marker_id(track.epoch, track.track_id)
+        box = reliable_boxes.get(track.uid)
+        if box is None:
+            specs.append(
+                MarkerSpec(
+                    action=MARKER_ADD,
+                    frame_id=MAP_FRAME,
+                    namespace="canonical_track_position_fallback",
+                    marker_id=marker_id,
+                    marker_type=MARKER_LINE_STRIP,
+                    points=_position_ring_vertices(
+                        track.map_x_m,
+                        track.map_y_m,
+                        radius_m=DEFAULT_FALLBACK_RADIUS_M,
+                    ),
+                    scale=(0.16, 0.0, 0.0),
+                    color=(0.74, 0.27, 1.0, 1.0),
+                    lifetime_s=marker_lifetime_s,
+                )
+            )
+            yaw_label = "yaw=unknown"
+        else:
+            specs.append(
+                MarkerSpec(
+                    action=MARKER_ADD,
+                    frame_id=MAP_FRAME,
+                    namespace="canonical_track_body_box",
+                    marker_id=marker_id,
+                    marker_type=MARKER_LINE_STRIP,
+                    points=tuple(
+                        (x, y, 0.35) for x, y in rectangle_vertices(box)
+                    ),
+                    scale=(0.12, 0.0, 0.0),
+                    color=(0.74, 0.27, 1.0, 1.0),
+                    lifetime_s=marker_lifetime_s,
+                )
+            )
+            yaw_label = "yaw=stage_b"
+
+        arrow_length_m = min(
+            abs(track.speed_mps) * VELOCITY_HORIZON_S,
+            MAX_VELOCITY_ARROW_LENGTH_M,
+        )
+        specs.append(
+            MarkerSpec(
+                action=MARKER_ADD,
+                frame_id=MAP_FRAME,
+                namespace="canonical_track_velocity",
+                marker_id=marker_id,
+                marker_type=MARKER_ARROW,
+                points=(
+                    (track.map_x_m, track.map_y_m, 0.55),
+                    (
+                        track.map_x_m
+                        + arrow_length_m * math.cos(track.course_rad),
+                        track.map_y_m
+                        + arrow_length_m * math.sin(track.course_rad),
+                        0.55,
+                    ),
+                ),
+                scale=(0.16, 0.4, 0.55),
+                color=(0.82, 0.48, 1.0, 1.0),
+                lifetime_s=marker_lifetime_s,
+            )
+        )
+        specs.append(
+            MarkerSpec(
+                action=MARKER_ADD,
+                frame_id=MAP_FRAME,
+                namespace="canonical_track_box_label",
+                marker_id=marker_id,
+                marker_type=MARKER_TEXT,
+                position=(track.map_x_m, track.map_y_m, 1.8),
+                scale=(0.0, 0.0, 0.55),
+                color=(0.9, 0.75, 1.0, 1.0),
+                text=(
+                    f"DET E{track.epoch}:ID{track.track_id} "
+                    f"x={track.map_x_m:.1f} y={track.map_y_m:.1f} "
+                    f"v={track.speed_mps:.1f} m/s {yaw_label}"
+                ),
+                lifetime_s=marker_lifetime_s,
+            )
+        )
+
+    return tuple(specs)
+
+
 def _stamp_ns(stamp: Any) -> int:
     return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
 
@@ -353,6 +595,11 @@ class LagunaTrackBoxOverlayNode:
         self._cache_timeout_s = float(
             self._node.declare_parameter("cache_timeout_s", 5.0).value
         )
+        self._marker_lifetime_s = float(
+            self._node.declare_parameter(
+                "marker_lifetime_s", DEFAULT_MARKER_LIFETIME_S
+            ).value
+        )
         self._detections_topic = str(
             self._node.declare_parameter(
                 "detections_topic", DETECTION_TOPIC
@@ -375,6 +622,9 @@ class LagunaTrackBoxOverlayNode:
             stamp_ns=0,
             association_gate_m=self._association_gate_m,
             cache_timeout_s=self._cache_timeout_s,
+        )
+        build_frontend_marker_specs(
+            (), (), marker_lifetime_s=self._marker_lifetime_s
         )
         qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -444,57 +694,51 @@ class LagunaTrackBoxOverlayNode:
             cache_timeout_s=self._cache_timeout_s,
         )
 
+        specs = build_frontend_marker_specs(
+            tracks,
+            boxes,
+            marker_lifetime_s=self._marker_lifetime_s,
+        )
+        marker_types = {
+            MARKER_LINE_LIST: Marker.LINE_LIST,
+            MARKER_LINE_STRIP: Marker.LINE_STRIP,
+            MARKER_ARROW: Marker.ARROW,
+            MARKER_TEXT: Marker.TEXT_VIEW_FACING,
+        }
         markers = MarkerArray()
-        clear = Marker()
-        clear.header = message.header
-        clear.ns = "canonical_track_box_clear"
-        clear.id = 0
-        clear.action = Marker.DELETEALL
-        markers.markers.append(clear)
-        lifetime = Duration(sec=0, nanosec=250_000_000)
-        for box in boxes:
-            marker_id = _marker_id(box.epoch, box.track_id)
-            outline = Marker()
-            outline.header = message.header
-            outline.ns = "canonical_track_body_box"
-            outline.id = marker_id
-            outline.type = Marker.LINE_STRIP
-            outline.action = Marker.ADD
-            outline.pose.orientation.w = 1.0
-            outline.scale.x = 0.12
-            outline.color.r = 0.74
-            outline.color.g = 0.27
-            outline.color.b = 1.0
-            outline.color.a = 1.0
-            outline.lifetime = lifetime
-            outline.points = [
-                Point(x=x, y=y, z=0.35)
-                for x, y in rectangle_vertices(box)
-            ]
-            markers.markers.append(outline)
+        for spec in specs:
+            marker = Marker()
+            marker.header.stamp = message.header.stamp
+            marker.header.frame_id = spec.frame_id
+            marker.ns = spec.namespace
+            marker.id = spec.marker_id
+            if spec.action == MARKER_DELETE_ALL:
+                marker.action = Marker.DELETEALL
+                markers.markers.append(marker)
+                continue
 
-            label = Marker()
-            label.header = message.header
-            label.ns = "canonical_track_box_label"
-            label.id = marker_id
-            label.type = Marker.TEXT_VIEW_FACING
-            label.action = Marker.ADD
-            label.pose.position.x = box.map_x_m
-            label.pose.position.y = box.map_y_m
-            label.pose.position.z = 1.8
-            label.pose.orientation.w = 1.0
-            label.scale.z = 0.55
-            label.color.r = 0.9
-            label.color.g = 0.75
-            label.color.b = 1.0
-            label.color.a = 1.0
-            label.lifetime = lifetime
-            label.text = (
-                f"DET E{box.epoch}:ID{box.track_id} "
-                f"x={box.map_x_m:.1f} y={box.map_y_m:.1f} "
-                f"v={box.speed_mps:.1f} m/s"
+            marker.action = Marker.ADD
+            marker.type = marker_types[spec.marker_type]
+            marker.pose.position.x = spec.position[0]
+            marker.pose.position.y = spec.position[1]
+            marker.pose.position.z = spec.position[2]
+            marker.pose.orientation.w = 1.0
+            marker.scale.x = spec.scale[0]
+            marker.scale.y = spec.scale[1]
+            marker.scale.z = spec.scale[2]
+            marker.color.r = spec.color[0]
+            marker.color.g = spec.color[1]
+            marker.color.b = spec.color[2]
+            marker.color.a = spec.color[3]
+            marker.frame_locked = spec.frame_locked
+            marker.text = spec.text
+            marker.points = [Point(x=x, y=y, z=z) for x, y, z in spec.points]
+            lifetime_ns = round(spec.lifetime_s * 1.0e9)
+            marker.lifetime = Duration(
+                sec=lifetime_ns // 1_000_000_000,
+                nanosec=lifetime_ns % 1_000_000_000,
             )
-            markers.markers.append(label)
+            markers.markers.append(marker)
         self._publisher.publish(markers)
 
 
@@ -506,10 +750,13 @@ def main(args: Iterable[str] | None = None) -> None:
     try:
         wrapper = LagunaTrackBoxOverlayNode()
         rclpy.spin(wrapper.node)
+    except KeyboardInterrupt:
+        pass
     finally:
         if wrapper is not None:
             wrapper.node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

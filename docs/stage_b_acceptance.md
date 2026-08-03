@@ -178,7 +178,8 @@ The paper's negligible-relative-motion assumption is unsupported here:
 Ego motion is deskewed from odometry. Target motion is not derived from GT in
 the online detector; temporal motion consistency belongs to Stage C.
 
-The slow replay completed 10/10 bundles, exercised a mean/max odometry wait of
+The Stage B replay-time/odometry-wait stress case completed 10/10 bundles,
+exercised a mean/max odometry wait of
 1,275.336/1,455.771 ms, and had a wall/ROS elapsed ratio of 22.3545. The
 four-epoch loop produced 40/40 exact cluster-to-detection pairs, three internal
 `/clock` backward jumps, three epoch resets, and one exact marker/pose cleanup

@@ -164,6 +164,8 @@ def test_overlay_has_box_heading_velocity_and_position_speed_text():
         OVERLAY.yaw_quaternion(expected_velocity_yaw)
     )
     assert velocity.scale[0] == pytest.approx(5.0 * 0.35)
+    assert velocity.color == pytest.approx(box.color)
+    assert label.color == pytest.approx(box.color)
     assert "GT id=10" in label.text
     assert "pos=(10.00, 20.00) m" in label.text
     assert "speed=5.00 m/s" in label.text

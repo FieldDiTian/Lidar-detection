@@ -14,11 +14,13 @@ evidence is under:
   run1_run2_nms001_motion_adaptive_final_v4b_paper_aligned_v1/
 ```
 
-The independent full-continuous run_2 Section V evaluation is:
+The independent full-continuous 1x Section V evaluations are:
 
 ```text
 /media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/
-  run2_f359dd7_full_live_1x_v1/run2_full_continuous_section_v.json
+  run1_run2_125211e_full_live_1x_v1/
+    run1_full_continuous_section_v.json
+    run2_full_continuous_section_v.json
 ```
 
 ## Verdict contract
@@ -195,34 +197,39 @@ The canonical difference proves that the publication fix was active rather
 than a no-op. The tested-source verifier independently reopens the bound bags
 and recomputes both payload streams and mismatch ordinals.
 
-## Independent full-continuous run_2 evidence
+## Independent full-continuous 1x evidence
 
-The full online monitor is accepted as `SOURCE_LIMITED_COMPLETE` and covers one
-continuous A->B->C replay. Its evidence source is independently bound at HEAD
-`f359dd74866503214c49cec550c5730cb2202132`; it is descriptive Section V
-evidence and is not substituted into the sealed Stage C engineering cohort.
+The two full online monitors cover continuous A->B->C replays at HEAD
+`125211ef52e264a7aa80edde767f20d26405b1ee`. run_1 is strict `PASS`; run_2 is
+`SOURCE_LIMITED_COMPLETE` because five decoded timestamp triplets exceed the
+fixed 1 ms synchronization gate and one raw odometry bracket exceeds the 20 ms
+side-gap limit. This is descriptive Section V evidence and is not substituted
+into the sealed Stage C engineering cohort.
 
-| Full-continuous field | run_2 |
-|---|---:|
-| `S_all / S_ref / S_meas / S_track / S_pair` | 15,344 / 14,021 / 9,594 / 9,344 / 9,056 |
-| `S_ref` coverage | 91.38% |
-| Overall Stage B detection probability | 68.43% |
-| Overall Stage C confirmed probability | 66.64% |
-| Figure 12 position pairs / speed samples | 9,056 / 9,344 |
-| Absolute speed error median / P95 / max | 0.329 / 1.831 / 12.518 m/s |
+| Full-continuous field | run_1 | run_2 |
+|---|---:|---:|
+| completion | `PASS` | `SOURCE_LIMITED_COMPLETE` |
+| `S_all / S_ref / S_meas / S_track / S_pair` | 16,383 / 13,489 / 9,092 / 8,141 / 7,840 | 15,344 / 14,021 / 9,594 / 9,344 / 9,056 |
+| `S_ref` coverage | 82.34% | 91.38% |
+| Overall Stage B detection probability | 67.40% | 68.43% |
+| Overall Stage C confirmed probability | 60.35% | 66.64% |
+| Figure 12 position pairs / speed samples | 7,840 / 8,141 | 9,056 / 9,344 |
+| Absolute speed error median / P95 / max | 0.302 / 1.667 / 10.997 m/s | 0.329 / 1.831 / 12.518 m/s |
 
-Unlike the frozen windows, this continuous recording has 287 id=10 `S_ref`
-samples at 75--85 m. Stage B detects 263/287 = 91.64% (Wilson 95%
-87.86--94.32%); Stage C confirms 257/287 = 89.55% (Wilson 95%
-85.47--92.58%). This is a recording-specific id=10 proxy observation with
-`hard_pass_claimed=false`, not generalized 80 m semantic proof. The Cybertruck
-still has no GT, id=10 is not exhaustive scene truth, and semantic
-false-positive probability remains `NOT_OBSERVABLE`.
+Unlike the frozen windows, run_1 has 51 and run_2 has 287 id=10 `S_ref`
+samples at 75--85 m. Stage B detects 51/51 and 263/287 = 91.64%; Stage C
+confirms 46/51 = 90.20% and 257/287 = 89.55%. These are
+recording-specific id=10 proxy observations with `hard_pass_claimed=false`,
+not generalized 80 m semantic proof. The Cybertruck still has no GT, id=10 is
+not exhaustive scene truth, and semantic false-positive probability remains
+`NOT_OBSERVABLE`.
 
-The full-continuous artifact SHA-256 is
-`7be1138913356bbde065832fa6521057db4ed1ffe29b7daf248abe3df9c7dc3d`.
-Its bound monitor SHA-256 is
-`49efc7e432c41526a916656aae54621370dc831e6db99db2ad4c47056e3d98f0`.
+The run_1/run_2 continuous artifact SHA-256 values are respectively
+`99c5fce792dae7338b36062b65db4ff701955e38d23a650002e45754a64bad08`
+and `9d571b388367e0c58d81d3905b64ffac0762fa75e1dbf24caae7ac16a60196da`.
+Their bound monitor SHA-256 values are respectively
+`783e71c94e4c85639026f407e537004f0a4f4f6439a2627bd42dcd81dfcc963b`
+and `7ea2877a9fa3a1c66dae91556d84dd6d83121f2a47d8b48713d5051ce8c389be`.
 
 ## Frozen source identity and verification
 

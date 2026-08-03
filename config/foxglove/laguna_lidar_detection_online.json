@@ -49,21 +49,6 @@
           "visible": true,
           "lineWidth": 0.16
         },
-        "/lidar_detection/ego_vehicle_markers": {
-          "visible": true,
-          "showOutlines": true,
-          "namespaces": {
-            "ego_vehicle_body": {
-              "visible": true
-            },
-            "ego_vehicle_heading": {
-              "visible": false
-            },
-            "ego_vehicle_label": {
-              "visible": false
-            }
-          }
-        },
         "/reference/id10_markers": {
           "visible": true,
           "showOutlines": true,
@@ -86,26 +71,20 @@
           "visible": true,
           "showOutlines": true,
           "namespaces": {
+            "canonical_track_ego_box": {
+              "visible": true
+            },
             "canonical_track_body_box": {
+              "visible": true
+            },
+            "canonical_track_position_fallback": {
+              "visible": true
+            },
+            "canonical_track_velocity": {
               "visible": true
             },
             "canonical_track_box_label": {
               "visible": true
-            }
-          }
-        },
-        "/lidar_detection/tracked_vehicle_markers": {
-          "visible": true,
-          "showOutlines": true,
-          "namespaces": {
-            "stage_c_position_ring": {
-              "visible": true
-            },
-            "stage_c_velocity": {
-              "visible": true
-            },
-            "stage_c_speed_label": {
-              "visible": false
             }
           }
         }
@@ -246,9 +225,9 @@
   },
   "globalVariables": {
     "fixed_frame": "map",
-    "ego_policy": "Render exactly one stable ego_vehicle_body box; no vehicle model",
+    "ego_policy": "Render exactly one frontend-owned stable cyan base_link ego box on every canonical callback; no vehicle model",
     "canonical_policy": "Render every Stage-C canonical confirmed track; no target-count cap",
-    "body_heading_policy": "Canonical body boxes use the last Stage-B body yaw selected by the online Stage-C source_index; CVTR course is never used as body heading",
+    "body_heading_policy": "Canonical body boxes use the last Stage-B body yaw selected by the online Stage-C source_index; yaw-unknown tracks retain a nondirectional purple glyph and x/y/v label; CVTR course is used only for velocity",
     "reference_policy": "Only id10 has runtime GT visualization; GT never enters Stage A, B, C, association, filtering, or output selection",
     "open_world_policy": "Cybertruck and every non-id10 object have no GT and remain open-world canonical tracks",
     "transport_policy": "The bridge whitelist excludes every PointCloud2 input and output; decoded LiDAR remains backend input only"

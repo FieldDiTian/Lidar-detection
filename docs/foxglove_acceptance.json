@@ -1,5 +1,13 @@
 {
   "schema_version": 2,
+  "archive_status": "ARCHIVED_V9_DEMO_EVIDENCE",
+  "current_operational_entrypoint": false,
+  "superseded_by": {
+    "runbook": "docs/laguna_online_review.md",
+    "launch": "launch/laguna_foxglove_online.launch.py",
+    "layout": "config/foxglove/laguna_lidar_detection_online.json",
+    "dataflow": "concurrent raw information MCAP plus existing decoded three-LiDAR MCAP through online A/B/C; no result bag"
+  },
   "report_kind": "foxglove_abc_exact_bag_gui_acceptance_summary",
   "stage": "Foxglove A/B/C replay panel",
   "accepted": true,

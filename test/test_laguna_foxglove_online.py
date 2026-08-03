@@ -4,6 +4,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCH = ROOT / "launch" / "laguna_foxglove_online.launch.py"
+README = ROOT / "README.md"
+RUNBOOK = ROOT / "docs" / "laguna_online_review.md"
+ARCHIVE = ROOT / "docs" / "foxglove_acceptance.md"
+GT_OVERLAY = ROOT / "scripts" / "laguna_gt_overlay_node.py"
+TRACK_OVERLAY = ROOT / "scripts" / "laguna_track_box_overlay_node.py"
 LAYOUT = (
     ROOT
     / "config"
@@ -35,6 +40,8 @@ def test_online_launch_is_frontend_only_and_pointcloud_free() -> None:
     assert "topic_whitelist" in source
     assert "^/tf$" in source
     assert "^/tf_static$" in source
+    assert "^/lidar_detection/ego_vehicle_markers$" not in source
+    assert "^/lidar_detection/tracked_vehicle_markers$" not in source
     assert '"service_whitelist": []' not in source
     assert '"param_whitelist": []' not in source
     assert '"client_topic_whitelist": []' not in source
@@ -53,12 +60,26 @@ def test_layout_follows_ego_and_has_only_review_marker_layers() -> None:
     assert panel["synchronize"] is False
     topics = panel["topics"]
     for required in (
-        "/lidar_detection/ego_vehicle_markers",
         "/reference/id10_markers",
         "/lidar_detection/frontend/canonical_track_boxes",
-        "/lidar_detection/tracked_vehicle_markers",
     ):
         assert topics[required]["visible"] is True
+    assert "/lidar_detection/ego_vehicle_markers" not in topics
+    assert "/lidar_detection/tracked_vehicle_markers" not in topics
+    frontend_namespaces = topics[
+        "/lidar_detection/frontend/canonical_track_boxes"
+    ]["namespaces"]
+    assert {
+        "canonical_track_ego_box",
+        "canonical_track_body_box",
+        "canonical_track_position_fallback",
+        "canonical_track_velocity",
+        "canonical_track_box_label",
+    }.issubset(frontend_namespaces)
+    assert all(
+        frontend_namespaces[namespace]["visible"] is True
+        for namespace in frontend_namespaces
+    )
     serialized = json.dumps(document, sort_keys=True)
     for forbidden in (
         "/luminar_front/points",
@@ -75,6 +96,8 @@ def test_layout_follows_ego_and_has_only_review_marker_layers() -> None:
         assert forbidden not in serialized
     assert "no target-count cap" in serialized
     assert "GT never enters Stage A, B, C" in serialized
+    assert "frontend-owned stable cyan base_link ego box" in serialized
+    assert "yaw-unknown tracks retain" in serialized
 
 
 def test_position_plot_uses_semantic_header_time() -> None:
@@ -82,3 +105,29 @@ def test_position_plot_uses_semantic_header_time() -> None:
     paths = document["configById"]["Plot!canonical_positions"]["paths"]
     assert paths
     assert {path["timestampMethod"] for path in paths} == {"headerStamp"}
+
+
+def test_current_docs_route_only_to_the_dual_mcap_online_entrypoint() -> None:
+    readme = README.read_text(encoding="utf-8")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    archive = ARCHIVE.read_text(encoding="utf-8")
+
+    for text in (readme, runbook):
+        assert "laguna_foxglove_online.launch.py" in text
+        assert "laguna_lidar_detection_online.json" in text
+        assert "--live-only" in text
+        assert "--include-review-topics" in text
+        assert "jul_26(chasing)/run_1" in text
+    assert "--raw-bag" in runbook
+    assert "--decoded-bag" in runbook
+    assert "--active-replay-rate 1.0" in runbook
+    assert "result bag" in runbook
+    assert "ARCHIVED V9 DEMO EVIDENCE" in archive
+    assert "laguna_online_review.md" in archive
+
+
+def test_frontend_nodes_treat_launch_sigint_as_clean_shutdown() -> None:
+    for path in (GT_OVERLAY, TRACK_OVERLAY):
+        source = path.read_text(encoding="utf-8")
+        assert "except KeyboardInterrupt:" in source
+        assert "if rclpy.ok():" in source

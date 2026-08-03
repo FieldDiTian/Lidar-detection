@@ -1,5 +1,13 @@
 # Foxglove A/B/C replay acceptance
 
+> **ARCHIVED V9 DEMO EVIDENCE — NOT THE CURRENT OPERATIONAL ENTRYPOINT.**
+> This document preserves the recorded, looped v9 demo audit below. Current
+> operation uses two immutable input MCAPs, online A/B/C, no result bag,
+> `laguna_foxglove_online.launch.py`, and
+> `config/foxglove/laguna_lidar_detection_online.json`. Follow the
+> [Laguna online review runbook](laguna_online_review.md). Do not use the demo
+> launch or ABC layout below for current online acceptance.
+
 Status: **PASS for the requested replay panel and real Foxglove Desktop
 rendering.**
 
@@ -211,7 +219,12 @@ count during generation. The builder accepts only that exact 2x defect,
 normalizes it to 24,163, rereads the serialized metadata, and rejects every
 other mismatch.
 
-## Reproduce the demo
+## Archived reproduction record (do not use for current online review)
+
+The commands below are preserved only to explain how the historical evidence
+was produced. They use a recorded result/demo bag and the non-following ABC
+layout, so they are explicitly invalid for the current operational workflow.
+Use [Laguna online review](laguna_online_review.md) instead.
 
 The builder refuses to overwrite an existing output:
 

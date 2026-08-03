@@ -12,8 +12,9 @@ Development is intentionally gated:
    then validate and commit independently.
 3. **C — Target Tracking:** start only after B passes, then validate and
    commit independently.
-4. Export and verify a Foxglove layout showing point segmentation, detections,
-   target position, target velocity, and tracking diagnostics during replay.
+4. Export and verify a Foxglove layout showing a stable ego box, id=10 GT,
+   canonical detections/tracks, target position/velocity, and A/B/C diagnostics
+   during replay. Point clouds and vehicle meshes are intentionally excluded.
 
 The paper is not uniformly “2D” or “3D.” This package follows its stage
 boundary exactly:
@@ -115,8 +116,10 @@ point-semantic truth. See the current
 Current phased checkpoint: **Stage A was committed at `7103943`, Stage B at
 `5f7e520`, and the fresh Stage C v4b run_1 + run_2 engineering acceptance passed
 against that Stage B parent.** Stage C uses five frozen 12-second windows and
-600/600 complete outputs per recording, plus exact 2x equivalence and four
-20x replay epochs. Both datasets have zero feasible consecutive ID switches
+600/600 complete outputs per recording, plus a same-600-frame 2x-versus-20x
+replay-rate-invariance sub-audit and four 20x replay epochs. That sub-audit is
+only a determinism check; it is neither paper Section V nor the final full
+1x online gate. Both datasets have zero feasible consecutive ID switches
 and zero canonical hide/reappear events. Position median/P95 is
 `0.325/0.959 m` on run_1 and `0.486/1.505 m` on run_2; speed-error median/P95
 is `0.298/0.919 m/s` and `0.387/1.261 m/s`.
@@ -137,23 +140,26 @@ GT, so exhaustive semantic false-positive scoring is unavailable. See the
 [Stage A](docs/stage_a_acceptance.md), [Stage B](docs/stage_b_acceptance.md),
 and current [Stage C](docs/stage_c_acceptance.md) records.
 
-The earlier Stage C checkpoint adds separate truth-free low-latency Foxglove topics
-that show a first-hit tentative position and suppress coasting ghosts without
-changing the paper-aligned confirmed stream. The saved layout, exact v9 demo
-bag, real bridge subscriptions, advancing ROS clock, exact bag-bound marker
-payloads, and Foxglove Desktop canvases were independently verified. See the
-[Foxglove acceptance record](docs/foxglove_acceptance.md).
+The earlier recorded v9 Foxglove demo is retained only as archived historical
+evidence in the [Foxglove acceptance record](docs/foxglove_acceptance.md). It
+is not the current operational entrypoint. Current review uses the original
+information MCAP and the existing decoded three-LiDAR MCAP as concurrent
+players, runs A/B/C online, and never records or replays a result bag. See the
+[online review runbook](docs/laguna_online_review.md).
 
 The current A+B+C paper Section V overall status is `NOT_OBSERVABLE`, not
 `PASS`. Figure 9's same-reference 2.5D benchmark was not run; Figure 10 lacks
 closed-world vehicle/wall point-semantic truth; and Figure 11 lacks exhaustive
-semantic false-positive truth and has no reference sample in the 75--85 m
-forward cohort. Figure 12 error distributions are measured, but the paper does
-not publish `3 m` position-P95, `3 m/s` speed-P95, or
+semantic false-positive truth. The frozen five-window cohort has no 75--85 m
+reference sample, while the full 1x replays do (`51` on run_1 and `287` on
+run_2); that recording-specific id=10 coverage still is not exhaustive scene
+truth. Figure 12 error distributions are measured, but the paper does not
+publish `3 m` position-P95, `3 m/s` speed-P95, or
 `P_confirmed >= P_detection` as numeric hard gates.
 
-For context, run_1 has `0.959 m` position P95 and `27.867 ms` pipeline mean;
-run_2 has `1.505 m` position P95 and `30.250 ms` pipeline mean. The paper's
+For context, in the frozen formal windows run_1 has `0.959 m` position P95 and
+`27.870 ms` pipeline mean; run_2 has `1.505 m` position P95 and `30.257 ms`
+pipeline mean. The paper's
 approximately `26 ms` mean is a descriptive result from a different hardware
 and scan regime, not a directly comparable hard threshold. Both Laguna runs
 retain the paper's `Mc=6` confirmation delay and report all raw-unobservable
@@ -161,43 +167,40 @@ reference frames instead of hiding them behind the engineering observability
 denominator. The Laguna-only one-sided sparse-update covariance never lowers R
 below the paper value and does not remove any detection from association.
 
-## Foxglove A/B/C replay
+## Foxglove online A/B/C review
 
-The committed layout defaults to the fresh, currently associated
-`/lidar_detection/tracked_vehicle_low_latency_markers` stream. A first-hit
-track is shown at its measured position as `TENTATIVE speed=pending` and has no
-invented velocity arrow. Once two-position kinematics are available, the label
-contains speed/course and the velocity arrow is enabled. Coasting tracks are
-not published on this UI-only stream. The paper-aligned `Mc=6` confirmed stream
-remains available as a hidden delayed-comparison layer.
+The supported frontend is independent of the algorithm and owns no rosbag
+player. It follows `base_link` in fixed frame `map`, renders one cyan ego box,
+yellow id=10 GT, and every purple canonical track with position and speed. It
+has no PointCloud2 layer, vehicle mesh, GT feedback edge, target selector, or
+target-count cap.
 
-The self-contained replay artifact is:
-
-```text
-foxglove_artifacts/laguna_lidar_detection_abc_demo_b9694fc_v9
-```
-
-It contains 21 exact topics and 24,163 messages over 7.487720992 seconds. The
-artifact is intentionally ignored by Git; rebuild it with the command in the
-[Foxglove acceptance record](docs/foxglove_acceptance.md). Start the local-only
-bridge and slow looped replay with:
+Use one `ROS_DOMAIN_ID` in both terminals. Start the frontend and connect
+Foxglove before starting the backend so the complete replay is visible:
 
 ```bash
 cd /home/roar/Documents/Lidar-detection
 source /opt/ros/jazzy/setup.bash
-source /home/roar/Documents/perception-ws/install/setup.bash
 source /home/roar/Documents/race_common/install/setup.bash
+source /home/roar/Documents/perception-ws/install/setup.bash
 source install/setup.bash
 
-export ROS_DOMAIN_ID=181
-ros2 launch lidar_detection laguna_foxglove_demo.launch.py \
-  bag:=/home/roar/Documents/Lidar-detection/foxglove_artifacts/laguna_lidar_detection_abc_demo_b9694fc_v9
+export ROS_DOMAIN_ID=219
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/config/fastdds_laguna_large_pointcloud.xml"
+unset FASTDDS_BUILTIN_TRANSPORTS
+
+ros2 launch lidar_detection laguna_foxglove_online.launch.py port:=8765
 ```
 
-Connect Foxglove Desktop to `ws://127.0.0.1:8765`, then import
-[`config/foxglove/laguna_lidar_detection_abc.json`](config/foxglove/laguna_lidar_detection_abc.json).
-The GUI proof used an isolated Foxglove profile and did not modify the user's
-existing layouts.
+Connect Foxglove Desktop to `ws://127.0.0.1:8765` and import
+[`config/foxglove/laguna_lidar_detection_online.json`](config/foxglove/laguna_lidar_detection_online.json).
+Then run the two-input online backend from the
+[online review runbook](docs/laguna_online_review.md). The backend command must
+contain both `--live-only` and `--include-review-topics`: the first forbids a
+result bag, and the second supplies review-only GT/TF without exposing either
+to A/B/C.
 
 ## Reproducible Stage A commands
 

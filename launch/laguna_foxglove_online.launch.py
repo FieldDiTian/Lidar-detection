@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""Start only the independent Laguna review frontend.
+"""Start the only supported independent Laguna online review frontend.
 
 This launch file deliberately owns no rosbag player and no perception node.
 The online Stage A/B/C pipeline and its two immutable input bags are started
@@ -20,9 +20,7 @@ BRIDGE_TOPIC_WHITELIST = [
     "^/tf$",
     "^/tf_static$",
     "^/bmp/(actual_path|left_boundary|right_boundary)$",
-    "^/lidar_detection/ego_vehicle_markers$",
     "^/lidar_detection/frontend/canonical_track_boxes$",
-    "^/lidar_detection/tracked_vehicle_markers$",
     "^/lidar_detection/tracked_vehicle_poses$",
     "^/lidar_detection/(segmentation|vehicle_detection|"
     "vehicle_detection_total|target_tracking)_latency_ms$",

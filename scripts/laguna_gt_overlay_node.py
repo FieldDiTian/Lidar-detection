@@ -250,7 +250,6 @@ def build_marker_specs(
     center_z = rear_z
 
     yellow = (1.0, 0.90, 0.05, 1.0)
-    cyan = (0.10, 0.85, 1.0, 1.0)
     box_pose = (center_x, center_y, center_z)
     box_orientation = yaw_quaternion(yaw)
     clear = _clear_spec(stamp_ns)
@@ -308,7 +307,7 @@ def build_marker_specs(
             0.30,
             0.30,
         ),
-        color=cyan,
+        color=yellow,
     )
     label = MarkerSpec(
         action="add",
@@ -500,9 +499,12 @@ def main(args: Sequence[str] | None = None) -> None:
     node = node_class()
     try:
         rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

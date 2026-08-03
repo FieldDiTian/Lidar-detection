@@ -652,7 +652,9 @@ Stage C engineering blockers. Their failures are
 Engineering acceptance still requires real-bag accounting, initialized
 confirmed tracks, observed M/N persistence, ID continuity, median
 position/velocity checks, latency, exact replay-rate equivalence, four replay
-epochs, and source/binary/config/artifact binding.
+epochs, and source/binary/config/artifact binding. The 2x-versus-20x
+replay-rate comparison is a determinism subcheck only; it is not paper Section
+V and does not replace the final full 1x online replay.
 
 The current evidence is split into five deliberately disjoint 12-second replay
 windows, 600 Stage B frames per recording.
@@ -666,8 +668,9 @@ preregistered engineering threshold.
 The run_1/run_2 motion-adaptive final-v4b cycle uses one source/config/binary
 identity. The same five-window cohort was used during development, so this is
 a cross-record engineering regression rather than a held-out claim. Both
-datasets pass all engineering checks, exact 2x/20x replay-rate equivalence, 37/37
-replay-time checks, and four-epoch reset tests. Final position median/P95 is
+datasets pass all engineering checks, exact 2x/20x replay-rate equivalence as a
+determinism subcheck, 37/37 replay-time checks, and four-epoch reset tests.
+Final position median/P95 is
 `0.325/0.959 m` on run_1 and `0.486/1.505 m` on run_2; absolute speed-error
 median/P95 is `0.298/0.919 m/s` and `0.387/1.261 m/s`. Both have zero feasible
 consecutive ID switches and zero canonical hide/reappear events. run_2 has one
@@ -688,9 +691,10 @@ The paper Section V overall status is `NOT_OBSERVABLE`, not `PASS`:
   vehicle/wall point-semantic and mixed-cluster truth.
 - Figure 11 is `NOT_OBSERVABLE` for exhaustive semantic false-positive
   probability because the instrumented id=10 vehicle is not complete scene
-  truth and the Cybertruck has no GT. Both datasets also have zero `S_ref`
-  samples in the 75--85 m forward bin, so the paper's approximately 80 m
-  effect is not observable in this cohort.
+  truth and the Cybertruck has no GT. The frozen five-window cohort has zero
+  `S_ref` samples in the 75--85 m forward bin. The full 1x replays add 51
+  run_1 and 287 run_2 id=10 samples there, but this recording-specific proxy
+  does not supply exhaustive semantic truth.
 - Figure 12 is `MEASURED_NO_NUMERIC_PAPER_GATE`: Laguna reports the position
   and velocity error distributions, while `3 m`, `3 m/s`, “tracking P95 no
   worse than raw,” and `P_confirmed >= P_detection` remain local project gates.

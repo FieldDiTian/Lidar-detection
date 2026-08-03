@@ -1,112 +1,155 @@
 # Laguna online review
 
-Date: 2026-07-30
+Date: 2026-08-03
 
-This workflow keeps the algorithm backend and the Foxglove frontend separate.
-Stage A/B/C is accepted from terminal subscribers first.  Foxglove is only a
-read-only review client that can be stopped or restarted without changing the
-detector or tracker.
+This is the only supported Foxglove operational entrypoint. The algorithm and
+frontend remain separate: the backend consumes the original information MCAP
+and the existing `perception-ws` decoded three-LiDAR MCAP concurrently, while
+Foxglove is a read-only client. No result bag is recorded or replayed.
 
-## Backend first
+The archived v9 demo launch and `laguna_lidar_detection_abc.json` are historical
+evidence only. They must not be used for current online review.
 
-The accepted backend path plays two immutable inputs at the same ROS time:
+## Accepted input pairs
 
-- original information MCAP:
-  `/media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap`
-- existing decoded three-LiDAR MCAP:
-  `/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded`
-- verified map:
-  `/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd`
+| recording | original information MCAP | decoded three-LiDAR bag | window |
+|---|---|---|---|
+| run_1 | `/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap` | `/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded` | `0:1638.2` |
+| run_2 | `/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap` | `/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded` | `88.8:1534.9` |
 
-The raw player is the only `/clock` publisher.  The decoded player is started
-separately without publishing clock, after the three reliable LiDAR DDS edges
-are ready.  No result bag is recorded or replayed.
+Both use only:
+
+```text
+/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd
+```
+
+The raw player is the sole `/clock` publisher. The decoded player is clockless.
+The runner reuses the decoded data and the installed A/B/C nodes; it does not
+decode PCAP or build another map.
+
+## Common environment
+
+Use the same values in the frontend and backend terminals:
 
 ```bash
+cd /home/roar/Documents/Lidar-detection
 source /opt/ros/jazzy/setup.bash
 source /home/roar/Documents/race_common/install/setup.bash
-source /home/roar/Documents/Lidar-detection/install_online_frontend_v1/setup.bash
-export ROS_DOMAIN_ID=199
+source /home/roar/Documents/perception-ws/install/setup.bash
+source /home/roar/Documents/Lidar-detection/install/setup.bash
+
+export ROS_DOMAIN_ID=219
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE=/home/roar/Documents/Lidar-detection/config/fastdds_laguna_large_pointcloud.xml
+unset FASTDDS_BUILTIN_TRANSPORTS
+```
+
+## Terminal 1: independent frontend
+
+Start this first if the complete replay must be visible:
+
+```bash
+ros2 launch lidar_detection laguna_foxglove_online.launch.py port:=8765
+```
+
+Connect Foxglove Desktop to `ws://127.0.0.1:8765`, then import:
+
+```text
+/home/roar/Documents/Lidar-detection/config/foxglove/laguna_lidar_detection_online.json
+```
+
+The layout uses fixed frame `map` and `followTf=base_link`. It renders one
+frontend-owned cyan ego box, yellow id=10 GT, and every purple canonical track
+with position and velocity. It contains no PointCloud2 layer or vehicle model.
+The bridge allowlist similarly excludes all PointCloud2 and model topics.
+
+## Terminal 2: online A/B/C from both MCAPs
+
+The following is a paste-ready run_1 replay. The temporary parent exists, but
+the runner log directory below it does not, so prior evidence is never
+overwritten:
+
+```bash
+raw_bag='/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap'
+decoded_bag=/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded
+replay_window=0:1638.2
+review_tmp=$(mktemp -d)
 
 python3 /home/roar/Documents/Lidar-detection/scripts/run_stage_b_windows.py \
   --pipeline stage-c \
   --execution-mode composed \
-  --raw-bag /media/roar/data1/rosbags/Laguna/jul_26/run_1/rosbag2_2026_07_26-09_29_12_0.mcap \
-  --decoded-bag /media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded \
-  --log-directory /tmp/laguna_live_online_review \
-  --window 526:60 \
+  --raw-bag "$raw_bag" \
+  --decoded-bag "$decoded_bag" \
+  --log-directory "$review_tmp/run_logs" \
+  --window "$replay_window" \
   --repository /home/roar/Documents/Lidar-detection \
   --segmentation-config /home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml \
   --stage-b-config /home/roar/Documents/Lidar-detection/config/laguna_vehicle_detection.yaml \
   --stage-c-config /home/roar/Documents/Lidar-detection/config/laguna_target_tracking.yaml \
+  --ready-timeout-s 90 \
+  --active-replay-rate 1.0 \
+  --decoded-read-ahead-queue-size 1000 \
   --live-only \
   --include-review-topics
 ```
 
-`--include-review-topics` only adds `/perception/tracked_objects`, `/tf`, and
-`/tf_static` to the original information player for review.  Stage A/B/C does
-not subscribe to those review-only GT topics.  The Cybertruck has no GT.
-
-The recorder-free terminal acceptance observed 600/600 messages for Stage A,
-Stage B, Stage C, the ego marker, all three diagnostic topics, and all three
-latency topics.  All diagnostic levels were zero.  Canonical output arrived
-continuously at 10 Hz with a 132.877 ms maximum wall-arrival interval and no
-interval above 150 ms.  The observed canonical target-count histogram was
-`0:116, 1:71, 2:413`; two is an observed property of this capture, not an
-algorithm or frontend count cap.
-
-## Optional frontend
-
-Start this only after the terminal backend has passed:
+For run_2, replace only the first three assignments with:
 
 ```bash
-source /opt/ros/jazzy/setup.bash
-source /home/roar/Documents/race_common/install/setup.bash
-source /home/roar/Documents/Lidar-detection/install_online_frontend_v1/setup.bash
-export ROS_DOMAIN_ID=199
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-
-ros2 launch lidar_detection laguna_foxglove_online.launch.py port:=8765
+raw_bag='/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap'
+decoded_bag=/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded
+replay_window=88.8:1534.9
 ```
 
-Connect Foxglove to `ws://localhost:8765`, then import:
+`--live-only` is mandatory: do not add `--output` or `--output-report`, because
+online review must not create a result bag. `--include-review-topics` is
+mandatory for the GUI because it supplies `/perception/tracked_objects`, `/tf`,
+and `/tf_static`. Those topics are review-only; Stage A/B/C never subscribe to
+GT. The Cybertruck has no GT.
 
-`/home/roar/Documents/Lidar-detection/config/foxglove/laguna_lidar_detection_online.json`
+The frontend adapter may subscribe to Stage-B and canonical Stage-C outputs to
+draw honest body-yaw/fallback glyphs, but it has no publisher edge into A/B/C,
+does no GT matching, and never filters or caps canonical targets.
 
-The independent layout follows `base_link` in fixed frame `map`.  Its 240 m
-top-down view keeps the stable ego box and Laguna targets about 100 m away in
-the same frame.  It renders exactly one cyan ego box, yellow id=10 GT
-position/velocity, and one purple body box plus velocity annotation for every
-canonical Stage-C track.  The frontend has no point cloud, vehicle mesh,
-Stage-B candidate markers, target selection, or target-count cap.  A track
-without body-yaw history is omitted from the display rather than falsely
-orienting a vehicle box with CVTR motion course.
+## Current frontend runtime acceptance
 
-The frontend bridge exposes only the review topics.  The id=10 overlay node
-subscribes only to `/perception/tracked_objects`; the canonical-box adapter
-subscribes only to Stage-B detections and Stage-C canonical tracks.  Neither
-node publishes to an algorithm input.
+On 2026-08-03 the installed frontend and current Foxglove Desktop layout were
+audited during a run_1 `1084:20` live-only window at 1x. The runner closed
+strictly at `200/200` synchronized frames and created no result bag. A
+subscriber started before playback observed 121 frontend marker frames, 113
+with a canonical target, and at most one target in that source window. It found
+zero clear-marker, ego-frame-lock, GT-color, or detection-color errors; the
+largest source-stamp interval was `100.001 ms`, and a live TF lookup from `map`
+to `base_link` succeeded. The active 3D panel showed the cyan ego at a stable
+screen location while yellow id=10 GT and purple detection overlapped in view.
 
-## Online integration evidence
+An independent launch on port 8766 was then interrupted with SIGINT. The GT
+overlay, canonical-track overlay, and bridge all exited cleanly. The primary
+port 8765 frontend and Foxglove Desktop were left running.
 
-With the two processes above connected live:
+## Frozen backend evidence
 
-- ego markers, canonical tracks, and canonical body boxes: 600 messages each
-- paired canonical-track/body-box frames: 600
-- canonical identity mismatches, missing identities, and extra identities: 0
-- id=10 GT marker arrays: 612, all selected as transponder `source=1, id=10`
-- live `map -> base_link` transforms changed throughout replay
-- all three verified LiDAR extrinsics were available in `/tf_static`
-- an additional recorder-free `545:20` GUI window completed all 200 expected
-  frames with `result_bag_created: false`
-- while the canonical cloud width was two, the imported 240 m view showed the
-  cyan ego, both canonical body boxes, the id=10 GT overlay, position traces,
-  and all three compute-latency traces
-- Foxglove's Problems panel reported `No problems found`
-- live GUI screenshot SHA-256:
-  `ec79dfbb941eb769bfc12fa3a71cbf2f6f274f4a4c248543c7f4fa63e9ca5eb2`
+The backend was accepted before the frontend-only delta at clean HEAD
+`125211ef52e264a7aa80edde767f20d26405b1ee`:
 
-GT marker gaps follow the original `/perception/tracked_objects` source and do
-not interrupt Stage A/B/C.  GT markers have no lifetime, so the last valid
-id=10 box remains visible between source updates.
+| recording | completion | exact core frames | monitor SHA-256 | continuous Section V SHA-256 |
+|---|---|---:|---|---|
+| run_1 | `PASS` | `16,383/16,383` | `783e71c94e4c85639026f407e537004f0a4f4f6439a2627bd42dcd81dfcc963b` | `99c5fce792dae7338b36062b65db4ff701955e38d23a650002e45754a64bad08` |
+| run_2 | `SOURCE_LIMITED_COMPLETE` | `15,344/15,344` from `15,349` source triples | `7ea2877a9fa3a1c66dae91556d84dd6d83121f2a47d8b48713d5051ce8c389be` | `9d571b388367e0c58d81d3905b64ffac0762fa75e1dbf24caae7ac16a60196da` |
+
+Evidence root:
+
+```text
+/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run1_run2_125211e_full_live_1x_v1
+```
+
+run_2's source limitation is fully accounted: five decoded timestamp triplets
+exceed the fixed 1 ms synchronization gate, and one output stamp has a real raw
+odometry bracket gap (`32.548/88.115 ms` on the two sides versus a `20 ms`
+limit). All 13 core outputs otherwise have exact counts and valid wire
+contracts. No result bag exists.
+
+The Section V files report descriptive paper metrics and explicitly do not
+claim a numerical paper hard pass. Project engineering acceptance remains in
+the staged A/B/C acceptance records.

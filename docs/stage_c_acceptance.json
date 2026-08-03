@@ -1,5 +1,5 @@
 {
-  "schema_version": 9,
+  "schema_version": 10,
   "report_kind": "stage_c_dual_dataset_paper_aligned_acceptance_summary",
   "stage": "C - Target Tracking",
   "cycle": "Laguna jul_26(chasing) run_1 + run_2 motion-adaptive final v4b paper-aligned v1",
@@ -29,6 +29,7 @@
         "signed_distance_probability_status": "OBSERVED",
         "semantic_false_positive_probability_status": "NOT_OBSERVABLE",
         "formal_forward_75_to_85_m_status": "NOT_OBSERVABLE",
+        "full_continuous_run1_forward_75_to_85_m_status": "OBSERVED_RECORDING_SPECIFIC_PROXY",
         "full_continuous_run2_forward_75_to_85_m_status": "OBSERVED_RECORDING_SPECIFIC_PROXY",
         "reason": "signed-distance curves are reported when covered, but id=10 is not exhaustive scene truth and the Cybertruck has no GT"
       },
@@ -470,19 +471,102 @@
       }
     }
   },
+  "full_continuous_run1": {
+    "role": "independent full-continuous descriptive Section V evidence",
+    "artifact_kind": "full_continuous_section_v_offline_evaluation",
+    "artifact_path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run1_run2_125211e_full_live_1x_v1/run1_full_continuous_section_v.json",
+    "artifact_sha256": "99c5fce792dae7338b36062b65db4ff701955e38d23a650002e45754a64bad08",
+    "artifact_size_bytes": 26667,
+    "monitor": {
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run1_run2_125211e_full_live_1x_v1/run1_full_monitor.json",
+      "sha256": "783e71c94e4c85639026f407e537004f0a4f4f6439a2627bd42dcd81dfcc963b",
+      "size_bytes": 64489087,
+      "completion_classification": "PASS",
+      "accepted_complete_online_evidence": true,
+      "repository_head": "125211ef52e264a7aa80edde767f20d26405b1ee",
+      "start_worktree_clean": true,
+      "end_worktree_clean": true
+    },
+    "evaluator": {
+      "path": "/home/roar/Documents/Lidar-detection/scripts/evaluate_full_continuous_section_v.py",
+      "sha256": "ee7790eaecb876bb1e925aa8d1da741af63958139e5b33ed85df52b10fa4f740"
+    },
+    "ground_truth_used_online": false,
+    "reference_usage": "offline_evaluation_only",
+    "scan_sets": {
+      "S_all": 16383,
+      "S_ref": 13489,
+      "S_meas": 9092,
+      "S_track": 8141,
+      "S_pair": 7840
+    },
+    "reference_coverage": {
+      "S_ref_fraction": 0.8233534761643166,
+      "binned_S_ref": 13436,
+      "outside_signed_longitudinal_domain_S_ref": 53,
+      "unresolved_by_reason": {
+        "target_side_gap": 2894
+      }
+    },
+    "overall_probability": {
+      "stage_b_detection": 0.6740306916746979,
+      "stage_c_confirmed_tracking": 0.6035288012454593
+    },
+    "forward_75_to_85_m": {
+      "status": "OBSERVED",
+      "S_ref": 51,
+      "stage_b_detected": 51,
+      "stage_b_detection_probability": 1.0,
+      "stage_b_detection_wilson_95": [
+        0.9299533801014687,
+        1.0
+      ],
+      "stage_c_confirmed": 46,
+      "stage_c_confirmed_tracking_probability": 0.9019607843137255,
+      "stage_c_tracking_wilson_95": [
+        0.7902176531891913,
+        0.9573919268923814
+      ],
+      "hard_pass_claimed": false,
+      "claim_limit": "recording-specific id=10 proxy observability only"
+    },
+    "figure_12": {
+      "status": "DESCRIPTIVE_METRICS_REPORTED",
+      "hard_pass_claimed": false,
+      "position_pair_samples": 7840,
+      "speed_samples": 8141,
+      "absolute_speed_error_mps": {
+        "median": 0.3020213881141718,
+        "p95": 1.6665475368983085,
+        "maximum": 10.996816466030925
+      }
+    },
+    "classification": {
+      "paper_section_v": "DESCRIPTIVE_METRICS_REPORTED",
+      "paper_hard_pass_claimed": false,
+      "project_gate": "NOT_EVALUATED"
+    },
+    "claim_boundary": {
+      "separate_from_sealed_stage_c_engineering_acceptance": true,
+      "id10_is_exhaustive_scene_truth": false,
+      "cybertruck_ground_truth_available": false,
+      "semantic_false_positive_probability": "NOT_OBSERVABLE",
+      "changes_overall_paper_status_to_pass": false
+    }
+  },
   "full_continuous_run2": {
     "role": "independent full-continuous descriptive Section V evidence",
     "artifact_kind": "full_continuous_section_v_offline_evaluation",
-    "artifact_path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run2_f359dd7_full_live_1x_v1/run2_full_continuous_section_v.json",
-    "artifact_sha256": "7be1138913356bbde065832fa6521057db4ed1ffe29b7daf248abe3df9c7dc3d",
-    "artifact_size_bytes": 26779,
+    "artifact_path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run1_run2_125211e_full_live_1x_v1/run2_full_continuous_section_v.json",
+    "artifact_sha256": "9d571b388367e0c58d81d3905b64ffac0762fa75e1dbf24caae7ac16a60196da",
+    "artifact_size_bytes": 26789,
     "monitor": {
-      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run2_f359dd7_full_live_1x_v1/run2_full_monitor.json",
-      "sha256": "49efc7e432c41526a916656aae54621370dc831e6db99db2ad4c47056e3d98f0",
-      "size_bytes": 50013035,
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run1_run2_125211e_full_live_1x_v1/run2_full_monitor.json",
+      "sha256": "7ea2877a9fa3a1c66dae91556d84dd6d83121f2a47d8b48713d5051ce8c389be",
+      "size_bytes": 50033008,
       "completion_classification": "SOURCE_LIMITED_COMPLETE",
       "accepted_complete_online_evidence": true,
-      "repository_head": "f359dd74866503214c49cec550c5730cb2202132",
+      "repository_head": "125211ef52e264a7aa80edde767f20d26405b1ee",
       "start_worktree_clean": true,
       "end_worktree_clean": true
     },
@@ -568,6 +652,7 @@
     "comparison_shortfall_alias_scope": "PROJECT_GATE_DEPRECATED_ALIAS",
     "not_observable_is_not_pass": true,
     "figure_12_descriptive_measurement_is_not_numeric_paper_pass": true,
+    "full_continuous_run1_evidence_included": true,
     "full_continuous_run2_evidence_included": true,
     "full_continuous_recording_specific_75_to_85_m_observation_does_not_supply_semantic_truth": true
   }
