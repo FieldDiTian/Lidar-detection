@@ -169,6 +169,9 @@ COMPONENT_PLUGINS = {
 GROUND_PAIR_DISTANCE_PARAMETER = (
     "segmentation.minimum_ground_pair_distance_m"
 )
+VERTICAL_GROUND_CLEANUP_ENABLED_PARAMETER = (
+    "merge.vertical_ground_cleanup.enabled"
+)
 
 
 @dataclass(frozen=True)
@@ -347,6 +350,16 @@ def parse_non_negative_finite_float(value: str) -> float:
             "value must be a finite, non-negative number"
         )
     return parsed
+
+
+def parse_explicit_bool(value: str) -> bool:
+    """Parse an explicit lowercase ROS boolean without truthy aliases."""
+
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise argparse.ArgumentTypeError("value must be exactly 'true' or 'false'")
 
 
 def parse_positive_finite_float(value: str) -> float:
@@ -2524,6 +2537,7 @@ def _stage_b_launch_command(
     segmentation_config: Mapping[str, Any],
     vehicle_detection_config: Mapping[str, Any] | None = None,
     minimum_ground_pair_distance_m_override: float | None = None,
+    vertical_ground_cleanup_enabled_override: bool | None = None,
 ) -> tuple[str, ...]:
     """Build the exact integrated Stage-A/Stage-B launch invocation."""
 
@@ -2551,6 +2565,19 @@ def _stage_b_launch_command(
             "minimum_ground_pair_distance_m_override:="
             + repr(minimum_ground_pair_distance_m_override)
         )
+    if vertical_ground_cleanup_enabled_override is not None:
+        if not isinstance(vertical_ground_cleanup_enabled_override, bool):
+            raise ValueError(
+                "vertical ground cleanup enabled override must be boolean"
+            )
+        command.append(
+            "vertical_ground_cleanup_enabled_override:="
+            + (
+                "true"
+                if vertical_ground_cleanup_enabled_override
+                else "false"
+            )
+        )
     return tuple(command)
 
 
@@ -2561,6 +2588,7 @@ def _pipeline_launch_command(
     target_tracking_config: Mapping[str, Any],
     execution_mode: str = "standalone",
     minimum_ground_pair_distance_m_override: float | None = None,
+    vertical_ground_cleanup_enabled_override: bool | None = None,
 ) -> tuple[str, ...]:
     """Build the exact A/B or A/B/C launch invocation."""
 
@@ -2573,12 +2601,18 @@ def _pipeline_launch_command(
             segmentation_config,
             vehicle_detection_config,
             minimum_ground_pair_distance_m_override,
+            vertical_ground_cleanup_enabled_override,
         )
     if pipeline != "stage-c":
         raise ValueError(f"unsupported pipeline: {pipeline}")
     if minimum_ground_pair_distance_m_override is not None:
         raise ValueError(
             "minimum ground-pair distance override is available only for "
+            "the standalone Stage-A/Stage-B replay"
+        )
+    if vertical_ground_cleanup_enabled_override is not None:
+        raise ValueError(
+            "vertical ground cleanup enabled override is available only for "
             "the standalone Stage-A/Stage-B replay"
         )
     command = [
@@ -2683,6 +2717,9 @@ def _capture_report(
     minimum_ground_pair_distance_m_override = getattr(
         arguments, "minimum_ground_pair_distance_m_override", None
     )
+    vertical_ground_cleanup_enabled_override = getattr(
+        arguments, "vertical_ground_cleanup_enabled_override", None
+    )
     decoded_read_ahead_queue_size = _validated_decoded_read_ahead_queue_size(
         getattr(
             arguments,
@@ -2690,15 +2727,19 @@ def _capture_report(
             DEFAULT_DECODED_READ_AHEAD_QUEUE_SIZE,
         )
     )
-    stage_a_parameter_overrides = (
-        {}
-        if minimum_ground_pair_distance_m_override is None
-        else {
-            GROUND_PAIR_DISTANCE_PARAMETER: (
-                minimum_ground_pair_distance_m_override
+    stage_a_parameter_overrides = {}
+    if minimum_ground_pair_distance_m_override is not None:
+        stage_a_parameter_overrides[GROUND_PAIR_DISTANCE_PARAMETER] = (
+            minimum_ground_pair_distance_m_override
+        )
+    if vertical_ground_cleanup_enabled_override is not None:
+        if not isinstance(vertical_ground_cleanup_enabled_override, bool):
+            raise ValueError(
+                "vertical ground cleanup enabled override must be boolean"
             )
-        }
-    )
+        stage_a_parameter_overrides[
+            VERTICAL_GROUND_CLEANUP_ENABLED_PARAMETER
+        ] = vertical_ground_cleanup_enabled_override
     report = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "artifact_kind": (
@@ -2741,6 +2782,7 @@ def _capture_report(
                     target_tracking_config,
                     execution_mode,
                     minimum_ground_pair_distance_m_override,
+                    vertical_ground_cleanup_enabled_override,
                 )
             ),
             "parameter_transport": (
@@ -3019,6 +3061,15 @@ def argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--vertical-ground-cleanup-enabled-override",
+        type=parse_explicit_bool,
+        help=(
+            "optional standalone Stage-A/Stage-B audit override for "
+            "merge.vertical_ground_cleanup.enabled; must be exactly true or "
+            "false and leaves the canonical Stage-A parameter file unchanged"
+        ),
+    )
+    parser.add_argument(
         "--stage-b-config",
         type=Path,
         help=(
@@ -3258,6 +3309,11 @@ def run(
                 getattr(
                     arguments,
                     "minimum_ground_pair_distance_m_override",
+                    None,
+                ),
+                getattr(
+                    arguments,
+                    "vertical_ground_cleanup_enabled_override",
                     None,
                 ),
             ),
@@ -3567,6 +3623,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "Stage-A parameters can be hashed"
             )
         if (
+            arguments.vertical_ground_cleanup_enabled_override is not None
+            and arguments.segmentation_config is None
+        ):
+            raise ValueError(
+                "--segmentation-config is required with "
+                "--vertical-ground-cleanup-enabled-override so the canonical "
+                "Stage-A parameters can be hashed"
+            )
+        if (
             arguments.minimum_ground_pair_distance_m_override is not None
             and (
                 arguments.pipeline != "stage-b"
@@ -3575,6 +3640,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         ):
             raise ValueError(
                 "--minimum-ground-pair-distance-m-override is available "
+                "only with --pipeline stage-b --execution-mode standalone"
+            )
+        if (
+            arguments.vertical_ground_cleanup_enabled_override is not None
+            and (
+                arguments.pipeline != "stage-b"
+                or arguments.execution_mode != "standalone"
+            )
+        ):
+            raise ValueError(
+                "--vertical-ground-cleanup-enabled-override is available "
                 "only with --pipeline stage-b --execution-mode standalone"
             )
         vehicle_detection_config = _vehicle_detection_config_provenance(

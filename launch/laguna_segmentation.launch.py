@@ -13,6 +13,9 @@ from launch_ros.substitutions import FindPackageShare
 GROUND_PAIR_DISTANCE_PARAMETER = (
     "segmentation.minimum_ground_pair_distance_m"
 )
+VERTICAL_GROUND_CLEANUP_ENABLED_PARAMETER = (
+    "merge.vertical_ground_cleanup.enabled"
+)
 
 
 def _static_lidar_transform(name, child_frame, xyz, yaw):
@@ -69,8 +72,32 @@ def _ground_pair_override_parameters(value_text):
     ]
 
 
+def _vertical_ground_cleanup_override_parameters(value_text):
+    """Return an opt-in, typed bool mapping applied after the YAML."""
+
+    value = str(value_text)
+    if not value:
+        return []
+    if value not in ("true", "false"):
+        raise ValueError(
+            "vertical_ground_cleanup_enabled_override must be exactly "
+            "'true' or 'false'"
+        )
+    return [
+        {
+            VERTICAL_GROUND_CLEANUP_ENABLED_PARAMETER: ParameterValue(
+                value == "true", value_type=bool
+            )
+        }
+    ]
+
+
 def _segmentation_parameters(
-    context, params_file, use_sim_time, ground_pair_distance_override
+    context,
+    params_file,
+    use_sim_time,
+    ground_pair_distance_override,
+    vertical_ground_cleanup_enabled_override,
 ):
     parameters = [params_file, {"use_sim_time": use_sim_time}]
     parameters.extend(
@@ -78,11 +105,20 @@ def _segmentation_parameters(
             ground_pair_distance_override.perform(context)
         )
     )
+    parameters.extend(
+        _vertical_ground_cleanup_override_parameters(
+            vertical_ground_cleanup_enabled_override.perform(context)
+        )
+    )
     return parameters
 
 
 def _launch_segmentation_node(
-    context, params_file, use_sim_time, ground_pair_distance_override
+    context,
+    params_file,
+    use_sim_time,
+    ground_pair_distance_override,
+    vertical_ground_cleanup_enabled_override,
 ):
     return [
         Node(
@@ -95,6 +131,7 @@ def _launch_segmentation_node(
                 params_file,
                 use_sim_time,
                 ground_pair_distance_override,
+                vertical_ground_cleanup_enabled_override,
             ),
         )
     ]
@@ -105,6 +142,9 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration("use_sim_time")
     ground_pair_distance_override = LaunchConfiguration(
         "minimum_ground_pair_distance_m_override"
+    )
+    vertical_ground_cleanup_enabled_override = LaunchConfiguration(
+        "vertical_ground_cleanup_enabled_override"
     )
 
     return LaunchDescription(
@@ -133,6 +173,14 @@ def generate_launch_description():
                     "distance override; empty preserves params_file"
                 ),
             ),
+            DeclareLaunchArgument(
+                "vertical_ground_cleanup_enabled_override",
+                default_value="",
+                description=(
+                    "Optional exact true/false Stage-A vertical-ground-cleanup "
+                    "override; empty preserves params_file"
+                ),
+            ),
             _static_lidar_transform(
                 "base_to_luminar_front",
                 "luminar_front",
@@ -157,6 +205,7 @@ def generate_launch_description():
                     params_file,
                     use_sim_time,
                     ground_pair_distance_override,
+                    vertical_ground_cleanup_enabled_override,
                 ],
             ),
         ]
