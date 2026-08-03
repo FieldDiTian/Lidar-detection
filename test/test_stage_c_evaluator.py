@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
+import hashlib
 import json
+import math
 import struct
 import sys
 from pathlib import Path
@@ -23,6 +26,7 @@ from evaluate_stage_c_tracking import (
     ContractError,
     DirectSpeedReference,
     DirectSpeedSample,
+    RawObservabilityEvidence,
     Thresholds,
     align_direct_speed_reference,
     argument_parser,
@@ -30,11 +34,18 @@ from evaluate_stage_c_tracking import (
     decode_track_cloud,
     evaluate,
     load_fixture_capture,
+    load_bound_raw_observability,
     main,
+    validate_raw_observability,
     validate_capture,
+    verify_stage_c_capture_binding,
 )
 from run_stage_c_windows import (
+    ARTIFACT_KIND as STAGE_C_CAPTURE_ARTIFACT_KIND,
+    CANONICAL_TOPIC_TYPES,
+    CAPTURE_ROLE_PLAYBACK_RATES,
     DEFAULT_STAGE_B_CONTRACT,
+    DEFAULT_OUTPUT_TOPICS,
     EXPECTED_FRAMES,
     EXPECTED_S_MEAS,
     EXPECTED_S_REF,
@@ -42,7 +53,15 @@ from run_stage_c_windows import (
     EXPECTED_STAGE_B_EVALUATION_RELATIVE_PATH,
     EXPECTED_STAGE_B_MANIFEST_RELATIVE_PATH,
     EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    INPUT_TOPIC,
+    LEGACY_DETECTION_POINT_FIELDS,
+    LEGACY_DETECTION_POINT_STEP,
+    PASS_THROUGH_TOPICS,
+    SCAN_END_DETECTION_POINT_FIELDS,
+    SCAN_END_DETECTION_POINT_STEP,
     STAGE_B_CONTRACT_PROFILES,
+    STAMPED_FRAME_TOPICS,
+    TRACK_POINT_FIELDS as CAPTURE_TRACK_POINT_FIELDS,
 )
 
 
@@ -51,17 +70,15 @@ DIRECT_SPEED_MPS = 12.5
 
 MANIFEST_PATH = ROOT / EXPECTED_STAGE_B_MANIFEST_RELATIVE_PATH
 EVALUATION_PATH = ROOT / EXPECTED_STAGE_B_EVALUATION_RELATIVE_PATH
-pytestmark = pytest.mark.skipif(
-    not (MANIFEST_PATH.is_file() and EVALUATION_PATH.is_file()),
-    reason=(
-        "optional recorded Stage-B evaluator artifacts are absent; "
-        "recorded-data regression tests are opt-in"
-    ),
-)
 
 
 @pytest.fixture(scope="module")
 def stage_b_evaluation() -> dict:
+    if not (MANIFEST_PATH.is_file() and EVALUATION_PATH.is_file()):
+        pytest.skip(
+            "optional recorded Stage-B evaluator artifacts are absent; "
+            "recorded-data regression tests are opt-in"
+        )
     return json.loads(EVALUATION_PATH.read_text(encoding="utf-8"))
 
 
@@ -146,17 +163,427 @@ def ideal_capture(stage_b_evaluation: dict, evidence_kind: str) -> dict:
     }
 
 
+def ideal_raw_observability(
+    stage_b_evaluation: dict,
+    *,
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
+    raw_roi_points: int = 3,
+) -> RawObservabilityEvidence:
+    profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    binding = {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+    raw = {
+        "schema_version": 2,
+        "result_binding": binding,
+        "aggregate": {
+            "S_all": profile.frames,
+            "S_ref": profile.s_ref,
+        },
+        "frames": [
+            {
+                "S_all": True,
+                "S_ref": bool(frame["reference_resolved"]),
+                "S_decoded_complete": bool(frame["reference_resolved"]),
+                "stamp_ns": int(frame["stamp_ns"]),
+                "raw_roi_points": (
+                    raw_roi_points if frame["reference_resolved"] else 0
+                ),
+            }
+            for frame in stage_b_evaluation["frames"]
+        ],
+    }
+    return validate_raw_observability(
+        raw,
+        stage_b_evaluation,
+        contract_name=contract_name,
+        provenance={
+            "evidence_kind": "fixture",
+            "result_binding": binding,
+            "raw_point_threshold": 3,
+        },
+    )
+
+
+def _write_json(path: Path, value: dict) -> Path:
+    path.write_text(
+        json.dumps(value, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _bound_raw_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, dict, Path, Path]:
+    contract_name = "laguna-jul26-run1-blind6-v1"
+    template = STAGE_B_CONTRACT_PROFILES[contract_name]
+    stamps = [
+        1_800_000_000_000_000_000 + ordinal * 50_000_000
+        for ordinal in range(720)
+    ]
+    semantic_hash = hashlib.sha256(
+        "".join(f"{stamp}\n" for stamp in stamps).encode()
+    ).hexdigest()
+    binding = {
+        "aggregate_sha256": "b" * 64,
+        "semantic_stamp_sha256": semantic_hash,
+    }
+    profile = replace(
+        template,
+        aggregate_sha256=binding["aggregate_sha256"],
+        semantic_stamp_sha256=semantic_hash,
+        frames=720,
+        windows=6,
+        frames_per_window=120,
+        forward_gap_resets=5,
+        s_ref=720,
+        s_meas=720,
+        s_ref_by_window=(120,) * 6,
+        s_meas_by_window=(120,) * 6,
+    )
+    monkeypatch.setitem(STAGE_B_CONTRACT_PROFILES, contract_name, profile)
+    evaluation = {
+        "result_binding": binding,
+        "frames": [
+            {
+                "stamp_ns": stamp,
+                "reference_resolved": True,
+                "association": {"matched": True},
+            }
+            for stamp in stamps
+        ],
+    }
+    raw = {
+        "schema_version": 2,
+        "result_binding": binding,
+        "aggregate": {"S_all": 720, "S_ref": 720},
+        "frames": [
+            {
+                "S_all": True,
+                "S_ref": True,
+                "S_decoded_complete": True,
+                "stamp_ns": stamp,
+                "raw_roi_points": 3,
+            }
+            for stamp in stamps
+        ],
+    }
+    raw_path = _write_json(tmp_path / "raw_observability.json", raw)
+    raw_record = {
+        "path": str(raw_path.resolve()),
+        "size_bytes": raw_path.stat().st_size,
+        "sha256": hashlib.sha256(raw_path.read_bytes()).hexdigest(),
+        "result_binding": binding,
+        "frame_count": 720,
+    }
+    handoff = {
+        "schema_version": 2,
+        "artifact_kind": "stage_b_stage_c_profile_handoff",
+        "contract_profile": contract_name,
+        "engineering_checkpoint_passed": True,
+        "result_binding": binding,
+        "result_manifest": {"result_binding": binding},
+        "raw_observable_engineering": {
+            "passed": True,
+            "raw_point_threshold": 3,
+            "eligible": 720,
+            "matched": 720,
+            "recall": 1.0,
+            "eligible_by_window": [120] * 6,
+            "matched_by_window": [120] * 6,
+        },
+        "provenance": {"raw_observability": raw_record},
+    }
+    handoff_path = _write_json(tmp_path / "stage_b_handoff.json", handoff)
+    return contract_name, evaluation, handoff_path, raw_path
+
+
 def evaluate_with_direct_truth(
     stage_b_evaluation: dict,
     capture: dict,
+    *,
+    thresholds: Thresholds = Thresholds(),
+    raw_observability: RawObservabilityEvidence | None = None,
 ) -> dict:
     return evaluate(
         stage_b_evaluation,
         capture,
+        thresholds,
         direct_speed_reference=ideal_direct_speed_reference(
             stage_b_evaluation
         ),
+        raw_observability=(
+            raw_observability
+            if raw_observability is not None
+            else ideal_raw_observability(stage_b_evaluation)
+        ),
     )
+
+
+def test_loads_exact_720_frame_raw_observability_from_bound_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract_name, evaluation, handoff_path, _ = _bound_raw_fixture(
+        tmp_path, monkeypatch
+    )
+
+    evidence = load_bound_raw_observability(
+        handoff_path,
+        evaluation,
+        contract_name=contract_name,
+    )
+
+    assert len(evidence.raw_observable_by_ordinal) == 720
+    assert all(evidence.raw_observable_by_ordinal)
+    assert evidence.provenance["raw_point_threshold"] == 3
+    assert evidence.provenance["raw_observability"]["frame_count"] == 720
+
+
+def test_raw_observability_allows_null_roi_only_without_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract_name = "raw-null-without-reference-fixture-v1"
+    template = STAGE_B_CONTRACT_PROFILES[DEFAULT_STAGE_B_CONTRACT]
+    stamps = [1_000_000_000, 1_100_000_000]
+    semantic_hash = hashlib.sha256(
+        "".join(f"{stamp}\n" for stamp in stamps).encode()
+    ).hexdigest()
+    profile = replace(
+        template,
+        name=contract_name,
+        development_only=False,
+        aggregate_sha256="d" * 64,
+        semantic_stamp_sha256=semantic_hash,
+        frames=2,
+        windows=1,
+        frames_per_window=2,
+        forward_gap_resets=0,
+        s_ref=1,
+        s_meas=1,
+        s_ref_by_window=(1,),
+        s_meas_by_window=(1,),
+    )
+    monkeypatch.setitem(STAGE_B_CONTRACT_PROFILES, contract_name, profile)
+    evaluation = {
+        "frames": [
+            {"stamp_ns": stamps[0], "reference_resolved": True},
+            {"stamp_ns": stamps[1], "reference_resolved": False},
+        ]
+    }
+    binding = {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+    raw = {
+        "schema_version": 2,
+        "result_binding": binding,
+        "aggregate": {"S_all": 2, "S_ref": 1},
+        "frames": [
+            {
+                "S_all": True,
+                "S_ref": True,
+                "S_decoded_complete": True,
+                "stamp_ns": stamps[0],
+                "raw_roi_points": 3,
+            },
+            {
+                "S_all": True,
+                "S_ref": False,
+                "S_decoded_complete": False,
+                "stamp_ns": stamps[1],
+                "raw_roi_points": None,
+            },
+        ],
+    }
+
+    evidence = validate_raw_observability(
+        raw,
+        evaluation,
+        contract_name=contract_name,
+        provenance={"result_binding": binding},
+    )
+    assert evidence.raw_roi_points_by_ordinal == (3, 0)
+    assert evidence.raw_observable_by_ordinal == (True, False)
+
+    raw["frames"][0]["raw_roi_points"] = None
+    with pytest.raises(ContractError, match="raw_roi_points is invalid"):
+        validate_raw_observability(
+            raw,
+            evaluation,
+            contract_name=contract_name,
+            provenance={"result_binding": binding},
+        )
+
+
+def test_bound_raw_observability_rejects_handoff_result_binding_tamper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract_name, evaluation, handoff_path, _ = _bound_raw_fixture(
+        tmp_path, monkeypatch
+    )
+    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    handoff["result_binding"]["aggregate_sha256"] = "0" * 64
+    _write_json(handoff_path, handoff)
+
+    with pytest.raises(ContractError, match="handoff status/profile/binding"):
+        load_bound_raw_observability(
+            handoff_path,
+            evaluation,
+            contract_name=contract_name,
+        )
+
+
+def test_bound_raw_observability_rejects_stamp_order_tamper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract_name, evaluation, handoff_path, raw_path = _bound_raw_fixture(
+        tmp_path, monkeypatch
+    )
+    raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    raw["frames"][10], raw["frames"][11] = (
+        raw["frames"][11],
+        raw["frames"][10],
+    )
+    _write_json(raw_path, raw)
+    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    record = handoff["provenance"]["raw_observability"]
+    record["size_bytes"] = raw_path.stat().st_size
+    record["sha256"] = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    _write_json(handoff_path, handoff)
+
+    with pytest.raises(ContractError, match="stamps/order differ"):
+        load_bound_raw_observability(
+            handoff_path,
+            evaluation,
+            contract_name=contract_name,
+        )
+
+
+def test_bound_raw_observability_rejects_raw_result_binding_tamper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract_name, evaluation, handoff_path, raw_path = _bound_raw_fixture(
+        tmp_path, monkeypatch
+    )
+    raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    raw["result_binding"]["aggregate_sha256"] = "0" * 64
+    _write_json(raw_path, raw)
+    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    record = handoff["provenance"]["raw_observability"]
+    record["size_bytes"] = raw_path.stat().st_size
+    record["sha256"] = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    _write_json(handoff_path, handoff)
+
+    with pytest.raises(ContractError, match="result binding differs"):
+        load_bound_raw_observability(
+            handoff_path,
+            evaluation,
+            contract_name=contract_name,
+        )
+
+
+def test_raw_observable_low_stability_is_an_engineering_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract_name = "raw-stability-fixture-v1"
+    template = STAGE_B_CONTRACT_PROFILES[DEFAULT_STAGE_B_CONTRACT]
+    stamps = [2_000_000_000 + ordinal * 50_000_000 for ordinal in range(40)]
+    semantic_hash = hashlib.sha256(
+        "".join(f"{stamp}\n" for stamp in stamps).encode()
+    ).hexdigest()
+    profile = replace(
+        template,
+        name=contract_name,
+        development_only=False,
+        aggregate_sha256="c" * 64,
+        semantic_stamp_sha256=semantic_hash,
+        frames=40,
+        windows=1,
+        frames_per_window=40,
+        forward_gap_resets=0,
+        s_ref=40,
+        s_meas=39,
+        s_ref_by_window=(40,),
+        s_meas_by_window=(39,),
+    )
+    monkeypatch.setitem(STAGE_B_CONTRACT_PROFILES, contract_name, profile)
+    binding = {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+    frames = []
+    for ordinal, stamp in enumerate(stamps):
+        matched = ordinal != 39
+        frames.append(
+            {
+                "stamp_ns": stamp,
+                "reference_resolved": True,
+                "target": {
+                    "map_x_m": float(ordinal),
+                    "map_y_m": 0.0,
+                    "x_m": float(ordinal),
+                    "y_m": 0.0,
+                },
+                "association": (
+                    {
+                        "matched": True,
+                        "map_error_x_m": 0.1,
+                        "map_error_y_m": 0.1,
+                        "error_x_m": 0.1,
+                        "error_y_m": 0.1,
+                        "map_position_error_m": math.sqrt(0.02),
+                    }
+                    if matched
+                    else {"matched": False}
+                ),
+            }
+        )
+    stage_b = {
+        "result_binding": binding,
+        "frames": frames,
+        "acceptance": {"failures": []},
+    }
+    capture = ideal_capture(stage_b, "rosbag")
+    for ordinal in range(10, 26):
+        capture["frames"][ordinal]["tracks"] = []
+    raw = ideal_raw_observability(stage_b, contract_name=contract_name)
+
+    report = evaluate(
+        stage_b,
+        capture,
+        Thresholds(minimum_paired_scans=1, minimum_speed_scans=1),
+        direct_speed_reference=ideal_direct_speed_reference(stage_b),
+        raw_observability=raw,
+        contract_name=contract_name,
+    )
+
+    stability = report["raw_observable_stability"]
+    assert stability["total"]["eligible"] == 40
+    assert stability["total"]["tracked"] == 24
+    assert stability["total"]["recall"] == pytest.approx(0.6)
+    assert stability["total"]["post_cold_start"] == {
+        "eligible": 35,
+        "tracked": 19,
+        "recall": pytest.approx(19 / 35),
+    }
+    assert stability["windows"][0][
+        "longest_consecutive_raw_observable_missed_run_after_first_track_frames"
+    ] == 16
+    failures = report["acceptance"]["engineering_failures"]
+    assert "raw_observable_post_cold_start_recall" in failures
+    assert (
+        "raw_observable_longest_missed_run_after_first_track_frames"
+        in failures
+    )
+    assert report["accepted"] is False
+    assert report["scan_sets"]["S_ref"]["scans"] == 40
+    assert report["scan_sets"]["S_track"]["scans"] == 24
+    assert report["association"]["tracking_probability"] == pytest.approx(0.6)
+    assert "tracking_probability" in report["acceptance"][
+        "comparison_check_names"
+    ]
 
 
 def test_ideal_real_capture_passes_engineering_but_carries_shortfall(
@@ -257,6 +684,11 @@ def test_development_evaluation_is_marked_and_never_formally_accepted(
     contract_name: str,
 ) -> None:
     profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    if (
+        profile.evaluation_relative_path is None
+        or not (ROOT / profile.evaluation_relative_path).is_file()
+    ):
+        pytest.skip(f"optional {contract_name} evaluator artifact is absent")
     stage_b_evaluation = json.loads(
         (ROOT / profile.evaluation_relative_path).read_text(encoding="utf-8")
     )
@@ -382,6 +814,7 @@ def test_moving_speed_diagnostics_use_direct_offline_gt_thresholds(
             stage_b_evaluation,
             speed_mps=3.0,
         ),
+        raw_observability=ideal_raw_observability(stage_b_evaluation),
     )
 
     cohorts = report["stratified_diagnostics"][
@@ -427,6 +860,7 @@ def test_missing_direct_truth_fails_closed(
         evaluate(
             stage_b_evaluation,
             ideal_capture(stage_b_evaluation, "rosbag"),
+            raw_observability=ideal_raw_observability(stage_b_evaluation),
         )
 
 
@@ -440,6 +874,7 @@ def test_reference_fixture_cannot_produce_accepted_evaluation(
             stage_b_evaluation,
             evidence_kind="fixture",
         ),
+        raw_observability=ideal_raw_observability(stage_b_evaluation),
     )
     assert report["accepted"] is False
     assert report["evidence_status"] == "REFERENCE_NOT_ROSBAG"
@@ -744,6 +1179,392 @@ def test_json_loader_forces_fixture_even_if_claimed_rosbag(
     assert loaded["source_bag"] is None
 
 
+def _formal_capture_binding_fixture(
+    tmp_path: Path,
+    *,
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
+) -> tuple[Path, dict, dict, dict, dict]:
+    profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    evidence_scope = (
+        "DEVELOPMENT_ONLY"
+        if profile.development_only
+        else "SEALED_ACCEPTANCE_INPUT"
+    )
+    stage_b_bag = (tmp_path / "stage_b_input").resolve()
+    track_bag = (tmp_path / "stage_c_output").resolve()
+    binding = {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+    stage_b_files = [
+        {
+            "relative_path": "metadata.yaml",
+            "size_bytes": 11,
+            "sha256": "1" * 64,
+        },
+        {
+            "relative_path": "stage_b_0.mcap",
+            "size_bytes": 29,
+            "sha256": "2" * 64,
+        },
+    ]
+    canonical_stage_b_files = hashlib.sha256(
+        json.dumps(
+            stage_b_files, sort_keys=True, separators=(",", ":")
+        ).encode()
+    ).hexdigest()
+    stage_b_manifest = {
+        "result_binding": dict(binding),
+        "result_bag": {
+            "path": str(stage_b_bag),
+            "aggregate_sha256": profile.aggregate_sha256,
+            "file_count": len(stage_b_files),
+            "total_size_bytes": 40,
+            "files": copy.deepcopy(stage_b_files),
+        },
+    }
+    windows = [
+        {
+            "index": index,
+            "start_stamp_ns": index * 10_000 + 1,
+            "end_stamp_ns": index * 10_000 + profile.frames_per_window,
+            "frame_count": profile.frames_per_window,
+            "S_ref": profile.s_ref_by_window[index],
+            "S_meas": profile.s_meas_by_window[index],
+        }
+        for index in range(profile.windows)
+    ]
+    stage_b_contract = {
+        "result_binding": dict(binding),
+        "sets": {
+            "S_all": profile.frames,
+            "S_ref": profile.s_ref,
+            "S_meas": profile.s_meas,
+        },
+        "windows": windows,
+        "forward_gap_ns": [9_000] * profile.forward_gap_resets,
+    }
+    topic_counts = {
+        topic: profile.frames
+        for topic in (
+            INPUT_TOPIC,
+            *PASS_THROUGH_TOPICS,
+            *DEFAULT_OUTPUT_TOPICS,
+        )
+    }
+    topic_counts["/clock"] = 1234
+    detection_fields = (
+        SCAN_END_DETECTION_POINT_FIELDS
+        if profile.temporal_contract == "scan-end-offset-v1"
+        else LEGACY_DETECTION_POINT_FIELDS
+    )
+    detection_step = (
+        SCAN_END_DETECTION_POINT_STEP
+        if profile.temporal_contract == "scan-end-offset-v1"
+        else LEGACY_DETECTION_POINT_STEP
+    )
+    detection_schema = {
+        "frame_id": "base_link",
+        "point_step": detection_step,
+        "fields": [list(field) for field in detection_fields],
+    }
+    if profile.temporal_contract == "scan-end-offset-v1":
+        detection_schema["temporal_contract"] = profile.temporal_contract
+    track_schema = {
+        "frame_id": "map",
+        "point_step": TRACK_POINT_STEP,
+        "fields": [list(field) for field in CAPTURE_TRACK_POINT_FIELDS],
+    }
+    output_identity = {
+        "path": str(track_bag),
+        "files": [
+            {
+                "path": "metadata.yaml",
+                "size_bytes": 13,
+                "sha256": "3" * 64,
+            },
+            {
+                "path": "stage_c_0.mcap",
+                "size_bytes": 31,
+                "sha256": "4" * 64,
+            },
+        ],
+        "aggregate_sha256": "5" * 64,
+        "total_size_bytes": 44,
+    }
+    capture = {
+        "schema_version": 1,
+        "artifact_kind": STAGE_C_CAPTURE_ARTIFACT_KIND,
+        "execution_status": "CAPTURE_COMPLETE",
+        "capture_completed": True,
+        "capture_role": "formal_evaluation",
+        "contract_profile": profile.name,
+        "evidence_scope": evidence_scope,
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
+        "accepted_for_evaluation": not profile.development_only,
+        "stage_c_accepted": False,
+        "input": {
+            "stage_b_bag": str(stage_b_bag),
+            "result_binding": dict(binding),
+            "verified_bag_identity": {
+                "path": str(stage_b_bag),
+                "file_count": len(stage_b_files),
+                "total_size_bytes": 40,
+                "files": copy.deepcopy(stage_b_files),
+                "canonical_manifest_sha256": canonical_stage_b_files,
+                "hash_kind": "full-file SHA-256",
+                "matches_accepted_manifest": True,
+                "accepted_aggregate_sha256": profile.aggregate_sha256,
+            },
+            "frame_topic": INPUT_TOPIC,
+            "pass_through_topics": list(PASS_THROUGH_TOPICS),
+            "temporal_contract": profile.temporal_contract,
+        },
+        "expected": {
+            "frames": profile.frames,
+            "windows": profile.windows,
+            "frames_per_window": profile.frames_per_window,
+            "forward_gap_resets": profile.forward_gap_resets,
+            "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+            "stage_b_temporal_contract": profile.temporal_contract,
+            "output_topics": list(DEFAULT_OUTPUT_TOPICS),
+            "repetitions": 1,
+            "capture_frames": profile.frames,
+        },
+        "frozen_sets": stage_b_contract["sets"],
+        "windows": windows,
+        "forward_gap_ns": stage_b_contract["forward_gap_ns"],
+        "execution": {
+            "repetitions": 1,
+            "playback_rate": CAPTURE_ROLE_PLAYBACK_RATES[
+                "formal_evaluation"
+            ],
+            "player_delay_s": 2.0,
+        },
+        "replay_contract": {
+            "capture_role": "formal_evaluation",
+            "playback_rate": CAPTURE_ROLE_PLAYBACK_RATES[
+                "formal_evaluation"
+            ],
+            "repetitions": 1,
+            "player_delay_s": 2.0,
+            "expected_frames_per_repetition": profile.frames,
+            "expected_capture_frames": profile.frames,
+        },
+        "topic_counts": topic_counts,
+        "content_contract": {
+            "validated": True,
+            "validated_before_output_bag_identity": True,
+            "contract_profile": profile.name,
+            "temporal_contract": profile.temporal_contract,
+            "evidence_scope": evidence_scope,
+            "canonical_scope": "synchronous_1_to_1_tracking_outputs",
+            "excluded_engineering_smoke_topics": [
+                "/lidar_detection/primary_track_available",
+                "/lidar_detection/tracked_vehicles_prediction",
+            ],
+            "topic_types": dict(sorted(CANONICAL_TOPIC_TYPES.items())),
+            "topic_counts": dict(sorted(topic_counts.items())),
+            "stamped_frame_topics": list(STAMPED_FRAME_TOPICS),
+            "stamped_sequences_equal": True,
+            "semantic_epoch_sha256": [profile.semantic_stamp_sha256],
+            "clock_backward_jumps": 0,
+            "pointcloud_schemas": {
+                INPUT_TOPIC: detection_schema,
+                DEFAULT_OUTPUT_TOPICS[0]: track_schema,
+                DEFAULT_OUTPUT_TOPICS[1]: track_schema,
+            },
+            "primary_disabled_contract": {
+                "primary_speed_all_nan": True,
+                "diagnostic_frames": profile.frames,
+                "primary_selection": "disabled",
+                "primary_available": False,
+                "primary_output_frames": 0,
+                "primary_truth_assisted": False,
+            },
+        },
+        "output_bag": str(track_bag),
+        "output_bag_identity": output_identity,
+    }
+    return (
+        track_bag,
+        capture,
+        stage_b_manifest,
+        stage_b_contract,
+        output_identity,
+    )
+
+
+def test_formal_capture_binding_accepts_distinct_stage_c_output_bag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (
+        track_bag,
+        capture,
+        stage_b_manifest,
+        stage_b_contract,
+        output_identity,
+    ) = _formal_capture_binding_fixture(tmp_path)
+    observed_paths: list[Path] = []
+
+    def identify(path: Path) -> dict:
+        observed_paths.append(path)
+        return output_identity
+
+    monkeypatch.setattr(evaluator_module, "bag_identity", identify)
+    result = verify_stage_c_capture_binding(
+        track_bag,
+        capture,
+        stage_b_manifest,
+        stage_b_contract,
+    )
+
+    assert track_bag != Path(capture["input"]["stage_b_bag"])
+    assert observed_paths == [track_bag]
+    assert result["validated"] is True
+    assert result["stage_b_result_binding"] == stage_b_contract[
+        "result_binding"
+    ]
+    assert result["output_bag_identity"] == output_identity
+
+
+def test_development_scan_end_capture_uses_same_fail_closed_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract_name = "laguna-jul26-run2-range100-dev-v1"
+    if contract_name not in STAGE_B_CONTRACT_PROFILES:
+        pytest.skip("run2 Stage-B development profile is not registered")
+    (
+        track_bag,
+        capture,
+        stage_b_manifest,
+        stage_b_contract,
+        output_identity,
+    ) = _formal_capture_binding_fixture(
+        tmp_path,
+        contract_name=contract_name,
+    )
+    monkeypatch.setattr(
+        evaluator_module, "bag_identity", lambda path: output_identity
+    )
+
+    result = verify_stage_c_capture_binding(
+        track_bag,
+        capture,
+        stage_b_manifest,
+        stage_b_contract,
+        contract_name=contract_name,
+    )
+
+    assert result["validated"] is True
+    assert result["contract_profile"] == contract_name
+    assert capture["accepted_for_evaluation"] is False
+    assert capture["content_contract"]["pointcloud_schemas"][INPUT_TOPIC][
+        "temporal_contract"
+    ] == "scan-end-offset-v1"
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    (
+        ("incomplete", "schema/status/profile"),
+        ("profile", "schema/status/profile"),
+        ("content", "content contract"),
+        ("stage_b_binding", "Stage-B result binding"),
+        ("stage_b_files", "verified files"),
+        ("output_path", "differs from capture output_bag"),
+    ),
+)
+def test_formal_capture_binding_rejects_manifest_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+    message: str,
+) -> None:
+    (
+        track_bag,
+        capture,
+        stage_b_manifest,
+        stage_b_contract,
+        output_identity,
+    ) = _formal_capture_binding_fixture(tmp_path)
+    if tamper == "incomplete":
+        capture["capture_completed"] = False
+    elif tamper == "profile":
+        capture["contract_profile"] = "other-profile"
+    elif tamper == "content":
+        capture["content_contract"]["validated"] = False
+    elif tamper == "stage_b_binding":
+        capture["input"]["result_binding"]["aggregate_sha256"] = "0" * 64
+    elif tamper == "stage_b_files":
+        capture["input"]["verified_bag_identity"]["files"][0][
+            "sha256"
+        ] = "0" * 64
+    elif tamper == "output_path":
+        capture["output_bag"] = str(tmp_path / "different_output")
+    monkeypatch.setattr(
+        evaluator_module, "bag_identity", lambda path: output_identity
+    )
+
+    with pytest.raises(ContractError, match=message):
+        verify_stage_c_capture_binding(
+            track_bag,
+            capture,
+            stage_b_manifest,
+            stage_b_contract,
+        )
+
+
+def test_formal_capture_binding_rejects_live_track_bag_identity_tamper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (
+        track_bag,
+        capture,
+        stage_b_manifest,
+        stage_b_contract,
+        output_identity,
+    ) = _formal_capture_binding_fixture(tmp_path)
+    changed_identity = copy.deepcopy(output_identity)
+    changed_identity["files"][1]["sha256"] = "0" * 64
+    monkeypatch.setattr(
+        evaluator_module, "bag_identity", lambda path: changed_identity
+    )
+
+    with pytest.raises(ContractError, match="live Stage-C track bag identity"):
+        verify_stage_c_capture_binding(
+            track_bag,
+            capture,
+            stage_b_manifest,
+            stage_b_contract,
+        )
+
+
+def test_formal_capture_binding_rejects_noncanonical_track_topic(
+    tmp_path: Path,
+) -> None:
+    (
+        track_bag,
+        capture,
+        stage_b_manifest,
+        stage_b_contract,
+        _,
+    ) = _formal_capture_binding_fixture(tmp_path)
+
+    with pytest.raises(ContractError, match="requires canonical topics"):
+        verify_stage_c_capture_binding(
+            track_bag,
+            capture,
+            stage_b_manifest,
+            stage_b_contract,
+            track_topic="/other/tracks",
+        )
+
+
 def test_cli_requires_explicit_reference_bag_and_topic(
     tmp_path: Path,
 ) -> None:
@@ -773,6 +1594,52 @@ def test_cli_requires_explicit_reference_bag_and_topic(
         ]
     )
     assert parsed.reference_topic == "/perception/tracked_objects"
+    assert parsed.capture_manifest is None
+    assert parsed.minimum_raw_observable_post_cold_start_recall == 0.75
+    assert parsed.maximum_raw_observable_missed_run_frames == 10
+    assert parsed.minimum_raw_observable_window_scans == 30
+
+
+def test_cli_requires_capture_manifest_only_for_real_track_bag(
+    tmp_path: Path,
+) -> None:
+    common = [
+        "--stage-b-manifest",
+        str(tmp_path / "stage_b_manifest.json"),
+        "--stage-b-evaluation",
+        str(tmp_path / "stage_b_evaluation.json"),
+        "--reference-bag",
+        str(tmp_path / "reference.mcap"),
+        "--reference-topic",
+        "/perception/tracked_objects",
+        "--output",
+        str(tmp_path / "evaluation.json"),
+    ]
+    assert main(
+        [
+            *common,
+            "--track-bag",
+            str(tmp_path / "tracks"),
+        ]
+    ) == 1
+    assert main(
+        [
+            *common,
+            "--track-capture-json",
+            str(tmp_path / "fixture.json"),
+            "--capture-manifest",
+            str(tmp_path / "capture.json"),
+        ]
+    ) == 1
+
+    parsed_fixture = argument_parser().parse_args(
+        [
+            *common,
+            "--track-capture-json",
+            str(tmp_path / "fixture.json"),
+        ]
+    )
+    assert parsed_fixture.capture_manifest is None
 
 
 def test_cli_fixture_emits_report_but_returns_not_accepted(
@@ -793,12 +1660,19 @@ def test_cli_fixture_emits_report_but_returns_not_accepted(
             stage_b_evaluation
         ),
     )
+    monkeypatch.setattr(
+        evaluator_module,
+        "load_bound_raw_observability",
+        lambda *args, **kwargs: ideal_raw_observability(stage_b_evaluation),
+    )
     code = main(
         [
             "--stage-b-manifest",
             str(MANIFEST_PATH),
             "--stage-b-evaluation",
             str(EVALUATION_PATH),
+            "--stage-b-handoff",
+            str(tmp_path / "stage_b_handoff.json"),
             "--track-capture-json",
             str(capture_path),
             "--reference-bag",
@@ -831,6 +1705,13 @@ def test_development_cli_emits_only_development_evidence(
     contract_name: str,
 ) -> None:
     profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    if (
+        profile.manifest_relative_path is None
+        or profile.evaluation_relative_path is None
+        or not (ROOT / profile.manifest_relative_path).is_file()
+        or not (ROOT / profile.evaluation_relative_path).is_file()
+    ):
+        pytest.skip(f"optional {contract_name} evaluator artifacts are absent")
     stage_b_evaluation = json.loads(
         (ROOT / profile.evaluation_relative_path).read_text(encoding="utf-8")
     )
@@ -878,6 +1759,9 @@ def test_velocity_thresholds_are_project_gates_not_paper_values() -> None:
     thresholds = Thresholds()
     assert thresholds.maximum_median_absolute_speed_error_mps == 1.5
     assert thresholds.maximum_p95_absolute_speed_error_mps == 3.0
+    assert thresholds.minimum_raw_observable_post_cold_start_recall == 0.75
+    assert thresholds.maximum_raw_observable_missed_run_frames == 10
+    assert thresholds.minimum_raw_observable_window_scans == 30
 
 
 def _track_cloud(

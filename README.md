@@ -88,32 +88,33 @@ The final 2026-07-31 backend results, phased commit record, known limits, and
 workspace cleanup manifest are in the
 [final project outcome](docs/final_outcome_and_cleanup_20260731.md).
 
-Current cross-dataset cycle status: **Stage A is committed at `31b0019`; Stage
-B run_1 + run_2 engineering acceptance has passed and is ready for its required
-phase commit; Stage C has not yet been accepted for this cycle.** Stage B used
-the original information MCAP and existing decoded three-LiDAR MCAP
-concurrently, produced 600/600 complete outputs on each dataset, and passed
-the dual-record pose, latency, replay-time, wire, provenance, and test gates.
-Its unchanged all-`S_ref` comparison remains `COMPARISON_SHORTFALL`, so the
-next permitted work is a fresh Stage C tracking/velocity cycle. Historical
-checkpoints `bf61bd1` and `b9694fc` remain evidence for the earlier Stage A
-only. See the [Stage A](docs/stage_a_acceptance.md),
-[Stage B](docs/stage_b_acceptance.md), and historical
+Current cross-dataset cycle status: **Stage A is committed at `31b0019`, Stage
+B is committed at `7970654`, and Stage C run_1 + run_2 engineering acceptance
+has passed.** The final Stage C cohort contains six frozen 12-second windows
+and 720/720 complete outputs per recording, plus exact slow-rate and four-epoch
+loop replays. Both datasets have zero feasible consecutive ID switches and zero
+fragmentations. The shared tracker yields position medians of `0.712/0.663 m`
+and speed-error medians of `0.667/0.155 m/s` on run_1/run_2. The all-`S_ref`
+paper comparison remains `COMPARISON_SHORTFALL`, mainly because the difficult
+rear windows have almost no raw target returns. See the
+[Stage A](docs/stage_a_acceptance.md),
+[Stage B](docs/stage_b_acceptance.md), and current
 [Stage C](docs/stage_c_acceptance.md) records.
 
-The historical Stage C checkpoint adds separate truth-free low-latency Foxglove topics
+The earlier Stage C checkpoint adds separate truth-free low-latency Foxglove topics
 that show a first-hit tentative position and suppress coasting ghosts without
 changing the paper-aligned confirmed stream. The saved layout, exact v9 demo
 bag, real bridge subscriptions, advancing ROS clock, exact bag-bound marker
 payloads, and Foxglove Desktop canvases were independently verified. See the
 [Foxglove acceptance record](docs/foxglove_acceptance.md).
 
-The prior A+B+C Section V comparison remains recorded as the historical
-`COMPARISON_SHORTFALL`: raw confirmed tracking probability was `0.6446`
-versus Stage B's `0.6667`, and measured A+B+C mean was `26.0874 ms` versus the
-paper's approximately `26 ms`. It must be recomputed after the current Stage B
-commit and a fresh Stage C acceptance; it is not part of the current Stage B
-engineering verdict.
+The current A+B+C Section V comparison remains `COMPARISON_SHORTFALL`. run_1
+has `1.727 m` position P95 and `30.14 ms` pipeline mean; run_2 has `1.688 m`
+position P95 and `27.18 ms` pipeline mean. Both retain the paper's `Mc=6`
+confirmation delay and report all raw-unobservable reference frames instead of
+hiding them behind the engineering observability denominator. The Laguna-only
+one-sided sparse-update covariance never lowers R below the paper value and
+does not remove any detection from association.
 
 ## Foxglove A/B/C replay
 

@@ -19,24 +19,23 @@ from generate_stage_c_tested_source import (
 )
 from run_stage_c_windows import (
     CAPTURE_ROLE_REPETITIONS,
+    DEFAULT_STAGE_B_CONTRACT,
     DEFAULT_OUTPUT_TOPICS,
-    EXPECTED_FORWARD_GAP_RESETS,
-    EXPECTED_FRAMES,
-    EXPECTED_FRAMES_PER_WINDOW,
-    EXPECTED_S_MEAS,
-    EXPECTED_S_REF,
-    EXPECTED_STAGE_B_AGGREGATE_SHA256,
-    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
-    EXPECTED_WINDOWS,
+    STAGE_B_CONTRACT_PROFILES,
     ContractError,
+    StageBContractProfile,
+    stage_b_contract_profile,
 )
 
 
 SCHEMA_VERSION = 1
 REPORT_KIND = "stage_c_compact_acceptance_summary"
+# Backward-compatible public alias for callers that build the legacy default
+# fixtures. Acceptance checks below always use the explicitly resolved profile.
+_DEFAULT_PROFILE = stage_b_contract_profile(DEFAULT_STAGE_B_CONTRACT)
 EXPECTED_BINDING = {
-    "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
-    "semantic_stamp_sha256": EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    "aggregate_sha256": _DEFAULT_PROFILE.aggregate_sha256,
+    "semantic_stamp_sha256": _DEFAULT_PROFILE.semantic_stamp_sha256,
 }
 EXPECTED_LOOP_EPOCHS = CAPTURE_ROLE_REPETITIONS[
     "replay_time_loop_audit"
@@ -105,8 +104,44 @@ def _binding(value: Any, label: str) -> dict[str, Any]:
     }
 
 
-def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
+def _profile_binding(profile: StageBContractProfile) -> dict[str, str]:
+    return {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+
+
+def _profile_scan_sets(profile: StageBContractProfile) -> dict[str, int]:
+    return {
+        "S_all": profile.frames,
+        "S_ref": profile.s_ref,
+        "S_meas": profile.s_meas,
+    }
+
+
+def _check_profile_scope(
+    artifact: Mapping[str, Any],
+    *,
+    label: str,
+    profile: StageBContractProfile,
+) -> list[str]:
     failures: list[str] = []
+    if artifact.get("contract_profile") != profile.name:
+        failures.append(f"{label}_contract_profile")
+    if (
+        artifact.get("development_only") is not profile.development_only
+        or artifact.get("formal_acceptance_eligible")
+        is not (not profile.development_only)
+    ):
+        failures.append(f"{label}_contract_scope")
+    return failures
+
+
+def _check_stage_b(
+    stage_b: Mapping[str, Any], profile: StageBContractProfile
+) -> list[str]:
+    failures: list[str] = []
+    expected_binding = _profile_binding(profile)
     if stage_b.get("schema_version") != 2:
         failures.append("stage_b_schema")
     if stage_b.get("stage") != "B - Vehicle Detection and Pose Estimation":
@@ -115,6 +150,19 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
         failures.append("stage_b_engineering_checkpoint")
     if stage_b.get("commit_allowed") is not True:
         failures.append("stage_b_commit")
+    if stage_b.get("artifact_kind") == "stage_b_stage_c_profile_handoff":
+        if (
+            stage_b.get("contract_profile") != profile.name
+            or stage_b.get("development_only") is not False
+            or stage_b.get("formal_acceptance_eligible") is not True
+            or stage_b.get("result_binding") != expected_binding
+        ):
+            failures.append("stage_b_profile_handoff")
+        if _mapping(
+            stage_b.get("raw_observable_engineering") or {},
+            "stage_b.raw_observable_engineering",
+        ).get("passed") is not True:
+            failures.append("stage_b_raw_observable_engineering")
 
     capture = _mapping(
         stage_b.get("capture_report") or {}, "stage_b.capture_report"
@@ -131,7 +179,7 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
     capture_windows = capture.get("windows")
     if (
         not isinstance(capture_windows, list)
-        or len(capture_windows) != EXPECTED_WINDOWS
+        or len(capture_windows) != profile.windows
     ):
         failures.append("stage_b_capture_windows")
 
@@ -149,7 +197,7 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
     if _binding(
         result_manifest.get("result_binding") or {},
         "stage_b.result_binding",
-    ) != EXPECTED_BINDING:
+    ) != expected_binding:
         failures.append("stage_b_result_binding")
 
     result_bag = _mapping(
@@ -157,8 +205,7 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
         "stage_b.result_bag",
     )
     if (
-        result_bag.get("aggregate_sha256")
-        != EXPECTED_STAGE_B_AGGREGATE_SHA256
+        result_bag.get("aggregate_sha256") != profile.aggregate_sha256
         or not str(result_bag.get("path", ""))
     ):
         failures.append("stage_b_result_bag_identity")
@@ -173,13 +220,11 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
     )
     expected_semantic = {
         "accepted": True,
-        "frame_count": EXPECTED_FRAMES,
-        "expected_frame_count": EXPECTED_FRAMES,
-        "expected_window_count": EXPECTED_WINDOWS,
-        "expected_frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
-        "semantic_stamp_sha256": (
-            EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-        ),
+        "frame_count": profile.frames,
+        "expected_frame_count": profile.frames,
+        "expected_window_count": profile.windows,
+        "expected_frames_per_window": profile.frames_per_window,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
     }
     if any(
         semantic.get(key) != expected
@@ -189,10 +234,10 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
     semantic_windows = semantic.get("windows")
     if (
         not isinstance(semantic_windows, list)
-        or len(semantic_windows) != EXPECTED_WINDOWS
+        or len(semantic_windows) != profile.windows
         or any(
             not isinstance(window, Mapping)
-            or window.get("frame_count") != EXPECTED_FRAMES_PER_WINDOW
+            or window.get("frame_count") != profile.frames_per_window
             for window in semantic_windows
         )
     ):
@@ -203,7 +248,7 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
     ):
         counts = _mapping(counts_value or {}, f"stage_b.{label}.counts")
         if any(
-            counts.get(topic) != EXPECTED_FRAMES
+            counts.get(topic) != profile.frames
             for topic in (
                 "/lidar_detection/vehicle_detections",
                 "/lidar_detection/segmentation_latency_ms",
@@ -215,8 +260,13 @@ def _check_stage_b(stage_b: Mapping[str, Any]) -> list[str]:
     return failures
 
 
-def _check_capture(capture: Mapping[str, Any]) -> list[str]:
-    failures: list[str] = []
+def _check_capture(
+    capture: Mapping[str, Any], profile: StageBContractProfile
+) -> list[str]:
+    failures = _check_profile_scope(
+        capture, label="capture", profile=profile
+    )
+    expected_binding = _profile_binding(profile)
     if capture.get("schema_version") != 1:
         failures.append("capture_schema")
     if capture.get("artifact_kind") != (
@@ -246,20 +296,25 @@ def _check_capture(capture: Mapping[str, Any]) -> list[str]:
     ):
         failures.append("capture_runtime_binding")
     input_value = _mapping(capture.get("input") or {}, "capture.input")
-    if _binding(input_value.get("result_binding"), "capture binding") != (
-        EXPECTED_BINDING
+    if (
+        _binding(input_value.get("result_binding"), "capture binding")
+        != expected_binding
     ):
         failures.append("capture_result_binding")
+    if input_value.get("temporal_contract") != profile.temporal_contract:
+        failures.append("capture_temporal_contract")
     expected = _mapping(capture.get("expected") or {}, "capture.expected")
     if (
-        int(expected.get("frames", -1)) != EXPECTED_FRAMES
-        or int(expected.get("windows", -1)) != EXPECTED_WINDOWS
+        int(expected.get("frames", -1)) != profile.frames
+        or int(expected.get("windows", -1)) != profile.windows
         or int(expected.get("frames_per_window", -1))
-        != EXPECTED_FRAMES_PER_WINDOW
+        != profile.frames_per_window
         or int(expected.get("forward_gap_resets", -1))
-        != EXPECTED_FORWARD_GAP_RESETS
+        != profile.forward_gap_resets
         or expected.get("semantic_stamp_sha256")
-        != EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+        != profile.semantic_stamp_sha256
+        or expected.get("stage_b_temporal_contract")
+        != profile.temporal_contract
         or tuple(expected.get("output_topics") or ())
         != DEFAULT_OUTPUT_TOPICS
     ):
@@ -273,23 +328,24 @@ def _check_capture(capture: Mapping[str, Any]) -> list[str]:
         *DEFAULT_OUTPUT_TOPICS,
     )
     if any(
-        int(counts.get(topic, -1)) != EXPECTED_FRAMES
+        int(counts.get(topic, -1)) != profile.frames
         for topic in required
     ):
         failures.append("capture_topic_accounting")
     if int(counts.get("/clock", 0)) <= 0:
         failures.append("capture_clock_missing")
-    if capture.get("frozen_sets") != {
-        "S_all": EXPECTED_FRAMES,
-        "S_ref": EXPECTED_S_REF,
-        "S_meas": EXPECTED_S_MEAS,
-    }:
+    if capture.get("frozen_sets") != _profile_scan_sets(profile):
         failures.append("capture_frozen_scan_sets")
     return failures
 
 
-def _check_evaluation(evaluation: Mapping[str, Any]) -> list[str]:
-    failures: list[str] = []
+def _check_evaluation(
+    evaluation: Mapping[str, Any], profile: StageBContractProfile
+) -> list[str]:
+    failures = _check_profile_scope(
+        evaluation, label="evaluation", profile=profile
+    )
+    expected_binding = _profile_binding(profile)
     if (
         evaluation.get("schema_version") != 1
         or evaluation.get("artifact_kind") != "stage_c_tracking_evaluation"
@@ -299,19 +355,23 @@ def _check_evaluation(evaluation: Mapping[str, Any]) -> list[str]:
         failures.append("evaluation_real_rosbag_missing")
     if _binding(
         evaluation.get("result_binding"), "evaluation binding"
-    ) != EXPECTED_BINDING:
+    ) != expected_binding:
         failures.append("evaluation_result_binding")
     scan_sets = _mapping(evaluation.get("scan_sets") or {}, "scan_sets")
     observed_sets = {
         name: int(_mapping(scan_sets.get(name) or {}, name).get("scans", -1))
         for name in ("S_all", "S_ref", "S_meas")
     }
-    if observed_sets != {
-        "S_all": EXPECTED_FRAMES,
-        "S_ref": EXPECTED_S_REF,
-        "S_meas": EXPECTED_S_MEAS,
-    }:
+    if observed_sets != _profile_scan_sets(profile):
         failures.append("evaluation_scan_sets")
+    paper_alignment = _mapping(
+        evaluation.get("paper_alignment") or {}, "paper_alignment"
+    )
+    if (
+        paper_alignment.get("stage_b_temporal_contract")
+        != profile.temporal_contract
+    ):
+        failures.append("evaluation_temporal_contract")
     semantic = _mapping(
         _mapping(evaluation.get("open_world") or {}, "open_world").get(
             "semantic_false_positive_probability"
@@ -347,7 +407,9 @@ def _check_evaluation(evaluation: Mapping[str, Any]) -> list[str]:
     return failures
 
 
-def _check_replay(replay: Mapping[str, Any] | None) -> list[str]:
+def _check_replay(
+    replay: Mapping[str, Any] | None, profile: StageBContractProfile
+) -> list[str]:
     if replay is None:
         return ["replay_time_audit_missing"]
     failures: list[str] = []
@@ -358,8 +420,9 @@ def _check_replay(replay: Mapping[str, Any] | None) -> list[str]:
         failures.append("replay_time_schema_or_kind")
     if replay.get("evidence_status") != "ROSBAG_AUDITED":
         failures.append("replay_time_real_rosbag_missing")
-    if _binding(replay.get("result_binding"), "replay binding") != (
-        EXPECTED_BINDING
+    if (
+        _binding(replay.get("result_binding"), "replay binding")
+        != _profile_binding(profile)
     ):
         failures.append("replay_time_result_binding")
     formal = _mapping(replay.get("formal") or {}, "replay.formal")
@@ -367,16 +430,16 @@ def _check_replay(replay: Mapping[str, Any] | None) -> list[str]:
         "track_semantic_sequence_sha256"
     )
     if (
-        int(formal.get("frame_count", -1)) != EXPECTED_FRAMES
+        int(formal.get("frame_count", -1)) != profile.frames
         or int(formal.get("forward_gap_resets_final", -1))
-        != EXPECTED_FORWARD_GAP_RESETS
+        != profile.forward_gap_resets
         or not isinstance(formal_semantic_sha256, str)
         or len(formal_semantic_sha256) != 64
     ):
         failures.append("replay_time_formal_reset_contract")
     slow = _mapping(replay.get("slow") or {}, "replay.slow")
     if not (
-        int(slow.get("frame_count", -1)) == EXPECTED_FRAMES
+        int(slow.get("frame_count", -1)) == profile.frames
         and slow.get("semantically_equal") is True
         and slow.get("track_ids_equal") is True
         and slow.get("full_track_payloads_equal") is True
@@ -387,17 +450,17 @@ def _check_replay(replay: Mapping[str, Any] | None) -> list[str]:
         failures.append("replay_time_slow_full_semantics")
     loop = _mapping(replay.get("loop") or {}, "replay.loop")
     expected_loop_forward_resets = (
-        EXPECTED_LOOP_EPOCHS * EXPECTED_FORWARD_GAP_RESETS
+        EXPECTED_LOOP_EPOCHS * profile.forward_gap_resets
     )
     expected_backward_resets = EXPECTED_LOOP_EPOCHS - 1
     if not (
         int(loop.get("frame_count", -1))
-        == EXPECTED_FRAMES * EXPECTED_LOOP_EPOCHS
+        == profile.frames * EXPECTED_LOOP_EPOCHS
         and int(loop.get("epoch_count", -1)) == EXPECTED_LOOP_EPOCHS
         and loop.get("epoch_lengths")
-        == [EXPECTED_FRAMES] * EXPECTED_LOOP_EPOCHS
+        == [profile.frames] * EXPECTED_LOOP_EPOCHS
         and loop.get("epoch_forward_gap_counts")
-        == [EXPECTED_FORWARD_GAP_RESETS] * EXPECTED_LOOP_EPOCHS
+        == [profile.forward_gap_resets] * EXPECTED_LOOP_EPOCHS
         and int(loop.get("forward_gap_resets_final", -1))
         == expected_loop_forward_resets
         and int(loop.get("backward_time_resets_final", -1))
@@ -407,8 +470,7 @@ def _check_replay(replay: Mapping[str, Any] | None) -> list[str]:
         and loop.get("epoch_reconfirmed")
         == [True] * EXPECTED_LOOP_EPOCHS
         and loop.get("epoch_stamp_sha256")
-        == [EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256]
-        * EXPECTED_LOOP_EPOCHS
+        == [profile.semantic_stamp_sha256] * EXPECTED_LOOP_EPOCHS
         and loop.get("epoch_track_semantic_sequence_sha256")
         == [formal_semantic_sha256] * EXPECTED_LOOP_EPOCHS
     ):
@@ -552,14 +614,21 @@ def assess(
     replay: Mapping[str, Any] | None,
     tested_source: Mapping[str, Any] | None = None,
     tested_source_live_failures: Sequence[str] = (),
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
 ) -> dict[str, Any]:
     """Return a compact, non-self-certifying Stage-C verdict."""
 
+    profile = stage_b_contract_profile(contract_name)
     evidence_failures = [
-        *_check_stage_b(stage_b),
-        *_check_capture(capture),
-        *_check_evaluation(evaluation),
-        *_check_replay(replay),
+        *(
+            ["contract_profile_not_formal_acceptance_eligible"]
+            if profile.development_only
+            else []
+        ),
+        *_check_stage_b(stage_b, profile),
+        *_check_capture(capture, profile),
+        *_check_evaluation(evaluation, profile),
+        *_check_replay(replay, profile),
         *_check_cross_evidence(capture, evaluation, replay),
         *_check_tested_source(
             tested_source,
@@ -629,14 +698,17 @@ def assess(
             final_pipeline_acceptance_passed
         ),
         "comparison_shortfalls": comparison_shortfalls,
-        "result_binding": EXPECTED_BINDING,
+        "contract_profile": profile.name,
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
+        "result_binding": _profile_binding(profile),
         "source_identity": tested_source,
         "formal_capture": {
             "bag": capture.get("output_bag"),
-            "frames": EXPECTED_FRAMES,
-            "windows": EXPECTED_WINDOWS,
-            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
-            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
+            "frames": profile.frames,
+            "windows": profile.windows,
+            "frames_per_window": profile.frames_per_window,
+            "forward_gap_resets": profile.forward_gap_resets,
         },
         "scan_sets": evaluation.get("scan_sets"),
         "tracking_metrics": {
@@ -666,6 +738,15 @@ def argument_parser() -> argparse.ArgumentParser:
     repository = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", type=Path, default=repository)
+    parser.add_argument(
+        "--contract",
+        choices=tuple(sorted(STAGE_B_CONTRACT_PROFILES)),
+        default=DEFAULT_STAGE_B_CONTRACT,
+        help=(
+            "exact Stage-B cohort; capture and evaluation must bind the same "
+            "profile, and development profiles cannot pass formal acceptance"
+        ),
+    )
     parser.add_argument("--stage-b-acceptance", type=Path, required=True)
     parser.add_argument("--capture-manifest", type=Path, required=True)
     parser.add_argument("--evaluation", type=Path, required=True)
@@ -701,6 +782,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             replay,
             tested_source,
             tested_source_live_failures=live_failures,
+            contract_name=arguments.contract,
         )
     except (ContractError, KeyError, OSError, TypeError, ValueError) as error:
         print(f"Stage-C acceptance failed: {error}", file=sys.stderr)
@@ -714,6 +796,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps(
             {
                 "output": str(arguments.output.resolve()),
+                "contract_profile": report["contract_profile"],
                 "engineering_verdict": report["engineering_verdict"],
                 "commit_allowed": report["commit_allowed"],
                 "section_v_verdict": report["section_v_verdict"],

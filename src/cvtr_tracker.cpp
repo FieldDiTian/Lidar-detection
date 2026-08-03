@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -255,6 +256,40 @@ void CvtrTracker::validate_config() const {
     throw std::invalid_argument(
         "bootstrap time, residual, and speed parameters are invalid");
   }
+  if (config_.provisional_association_minimum_samples < 3U ||
+      config_.provisional_association_minimum_samples >=
+          config_.bootstrap_minimum_samples ||
+      !finite_positive(config_.provisional_association_minimum_span_s) ||
+      config_.provisional_association_minimum_span_s >
+          config_.bootstrap_maximum_sample_age_s ||
+      !finite_positive(
+          config_.provisional_association_maximum_sample_gap_s) ||
+      config_.provisional_association_maximum_sample_gap_s >
+          config_.bootstrap_maximum_sample_gap_s ||
+      !finite_positive(config_.provisional_association_minimum_speed_mps) ||
+      config_.provisional_association_minimum_speed_mps >
+          config_.bootstrap_maximum_speed_mps ||
+      !finite_positive(
+          config_.provisional_association_maximum_model_residual_m) ||
+      (config_.provisional_association_enabled &&
+       config_.bootstrap_maximum_model_residual_m > 0.0 &&
+       config_.provisional_association_maximum_model_residual_m >
+           config_.bootstrap_maximum_model_residual_m) ||
+      config_.provisional_association_required_consecutive_fits == 0U ||
+      config_
+              .provisional_association_strong_geometry_minimum_point_count ==
+          0U ||
+      !finite_positive(
+          config_
+              .provisional_association_strong_geometry_minimum_observed_area_m2) ||
+      !finite_positive(
+          config_
+              .provisional_association_strong_geometry_minimum_observed_span_m)) {
+    throw std::invalid_argument(
+        "provisional-association sample, time, residual, speed, fit, and "
+        "geometry thresholds must be finite, positive, and remain below the "
+        "formal bootstrap bounds");
+  }
 }
 
 void CvtrTracker::validate_measurement(
@@ -452,6 +487,26 @@ bool CvtrTracker::is_strong_geometry_support(
                  .canonical_reportability_strong_geometry_minimum_observed_span_m;
 }
 
+bool CvtrTracker::is_provisional_strong_geometry_support(
+    const CvtrMeasurement &measurement) const {
+  if (static_cast<std::size_t>(measurement.point_count) <
+      config_
+          .provisional_association_strong_geometry_minimum_point_count) {
+    return false;
+  }
+  const double observed_area_m2 =
+      measurement.observed_length_m * measurement.observed_width_m;
+  const double observed_span_m =
+      std::max(measurement.observed_length_m, measurement.observed_width_m);
+  return std::isfinite(observed_area_m2) &&
+         observed_area_m2 >=
+             config_
+                 .provisional_association_strong_geometry_minimum_observed_area_m2 &&
+         observed_span_m >=
+             config_
+                 .provisional_association_strong_geometry_minimum_observed_span_m;
+}
+
 std::optional<double>
 CvtrTracker::reportability_motion_fit_speed(const Track &track) const {
   std::vector<const Track::ReportabilityObservation *> samples;
@@ -596,9 +651,195 @@ void CvtrTracker::update_reportability(
   }
 }
 
+void CvtrTracker::update_provisional_association_motion(
+    Track &track) const {
+  auto invalidate = [&track]() {
+    track.provisional_association_motion =
+        Track::ProvisionalAssociationMotion{};
+  };
+  if (!config_.provisional_association_enabled ||
+      track.kinematics_initialized ||
+      track.lifecycle != TrackLifecycle::kTentative) {
+    invalidate();
+    return;
+  }
+
+  // Only the latest uninterrupted suffix of vehicle-scale observations is
+  // eligible. A weak fragment therefore cannot borrow old strong geometry to
+  // produce a provisional velocity.
+  const auto &history = track.initialization_samples;
+  auto first = history.end();
+  while (first != history.begin()) {
+    const auto previous = std::prev(first);
+    if (!previous->strong_geometry_support) {
+      break;
+    }
+    first = previous;
+  }
+  const auto sample_count =
+      static_cast<std::size_t>(std::distance(first, history.end()));
+  if (sample_count < config_.provisional_association_minimum_samples) {
+    invalidate();
+    return;
+  }
+
+  const auto &front = *first;
+  const auto &back = history.back();
+  const double span_s = seconds_from_nanoseconds(elapsed_nanoseconds(
+      front.stamp_ns, back.stamp_ns,
+      "provisional association sample span"));
+  if (span_s < config_.provisional_association_minimum_span_s) {
+    invalidate();
+    return;
+  }
+  for (auto current = std::next(first); current != history.end(); ++current) {
+    const auto previous = std::prev(current);
+    const double gap_s = seconds_from_nanoseconds(elapsed_nanoseconds(
+        previous->stamp_ns, current->stamp_ns,
+        "provisional association sample gap"));
+    if (gap_s > config_.provisional_association_maximum_sample_gap_s) {
+      invalidate();
+      return;
+    }
+  }
+
+  std::vector<double> x_slopes;
+  std::vector<double> y_slopes;
+  const std::size_t pair_count = sample_count * (sample_count - 1U) / 2U;
+  x_slopes.reserve(pair_count);
+  y_slopes.reserve(pair_count);
+  for (auto left = first; left != history.end(); ++left) {
+    for (auto right = std::next(left); right != history.end(); ++right) {
+      const double dt_s = seconds_from_nanoseconds(elapsed_nanoseconds(
+          left->stamp_ns, right->stamp_ns,
+          "provisional association pair time"));
+      if (dt_s < config_.bootstrap_minimum_dt_s) {
+        continue;
+      }
+      x_slopes.push_back((right->x - left->x) / dt_s);
+      y_slopes.push_back((right->y - left->y) / dt_s);
+    }
+  }
+  if (x_slopes.empty()) {
+    invalidate();
+    return;
+  }
+
+  const double velocity_x = median(std::move(x_slopes));
+  const double velocity_y = median(std::move(y_slopes));
+  const auto reference_stamp_ns = back.stamp_ns;
+  std::vector<double> x_intercepts;
+  std::vector<double> y_intercepts;
+  x_intercepts.reserve(sample_count);
+  y_intercepts.reserve(sample_count);
+  for (auto sample = first; sample != history.end(); ++sample) {
+    const double relative_time_s = -seconds_from_nanoseconds(
+        elapsed_nanoseconds(sample->stamp_ns, reference_stamp_ns,
+                            "provisional association reference time"));
+    x_intercepts.push_back(sample->x - velocity_x * relative_time_s);
+    y_intercepts.push_back(sample->y - velocity_y * relative_time_s);
+  }
+  const double reference_x = median(std::move(x_intercepts));
+  const double reference_y = median(std::move(y_intercepts));
+
+  for (auto sample = first; sample != history.end(); ++sample) {
+    const double relative_time_s = -seconds_from_nanoseconds(
+        elapsed_nanoseconds(sample->stamp_ns, reference_stamp_ns,
+                            "provisional association residual time"));
+    const double residual_x =
+        sample->x - (reference_x + velocity_x * relative_time_s);
+    const double residual_y =
+        sample->y - (reference_y + velocity_y * relative_time_s);
+    if (std::hypot(residual_x, residual_y) >
+        config_.provisional_association_maximum_model_residual_m) {
+      invalidate();
+      return;
+    }
+    const double residual_nis =
+        residual_x * residual_x /
+            config_.measurement_noise_diagonal[0U] +
+        residual_y * residual_y /
+            config_.measurement_noise_diagonal[1U];
+    if (!std::isfinite(residual_nis) ||
+        residual_nis > config_.mahalanobis_gate_squared) {
+      invalidate();
+      return;
+    }
+  }
+
+  const double speed_mps = std::hypot(velocity_x, velocity_y);
+  if (!std::isfinite(speed_mps) ||
+      speed_mps < config_.provisional_association_minimum_speed_mps ||
+      speed_mps > config_.bootstrap_maximum_speed_mps) {
+    invalidate();
+    return;
+  }
+
+  const bool distinct_fit =
+      reference_stamp_ns !=
+      track.provisional_association_motion.reference_stamp_ns;
+  const std::size_t previous_valid_fits =
+      track.provisional_association_motion.consecutive_valid_fits;
+  const std::size_t consecutive_valid_fits =
+      distinct_fit && previous_valid_fits <
+              config_.provisional_association_required_consecutive_fits
+          ? previous_valid_fits + 1U
+          : previous_valid_fits;
+  track.provisional_association_motion =
+      Track::ProvisionalAssociationMotion{
+          consecutive_valid_fits >=
+              config_.provisional_association_required_consecutive_fits,
+          reference_stamp_ns,
+          reference_x,
+          reference_y,
+          velocity_x,
+          velocity_y,
+          consecutive_valid_fits};
+}
+
+bool CvtrTracker::apply_provisional_association_prediction(
+    const Track &source, const CvtrMeasurement &measurement,
+    std::int64_t stamp_ns, Track &predicted) const {
+  const auto &motion = source.provisional_association_motion;
+  if (!config_.provisional_association_enabled ||
+      source.kinematics_initialized ||
+      source.lifecycle != TrackLifecycle::kTentative || !motion.valid ||
+      !is_provisional_strong_geometry_support(measurement) ||
+      stamp_ns < motion.reference_stamp_ns) {
+    return false;
+  }
+  const double age_s = seconds_from_nanoseconds(elapsed_nanoseconds(
+      motion.reference_stamp_ns, stamp_ns,
+      "provisional association prediction age"));
+  if (age_s > config_.provisional_association_maximum_sample_gap_s) {
+    return false;
+  }
+  const double x = motion.reference_x + motion.velocity_x * age_s;
+  const double y = motion.reference_y + motion.velocity_y * age_s;
+  if (!std::isfinite(x) || !std::isfinite(y)) {
+    return false;
+  }
+  // The history residual cap must also bound the next measurement admitted by
+  // this rescue path.  The fixed paper R=[5,5] and a tentative track's broad
+  // covariance can otherwise make a several-metre splash Mahalanobis-feasible
+  // even though it is inconsistent with the provisional constant-velocity
+  // model.  Keep the configured boundary inclusive.
+  if (std::hypot(measurement.x - x, measurement.y - y) >
+      config_.provisional_association_maximum_model_residual_m) {
+    return false;
+  }
+  // Keep the normally predicted covariance unchanged. The provisional path
+  // may lower d2 by moving the scoring mean, but it never shrinks covariance
+  // or injects a fitted covariance into the official filter.
+  predicted.state(0) = x;
+  predicted.state(1) = y;
+  return true;
+}
+
 void CvtrTracker::update_track(Track &track,
                                const CvtrMeasurement &measurement,
-                               double squared_innovation) const {
+                               double squared_innovation,
+                               bool provisional_association_used) const {
   if (!track.kinematics_initialized) {
     auto &samples = track.initialization_samples;
     if (!samples.empty()) {
@@ -607,11 +848,14 @@ void CvtrTracker::update_track(Track &track,
                               "CVTR bootstrap sample time"));
       if (sample_gap > config_.bootstrap_maximum_sample_gap_s) {
         samples.clear();
+        track.provisional_association_motion =
+            Track::ProvisionalAssociationMotion{};
       }
     }
 
     const Track::InitializationSample sample{
-        track.stamp_ns, measurement.x, measurement.y};
+        track.stamp_ns, measurement.x, measurement.y,
+        is_provisional_strong_geometry_support(measurement)};
     if (!samples.empty() &&
         sample.stamp_ns == samples.back().stamp_ns) {
       samples.back() = sample;
@@ -630,9 +874,21 @@ void CvtrTracker::update_track(Track &track,
     }
 
     if (try_initialize_kinematics(track)) {
+      track.provisional_association_motion =
+          Track::ProvisionalAssociationMotion{};
       track.source_index = measurement.source_index;
       track.innovation_squared = squared_innovation;
       return;
+    }
+    if (provisional_association_used) {
+      // A rescued edge may contribute to the formal five-sample bootstrap,
+      // but it cannot recursively arm another provisional rescue. The next
+      // association must be feasible under the official CVTR mean before a
+      // new provisional fit can become active.
+      track.provisional_association_motion =
+          Track::ProvisionalAssociationMotion{};
+    } else {
+      update_provisional_association_motion(track);
     }
   }
 
@@ -833,7 +1089,8 @@ CvtrTracker::Track CvtrTracker::make_track(
   track.association_history.push_back(true);
   track.initialization_samples.push_back(
       Track::InitializationSample{
-          stamp_ns, measurement.x, measurement.y});
+          stamp_ns, measurement.x, measurement.y,
+          is_provisional_strong_geometry_support(measurement)});
   track.age_iterations = 1U;
   track.total_hits = 1U;
   track.associated_this_iteration = true;
@@ -1003,6 +1260,8 @@ CvtrStepStats CvtrTracker::step_nanoseconds(
       track_count, std::vector<double>(measurement_count, 0.0));
   std::vector<std::vector<bool>> feasible(
       track_count, std::vector<bool>(measurement_count, false));
+  std::vector<std::vector<bool>> provisional_edge(
+      track_count, std::vector<bool>(measurement_count, false));
   // Normalize feasible and dummy costs by the configured gate.  This makes
   // the Hungarian sentinel independent of the public gate magnitude and
   // guarantees that an infeasible edge can never become cheaper than an
@@ -1010,23 +1269,76 @@ CvtrStepStats CvtrTracker::step_nanoseconds(
   const double invalid_assignment_cost =
       2.0 * static_cast<double>(matrix_size) + 1.0;
 
+  // Freeze the complete official feasibility graph before admitting any
+  // provisional rescue. A provisional edge is allowed only when both its
+  // track row and measurement column have no official feasible edge. This
+  // prevents a provisional edge from stealing a valid measurement or
+  // perturbing the official-feasible subgraph. Ties inside the isolated
+  // provisional-only subgraph remain ordinary Munkres ties.
+  std::vector<std::vector<AssociationMetrics>> official_metrics(
+      track_count,
+      std::vector<AssociationMetrics>(measurement_count));
+  std::vector<bool> track_has_official_feasible(track_count, false);
+  std::vector<bool> measurement_has_official_feasible(measurement_count,
+                                                       false);
   for (std::size_t track_index = 0U; track_index < track_count;
        ++track_index) {
+    const auto &source = tracks_[track_index];
     for (std::size_t measurement_index = 0U;
          measurement_index < measurement_count; ++measurement_index) {
-      // Pair prediction needs only the filter state. Avoid copying bounded
-      // M/N and bootstrap histories for every edge in the O(T*M) cost matrix.
-      const auto &source = tracks_[track_index];
       Track predicted;
       predicted.stamp_ns = source.stamp_ns;
       predicted.state = source.state;
       predicted.covariance = source.covariance;
       predict_track(predicted, measurement_stamps[measurement_index]);
       const auto metrics =
-          association_metrics(predicted,
-                              measurements[measurement_index]);
+          association_metrics(predicted, measurements[measurement_index]);
+      official_metrics[track_index][measurement_index] = metrics;
+      innovations[track_index][measurement_index] =
+          metrics.squared_mahalanobis_distance;
+      if (metrics.squared_mahalanobis_distance <=
+          config_.mahalanobis_gate_squared) {
+        track_has_official_feasible[track_index] = true;
+        measurement_has_official_feasible[measurement_index] = true;
+      }
+    }
+  }
+
+  for (std::size_t track_index = 0U; track_index < track_count;
+       ++track_index) {
+    bool provisional_track_used = false;
+    const auto &source = tracks_[track_index];
+    for (std::size_t measurement_index = 0U;
+         measurement_index < measurement_count; ++measurement_index) {
+      auto metrics = official_metrics[track_index][measurement_index];
+      // A provisional mean is a whole-track fail-closed rescue path. If this
+      // track has any official candidate, or this measurement is feasible for
+      // any other track, no provisional edge may enter the same GNN matrix.
+      if (!track_has_official_feasible[track_index] &&
+          !measurement_has_official_feasible[measurement_index] &&
+          metrics.squared_mahalanobis_distance >
+              config_.mahalanobis_gate_squared) {
+        Track predicted;
+        predicted.stamp_ns = source.stamp_ns;
+        predicted.state = source.state;
+        predicted.covariance = source.covariance;
+        predict_track(predicted, measurement_stamps[measurement_index]);
+        Track provisional = predicted;
+        if (apply_provisional_association_prediction(
+                source, measurements[measurement_index],
+                measurement_stamps[measurement_index], provisional)) {
+          const auto provisional_metrics = association_metrics(
+              provisional, measurements[measurement_index]);
+          if (provisional_metrics.squared_mahalanobis_distance <
+              metrics.squared_mahalanobis_distance) {
+            metrics = provisional_metrics;
+            provisional_edge[track_index][measurement_index] = true;
+            provisional_track_used = true;
+            ++stats.provisional_association_pairs;
+          }
+        }
+      }
       const double distance = metrics.squared_mahalanobis_distance;
-      innovations[track_index][measurement_index] = distance;
       if (distance <= config_.mahalanobis_gate_squared) {
         feasible[track_index][measurement_index] = true;
         const double cost = normalized_association_cost(
@@ -1041,6 +1353,9 @@ CvtrStepStats CvtrTracker::step_nanoseconds(
         costs[track_index][measurement_index] =
             invalid_assignment_cost;
       }
+    }
+    if (provisional_track_used) {
+      ++stats.provisional_association_tracks;
     }
     for (std::size_t dummy = measurement_count;
          dummy < matrix_size; ++dummy) {
@@ -1068,6 +1383,9 @@ CvtrStepStats CvtrTracker::step_nanoseconds(
         feasible[track_index][measurement_index]) {
       matched_measurements[track_index] = measurement_index;
       measurement_used[measurement_index] = true;
+      if (provisional_edge[track_index][measurement_index]) {
+        ++stats.provisional_associations;
+      }
       ++stats.associations;
     }
   }
@@ -1082,7 +1400,8 @@ CvtrStepStats CvtrTracker::step_nanoseconds(
           *matched_measurements[track_index];
       predict_track(track, measurement_stamps[measurement_index]);
       update_track(track, measurements[measurement_index],
-                   innovations[track_index][measurement_index]);
+                   innovations[track_index][measurement_index],
+                   provisional_edge[track_index][measurement_index]);
       update_reportability(track, measurement_stamps[measurement_index],
                            &measurements[measurement_index]);
       predict_track(track, stamp_ns);
@@ -1090,6 +1409,8 @@ CvtrStepStats CvtrTracker::step_nanoseconds(
       track.consecutive_misses = 0U;
     } else {
       predict_track(track, stamp_ns);
+      track.provisional_association_motion =
+          Track::ProvisionalAssociationMotion{};
       update_reportability(track, stamp_ns, nullptr);
       ++track.consecutive_misses;
     }
@@ -1183,6 +1504,10 @@ CvtrTrackEstimate CvtrTracker::make_estimate(const Track &track) const {
   estimate.history_size = track.association_history.size();
   estimate.consecutive_misses = track.consecutive_misses;
   estimate.kinematics_initialized = track.kinematics_initialized;
+  estimate.provisional_association_active =
+      track.provisional_association_motion.valid;
+  estimate.provisional_association_consecutive_fits =
+      track.provisional_association_motion.consecutive_valid_fits;
   estimate.associated_this_iteration =
       track.associated_this_iteration;
   estimate.source_index = track.source_index;

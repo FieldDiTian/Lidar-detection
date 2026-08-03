@@ -1,7 +1,8 @@
 {
-  "schema_version": 2,
-  "report_kind": "stage_c_compact_acceptance_summary",
+  "schema_version": 6,
+  "report_kind": "stage_c_dual_dataset_blind6_compact_acceptance_summary",
   "stage": "C - Target Tracking",
+  "cycle": "Laguna jul_26(chasing) run_1 + run_2 frozen-cohort v2",
   "engineering_verdict": "PASS",
   "engineering_checkpoint_passed": true,
   "engineering_accepted": true,
@@ -10,15 +11,27 @@
   "section_v_verdict": "COMPARISON_SHORTFALL",
   "section_v_reproduced": false,
   "final_pipeline_acceptance_passed": false,
-  "comparison_shortfalls": [
-    "tracking_probability"
-  ],
+  "comparison_shortfalls": {
+    "laguna_jul26_run1": [
+      "tracking_probability"
+    ],
+    "laguna_jul26_run2": [
+      "tracking_probability"
+    ]
+  },
   "verdict_contract": {
     "stage_c_commit_requires": "observable Stage C engineering and evidence checks PASS",
     "comparison_shortfalls_block_engineering": false,
     "comparison_thresholds_are_project_not_paper_values": true,
     "comparison_shortfall_is_not_relabelled_as_pass": true,
     "not_observable_is_not_pass": true
+  },
+  "validation_scope": {
+    "window_blind": false,
+    "dataset_blind": false,
+    "explanation": "The six windows per recording form an immutable semantic cohort, but v2 tuning and A/B selection used this same cohort. The v2 result is therefore a source/runtime/artifact-bound cross-record engineering regression, not held-out window or dataset generalization. The inherited blind6 text in contract profiles and paths is a historical identifier only.",
+    "run2_raw_mcap_available_and_used": true,
+    "run4_status": "DATA_AVAILABLE_BUT_NO_INDEPENDENTLY_VALIDATED_DECODED_THREE_LIDAR_BAG"
   },
   "paper_alignment": {
     "stage_a": "3D points represented by reversible 2D range/elevation/label images",
@@ -37,224 +50,326 @@
     "body_heading_is_not_course": true,
     "online_truth_used": false,
     "association": "Mahalanobis GNN with Hungarian/Munkres",
+    "association_support_metadata": "MAP_XY_ONLY",
     "laguna_gate_squared": 5.991464547107979,
+    "process_noise_diagonal": [
+      0.005,
+      0.005,
+      0.5,
+      0.005,
+      0.0005
+    ],
+    "paper_measurement_noise_diagonal": [
+      5.0,
+      5.0
+    ],
     "lifecycle": "M/N = 20/6/5",
     "point_count_update_noise": {
       "project_extension": true,
-      "formula": "R_update = R_paper * clamp(20 / point_count, 0.2, 4.0)",
+      "enabled": true,
+      "formula": "R_update = R_paper * clamp(20 / point_count, 1.0, 4.0)",
       "association_uses_unscaled_paper_R": true,
       "bootstrap_uses_unscaled_paper_R": true,
-      "minimum_point_classifier": false
+      "minimum_update_covariance_is_paper_R": true,
+      "dense_measurements_never_receive_lower_than_paper_R": true,
+      "minimum_point_classifier": false,
+      "all_positive_point_counts_association_eligible": true
+    },
+    "provisional_association": {
+      "implemented_for_guarded_ablation": true,
+      "production_enabled": false,
+      "production_selection_possible": false,
+      "provisional_state_published_or_serialized": false
     }
   },
-  "inputs": {
-    "stage_b_bag": "stage_b_artifacts/stage_b_prod_sealed5_v1",
-    "stage_b_aggregate_sha256": "209cbbeb195c4674f5d3dfa17568fbfbc96d2c85a46b7c7140028ccb18b79096",
-    "semantic_stamp_sha256": "9418d29d6de3f4d2a13a2d734cc046e7f9af6471601afc841d3e50327e523f1c",
-    "fixed_map": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
-    "decoder_reimplemented_here": false,
-    "perception_ws_reused": true,
+  "runtime_contract": {
+    "upstream_stage_b_raw_information_and_decoded_lidar_opened_concurrently": true,
+    "stage_c_isolated_acceptance_input": "content-bound immutable Stage B result bag",
+    "result_bag_used_as_isolated_stage_c_acceptance_input": true,
+    "result_bag_used_as_live_pipeline_input": false,
+    "full_continuous_online_abc_replay_is_separate_next_gate": true,
+    "perception_ws_decoder_reused": true,
     "race_common_extrinsics_reused": true,
-    "target_reference": {
-      "source_topic": "/transponder/in",
-      "converted_topic": "/perception/tracked_objects",
-      "car_id": 10,
-      "known_untracked_observation_vehicle": "Tesla Cybertruck",
-      "scene_model": "open_world",
-      "used_online": false
+    "fixed_map": "/media/roar/data1/rosbags/Laguna/maps/laguna26_master_consistent.pcd",
+    "fixed_map_sha256": "6d038d9fe1e99c1ae1f838ce4f1811b6ea8545682c22e22a02c76b47ceac1ea9",
+    "temporal_contract": "scan-end-offset-v1",
+    "online_ground_truth_used": false,
+    "online_transponder_used": false,
+    "target_count_cap": false,
+    "front_rear_target_quota": false,
+    "cybertruck_ground_truth_available": false,
+    "semantic_false_positive_rate_available": false
+  },
+  "shared_runtime_binding": {
+    "base_commit": "7970654fb3f64e0b6f9c49bc83cbc8bd1f9845a2",
+    "git_head_contract": "PRE_COMMIT_PROVENANCE_SOURCE_HASHES_AUTHORITATIVE",
+    "source_files": 62,
+    "compiled_source_files": 31,
+    "source_manifest_sha256": "ae51eb8502a51e1e8cd5c01583e724396bd5e56ef981f2a2c9e6a1b448c2d1ed",
+    "compiled_manifest_sha256": "f807f8b93064a2eb8469e9513c08ef4fff2c6d0b5bd86e153c4201590850bd64",
+    "runtime_binding_sha256": "62e340fe0f93134a1697cd1aedaa109657df628c65961c27fac47f2847936e4b",
+    "tracker_binary_sha256": "3927393e6cd82f91b0bbce8043181b205c54b5ceca9513b4c53f2c57d841ef73",
+    "tracker_config_sha256": "1fc57d5d0896229aa42108f95b87437a0d7d17081071342b54365c45123983b8",
+    "point_count_measurement_noise_enabled": true,
+    "point_count_reference_count": 20,
+    "point_count_minimum_scale": 1.0,
+    "point_count_maximum_scale": 4.0,
+    "association_and_bootstrap_use_paper_fixed_R": true,
+    "minimum_update_covariance_is_paper_R": true,
+    "bootstrap_maximum_model_residual_m": 2.0,
+    "provisional_association_enabled": false
+  },
+  "source_identity": {
+    "base_commit": "7970654fb3f64e0b6f9c49bc83cbc8bd1f9845a2",
+    "git_head_contract": "PRE_COMMIT_PROVENANCE_SOURCE_HASHES_AUTHORITATIVE",
+    "source_file_count": 62,
+    "compiled_source_file_count": 31,
+    "source_manifest_sha256": "ae51eb8502a51e1e8cd5c01583e724396bd5e56ef981f2a2c9e6a1b448c2d1ed",
+    "compiled_source_manifest_sha256": "f807f8b93064a2eb8469e9513c08ef4fff2c6d0b5bd86e153c4201590850bd64",
+    "binary_sha256": "3927393e6cd82f91b0bbce8043181b205c54b5ceca9513b4c53f2c57d841ef73",
+    "config_sha256": "1fc57d5d0896229aa42108f95b87437a0d7d17081071342b54365c45123983b8",
+    "tested_source_manifest_sha256": "04b070b6bd40f85f0a2da41986e19451cdf5cd3110a2d1fba5d91ae40d9d59cb",
+    "primary_tested_source_dataset": "laguna_jul26_run1",
+    "per_dataset_tested_source_manifest_sha256": {
+      "laguna_jul26_run1": "04b070b6bd40f85f0a2da41986e19451cdf5cd3110a2d1fba5d91ae40d9d59cb",
+      "laguna_jul26_run2": "b05ab94785fe301e2f84ee639a9d1a79a08ef32c27b2fc214c9fe20708592c1a"
     }
   },
-  "development_validation": {
-    "selected_candidate": {
-      "mahalanobis_gate_squared": 5.991464547107979,
-      "point_count_reference": 20,
-      "point_count_scale_limits": [
-        0.2,
-        4.0
-      ],
-      "bootstrap_minimum_samples": 5,
-      "bootstrap_minimum_span_s": 0.3
+  "datasets": {
+    "laguna_jul26_run1": {
+      "contract_profile": "laguna-jul26-run1-blind6-v1",
+      "raw_information_mcap": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
+      "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
+      "stage_b_result_binding": {
+        "aggregate_sha256": "8a2c449b49de2d36b13b1c5f0d6a2f5ecf2c32b0062c972d7858b559064811fd",
+        "semantic_stamp_sha256": "4953719c4c46538f56605c38717d3ece9647c91d38af576fb86dd058d9789ea0"
+      },
+      "stage_b_handoff_sha256": "142ee2101905820830947f21d1d7642539a9ec372c236d5205da889fa3a1aca8",
+      "tested_source_manifest_sha256": "04b070b6bd40f85f0a2da41986e19451cdf5cd3110a2d1fba5d91ae40d9d59cb",
+      "scan_sets": {
+        "S_all": 720,
+        "S_ref": 707,
+        "S_meas": 580,
+        "S_track": 428,
+        "S_pair": 408,
+        "S_speed": 428
+      },
+      "raw_observable_stage_b": {
+        "minimum_raw_points": 3,
+        "eligible": 481,
+        "matched": 457,
+        "recall": 0.9501039501039501,
+        "position_error_m": {
+          "median": 0.712462490711236,
+          "p95": 2.1935497806845747
+        }
+      },
+      "raw_observable_stage_c": {
+        "eligible": 481,
+        "tracked": 423,
+        "recall": 0.8794178794178794,
+        "post_cold_start_eligible": 456,
+        "post_cold_start_tracked": 423,
+        "post_cold_start_recall": 0.9276315789473685,
+        "longest_missed_run_frames_in_qualifying_windows": 0
+      },
+      "tracking": {
+        "matched_by_window": [
+          0,
+          0,
+          100,
+          112,
+          112,
+          104
+        ],
+        "tracking_probability_over_all_S_ref": 0.6053748231966054,
+        "persistent_true_frames": 20,
+        "consecutive_id_switches": 0,
+        "fragmentations": 0,
+        "duplicate_target_gate_track_proxy": 0,
+        "position_error_m": {
+          "median": 0.7118582306411856,
+          "p95": 1.7270410198726764
+        },
+        "paired_raw_stage_b_position_error_m": {
+          "median": 0.6934804400248558,
+          "p95": 1.869091273153808
+        },
+        "absolute_speed_error_mps": {
+          "median": 0.6669008748057257,
+          "p95": 2.889124602979063
+        }
+      },
+      "latency_ms": {
+        "tracking_core_mean": 0.12729203333333333,
+        "tracking_core_p95": 0.24739059999999996,
+        "tracking_core_maximum": 0.420344,
+        "pipeline_mean": 30.139748494444444,
+        "pipeline_p95": 40.38236015,
+        "pipeline_maximum": 55.666053
+      },
+      "replay_time": {
+        "audit_checks_passed": 37,
+        "audit_checks_total": 37,
+        "formal_frames": 720,
+        "formal_track_semantic_sequence_sha256": "4d52cd8ab4a103d4f2e7fca1e0e1351aa810b67f5f3620656c4faccd1a2db005",
+        "slow_frames": 720,
+        "slow_full_track_payloads_equal": true,
+        "loop_frames": 2880,
+        "loop_epochs": 4,
+        "all_loop_epochs_reconfirmed": true,
+        "backward_time_resets": 3,
+        "accepted": true
+      },
+      "bag_aggregate_sha256": {
+        "formal": "005dc16659505f93edf64e7bae134e4cb397d62fe018b3d5b3686910e8cc5ad1",
+        "slow": "6c6856a779b371c166aaf9e8bc951f2667bcf3b0213a52fd26e3c06755363d57",
+        "loop": "fc33980e11c7385218750e1d6bc0b01910639307165df9bc1f53c6ad176b96bd"
+      },
+      "engineering_failures": [],
+      "section_v_verdict": "COMPARISON_SHORTFALL"
     },
-    "formal8": {
-      "position_median_m": 0.44416933572206396,
-      "position_p95_m": 1.9021085324871077,
-      "speed_absolute_median_mps": 0.7429259917101128,
-      "speed_absolute_p95_mps": 2.2164738954079386,
-      "tracking_core_p95_ms": 0.40563744999999995
-    },
-    "fresh5": {
-      "position_median_m": 0.28700998500477914,
-      "position_p95_m": 0.8110758703418139,
-      "speed_absolute_median_mps": 0.27680197274887597,
-      "speed_absolute_p95_mps": 0.9787432470169326,
-      "tracking_core_p95_ms": 0.3112903499999998
-    },
-    "truth_usage": "offline_parameter_comparison_only",
-    "radius_nms_rejected": true,
-    "radius_nms_reason": "no GT coverage gain, increased ID fragmentation, and unsafe open-world racer/Cybertruck merging"
-  },
-  "formal_replay": {
-    "path": "stage_c_artifacts/stage_c_prod_sealed5_qualification_v3",
-    "frames": 600,
-    "windows": 5,
-    "frames_per_window": 120,
-    "canonical_output_topics": 7,
-    "all_canonical_topics_have_600_frames": true,
-    "forward_gap_resets": 4,
-    "runtime_errors": 0,
-    "aggregate_sha256": "2ededd984c7392f5670ccecfea66969b00f55ec3e1f32c55b379093ac6837188",
-    "mcap_sha256": "68e9229fd5c4781bd1e0eedd7be3cb431e32988193454471c51008d525d2066f",
-    "total_size_bytes": 5163839,
-    "result_bag": {
-      "path": "stage_c_artifacts/stage_c_prod_sealed5_qualification_v3",
-      "aggregate_sha256": "2ededd984c7392f5670ccecfea66969b00f55ec3e1f32c55b379093ac6837188"
+    "laguna_jul26_run2": {
+      "contract_profile": "laguna-jul26-run2-blind6-v1",
+      "raw_information_mcap": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap",
+      "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded",
+      "stage_b_result_binding": {
+        "aggregate_sha256": "1b7448068e18d5780051c17388443a726be1287a530613377a3581937482a61b",
+        "semantic_stamp_sha256": "aff40c37b75e437cf2c5798902315b748e36bde61dcb0927c22e7520476728b8"
+      },
+      "stage_b_handoff_sha256": "c508d550c9ac8883e194ad2f2b98d601ab1f7aa26aa799c2bd165355d15469c1",
+      "tested_source_manifest_sha256": "b05ab94785fe301e2f84ee639a9d1a79a08ef32c27b2fc214c9fe20708592c1a",
+      "scan_sets": {
+        "S_all": 720,
+        "S_ref": 688,
+        "S_meas": 357,
+        "S_track": 314,
+        "S_pair": 313,
+        "S_speed": 314
+      },
+      "raw_observable_stage_b": {
+        "minimum_raw_points": 3,
+        "eligible": 368,
+        "matched": 357,
+        "recall": 0.970108695652174,
+        "position_error_m": {
+          "median": 0.6763233469204051,
+          "p95": 1.9268282941789179
+        }
+      },
+      "raw_observable_stage_c": {
+        "eligible": 368,
+        "tracked": 314,
+        "recall": 0.8532608695652174,
+        "post_cold_start_eligible": 353,
+        "post_cold_start_tracked": 314,
+        "post_cold_start_recall": 0.8895184135977338,
+        "longest_missed_run_frames_in_qualifying_windows": 0
+      },
+      "tracking": {
+        "matched_by_window": [
+          0,
+          0,
+          0,
+          113,
+          113,
+          88
+        ],
+        "tracking_probability_over_all_S_ref": 0.4563953488372093,
+        "persistent_true_frames": 1,
+        "consecutive_id_switches": 0,
+        "fragmentations": 0,
+        "duplicate_target_gate_track_proxy": 0,
+        "position_error_m": {
+          "median": 0.6629505793866025,
+          "p95": 1.6881968057515087
+        },
+        "paired_raw_stage_b_position_error_m": {
+          "median": 0.6485237811143705,
+          "p95": 1.7240211763818054
+        },
+        "absolute_speed_error_mps": {
+          "median": 0.15488401631735282,
+          "p95": 0.5584604749367905
+        }
+      },
+      "latency_ms": {
+        "tracking_core_mean": 0.09353621944444446,
+        "tracking_core_p95": 0.16576239999999998,
+        "tracking_core_maximum": 1.292037,
+        "pipeline_mean": 27.184724576388888,
+        "pipeline_p95": 33.877017849999994,
+        "pipeline_maximum": 72.468283
+      },
+      "replay_time": {
+        "audit_checks_passed": 37,
+        "audit_checks_total": 37,
+        "formal_frames": 720,
+        "formal_track_semantic_sequence_sha256": "c07c626744bb66652604e98f0125633069854631934072271b9501dfc01ec0d4",
+        "slow_frames": 720,
+        "slow_full_track_payloads_equal": true,
+        "loop_frames": 2880,
+        "loop_epochs": 4,
+        "all_loop_epochs_reconfirmed": true,
+        "backward_time_resets": 3,
+        "accepted": true
+      },
+      "bag_aggregate_sha256": {
+        "formal": "a4319696a6f5df1ef8ac96bedbf403b5e6ad1e30e873224ecbd74ad7a3143726",
+        "slow": "52b93ce1bbda464e51f5632c922ef1662c8ee1fdca03138ce8ce3e3f72106886",
+        "loop": "19e2abd09ff98b35e018e90e8b3c8d4438e67406a3e132fd2464ebd53665493c"
+      },
+      "engineering_failures": [],
+      "section_v_verdict": "COMPARISON_SHORTFALL"
     }
   },
-  "scan_sets": {
-    "S_all": 600,
-    "S_ref": 588,
-    "S_meas": 392,
-    "S_track": 379,
-    "S_pair": 362,
-    "S_speed": 379
-  },
-  "figure_11": {
-    "stage_b_detection_probability": 0.6666666666666666,
-    "stage_c_tracking_probability": 0.6445578231292517,
-    "persistent_true_frames": 17,
-    "unexpected_switch_while_previous_feasible": 0,
-    "fragmentations": 2,
-    "raw_tracking_probability_comparison_passed": false,
-    "raw_tracking_probability_is_engineering_gate": false,
-    "confirmation_cold_start_advisory": {
-      "acceptance_gated": false,
-      "qualification_status": "POST_SEALED_DIAGNOSTIC_NOT_ENGINEERING_GATE",
-      "excluded_frame_count": 25,
-      "post_cold_start_S_ref": 563,
-      "post_cold_start_S_meas": 367,
-      "post_cold_start_S_track": 378,
-      "detection_probability": 0.6518650088809946,
-      "tracking_probability": 0.6714031971580817,
-      "tracking_minus_detection_probability": 0.019538188277087087
-    }
-  },
-  "figure_12": {
-    "median_position_error_m": 0.8567247269290266,
-    "p95_position_error_m": 1.722481020606035,
-    "maximum_position_error_m": 4.638404328060254,
-    "median_absolute_speed_error_mps": 0.38193333413074804,
-    "p95_absolute_speed_error_mps": 2.845009051103189,
-    "maximum_absolute_speed_error_mps": 10.553901332061223,
-    "signed_speed_bias_mps": -0.02107333504633757,
-    "raw_stage_b_p95_position_error_m": 1.75739189799661,
-    "paper_publishes_numeric_3m_position_p95_limit": false,
-    "paper_publishes_numeric_3mps_speed_p95_limit": false
-  },
-  "stratified_diagnostics": {
-    "associated": {
-      "frames": 315,
-      "position_median_m": 0.8656840623736922,
-      "position_p95_m": 1.6820291018714006,
-      "speed_absolute_median_mps": 0.3345794693629216,
-      "speed_absolute_p95_mps": 2.071925691698168
-    },
-    "coasting": {
-      "frames": 64,
-      "position_median_m": 1.0384921714109814,
-      "position_p95_m": 3.4900987599599076,
-      "speed_absolute_median_mps": 0.9413961495274972,
-      "speed_absolute_p95_mps": 5.43017123998523
-    },
-    "coasting_three_or_more_misses": {
-      "frames": 24,
-      "position_median_m": 1.8125292957248567,
-      "position_p95_m": 4.0348497542472455,
-      "speed_absolute_median_mps": 2.1110249893539965,
-      "speed_absolute_p95_mps": 5.716163479301121
-    }
-  },
-  "latency_ms": {
-    "tracking_core_mean": 0.20142944666666668,
-    "tracking_core_p95": 0.32347475000000003,
-    "tracking_core_maximum": 0.415404,
-    "pipeline_mean": 26.08743672,
-    "pipeline_p95": 33.82692935,
-    "pipeline_maximum": 41.546776,
-    "paper_mean_26ms_reproduced": false,
-    "confirmation_age_median_s": 0.500001937,
-    "confirmation_age_p95_s": 0.6800001804,
-    "confirmation_age_maximum_s": 0.700000091
-  },
-  "low_latency_ui": {
-    "truth_assisted": false,
-    "freshness": "associated-current-frame",
-    "tracks_topic": "/lidar_detection/tracked_vehicles_low_latency",
-    "markers_topic": "/lidar_detection/tracked_vehicle_low_latency_markers",
-    "first_hit_position_visible": true,
-    "uninitialized_label": "TENTATIVE speed=pending",
-    "uninitialized_velocity_arrow": false,
-    "canonical_outputs_changed": false
-  },
-  "open_world": {
-    "reference_topic": "/transponder/in",
-    "reference_car_id": 10,
-    "reference_used_online": false,
-    "possible_uninstrumented_observation_vehicle": "Tesla Cybertruck",
-    "observation_status": "POSSIBLE_NOT_SEMANTICALLY_CONFIRMED",
-    "semantic_false_positive_probability": "NOT_OBSERVABLE",
-    "unresolved_confirmed_track_instances": 5011,
-    "duplicate_target_gate_track_proxy": 158,
-    "primary_selection": "disabled",
-    "primary_truth_assisted": false
+  "rear_observability_audit": {
+    "run1_window0_raw_points_ge_3_frames": 4,
+    "run1_window1_raw_points_ge_3_frames": 11,
+    "run2_window0_raw_points_ge_3_frames": 0,
+    "run2_window1_raw_points_ge_3_frames": 0,
+    "run2_window2_raw_points_ge_3_frames": 8,
+    "interpretation": "The poor all-reference rear recall is dominated by absence of target returns in the decoded three-LiDAR input. It is not corrected by GT injection or by admitting tiny noise clusters."
   },
   "replay_time": {
-    "accepted": true,
     "formal_rate": 20.0,
-    "formal_frames": 600,
     "slow_rate": 2.0,
-    "slow_frames": 600,
-    "slow_full_track_payloads_equal_formal": true,
-    "loop_rate": 20.0,
     "loop_epochs": 4,
-    "loop_frames": 2400,
-    "loop_backward_resets": 3,
-    "loop_forward_gap_resets": 16,
-    "all_epochs_reconfirmed": true,
-    "reset_cleanup_exact": true,
-    "track_semantic_sequence_sha256": "f85c554011fadfc1d06e0767d8ad65b887226a446f24358bdfcd958c17f7241b"
+    "run1_accepted": true,
+    "run2_accepted": true,
+    "semantic_sequences_equal_across_rates": true,
+    "backward_epoch_resets_verified": true,
+    "per_frame_output_accounting_verified": true
   },
   "tests": {
-    "release_package": {
-      "tests": 551,
-      "errors": 0,
-      "failures": 0,
-      "skipped": 1
-    },
-    "asan_ubsan_stage_c": {
-      "tests": 50,
-      "errors": 0,
+    "release_registered_suites": 53,
+    "release_registered_suites_passed": 53,
+    "release_registered_suites_failed": 0,
+    "direct_pytest": {
+      "passed": 868,
+      "skipped": 35,
       "failures": 0
     }
   },
-  "source_identity": {
-    "base_commit": "bf61bd19ce808430549565e1bdf845aeb9a58c9d",
-    "source_file_count": 52,
-    "git_head_contract": "PRE_COMMIT_PROVENANCE_SOURCE_HASHES_AUTHORITATIVE",
-    "source_manifest_sha256": "a8b112fcdafcc4f2acc70c2b2e1f9e77d60c588335102ed8e69a5a05cb3842be",
-    "compiled_source_file_count": 29,
-    "compiled_source_manifest_sha256": "a268ebef7ce58068f1059836ef68d8009fa00bbe82fca563978cc7ebd3f3f0a5",
-    "binary_sha256": "91a76cd617ec654fb876133473d804d59342a832e4415e3750bbc0c3ab9a0f9b",
-    "config_sha256": "1666cc483b8e0cefb6447e13d49c733c349f4abc9a0a68b981f291e66451b4c0",
-    "tested_source_manifest_sha256": "93cbeca99d3719bbd4488bd724860c1b48e5725ec7bf2303af1b75846e87308a"
-  },
+  "evidence_root": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_c/run1_run2_blind6_v2",
   "evidence": {
-    "formal_capture_sha256": "8108b294c20b1e2cb38fed30d9eb8552ca270043d3ca91ca83d797aee51da7d5",
-    "slow_capture_sha256": "b7bfd5bc54deb453e5e16e193f8502f97285324dc5a78b4697cd48c7b94313a4",
-    "loop_capture_sha256": "e3e70ed4033f4d76218c468bea190c5c4841bdf962fcb52428a3b825582fdcd6",
-    "evaluation_sha256": "956dfc52fc7a5682802097e28327b8e7af78cafaa0389616416f67f2f48018b3",
-    "replay_time_audit_sha256": "426ff84a2d50cd79761dc8032a964e81d4ea3d44be1d457dc26a56ebfbb5916f",
-    "tested_source_artifact_sha256": "c84fdd3c6cb3911db8e9d61111cdf2e6da9d491f33b0ebde37e9d18ead2bb6ef",
-    "combined_acceptance_path": "stage_c_artifacts/stage_c_prod_sealed5_qualification_v3_combined_acceptance.json",
-    "combined_acceptance_sha256": "6f010f812c30ac5f71d661f0ea8b39d7f92ee4d8af697c43f4934ce2009e96fd"
+    "laguna_jul26_run1": {
+      "acceptance_sha256": "76bc2e4912df94a7830ed17c027ff79c3c3ff63568e55c8ae1aef56fa223c75a",
+      "evaluation_sha256": "936cd635a2c5d3abcfa98901c1adb7e048fb632fd15519f76fd00d8b8e3fb057",
+      "formal_capture_sha256": "e4cf04cdc406874e76302a5824c988e13ee02e664b417efa9870ffaffb2f8b6e",
+      "slow_capture_sha256": "2e8a43ed63d16d4ceb2743e8732976bc45a669a29d2c24b24ce91a48377acd75",
+      "loop_capture_sha256": "bcd73d786a8a24d825906828e16a6689359e28b41bcdd5daba69c7918118d1e2",
+      "replay_time_sha256": "7b84bc9eb1d3eb9a74481543827f1464be683de7e1657360c52a81ceec04f5c2",
+      "tested_source_artifact_sha256": "a8463a767005a338c726c7b869f71013a0a066ac6b98814d5f400874b4863d9b"
+    },
+    "laguna_jul26_run2": {
+      "acceptance_sha256": "169da87ac825dfd3d2632132110faa752da8cdd1423671d89e9c11bc4ca56999",
+      "evaluation_sha256": "70fde75e44ae975d138ef060effe220e5751bd57ad0c81cdcef438ae55716713",
+      "formal_capture_sha256": "72e61f5be0a1280ec7b80e3c5aebd37a64f72c33cfb706e542eb93bcf5c08d82",
+      "slow_capture_sha256": "165203132b9b1aade2896658d9f6ff354c0f7528e592df1973812552a14f8e14",
+      "loop_capture_sha256": "4f888c8955176660da0f67953280f4c40043b0e13d74c7ecb91b8063c61b9e92",
+      "replay_time_sha256": "1b45d2eda088a850e5349cefad3bc5e2acfc4122f8d80bf5867804106dbbf4cd",
+      "tested_source_artifact_sha256": "a12b03beef0ef4d63f6f0d9520f2460eacfde30b48465d6ad96f58b38eda353d"
+    }
   }
 }

@@ -49,6 +49,14 @@ TEMPORAL_CONTRACTS = (
 )
 SCAN_END_MAXIMUM_PAST_OFFSET_S = 0.12
 SCAN_END_FUTURE_TOLERANCE_S = 1.0e-9
+REPOSITORY_RELATIVE_PATH_POLICY = "repository-relative-allowlist"
+MANIFEST_BOUND_ANY_PATH_POLICY = "manifest-bound-any-path"
+STAGE_B_PATH_POLICIES = frozenset(
+    {
+        REPOSITORY_RELATIVE_PATH_POLICY,
+        MANIFEST_BOUND_ANY_PATH_POLICY,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -59,9 +67,9 @@ class StageBContractProfile:
     development_only: bool
     aggregate_sha256: str
     semantic_stamp_sha256: str
-    bag_relative_path: Path
-    manifest_relative_path: Path
-    evaluation_relative_path: Path
+    bag_relative_path: Path | None
+    manifest_relative_path: Path | None
+    evaluation_relative_path: Path | None
     frames: int
     windows: int
     frames_per_window: int
@@ -71,6 +79,7 @@ class StageBContractProfile:
     s_ref_by_window: tuple[int, ...]
     s_meas_by_window: tuple[int, ...]
     temporal_contract: str = LEGACY_TEMPORAL_CONTRACT
+    path_policy: str = REPOSITORY_RELATIVE_PATH_POLICY
 
 
 DEFAULT_STAGE_B_CONTRACT = "sealed5-v1"
@@ -328,6 +337,120 @@ STAGE_B_CONTRACT_PROFILES = {
         s_ref_by_window=(120, 109, 120, 119, 120),
         s_meas_by_window=(0, 1, 24, 119, 118),
     ),
+    "laguna-jul26-run1-range100-dev-v1": StageBContractProfile(
+        name="laguna-jul26-run1-range100-dev-v1",
+        development_only=True,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        path_policy=MANIFEST_BOUND_ANY_PATH_POLICY,
+        aggregate_sha256=(
+            "06009f5ea691c0b3e28c1ff168d74775"
+            "65beb149201c577ab90aaa8ea4c1ab9a"
+        ),
+        semantic_stamp_sha256=(
+            "aacdded3af68f6185af3dbff479625bb"
+            "9b284d1e743787e6479c3c9c03896cfd"
+        ),
+        bag_relative_path=None,
+        manifest_relative_path=None,
+        evaluation_relative_path=None,
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=588,
+        s_meas=248,
+        s_ref_by_window=(120, 109, 120, 119, 120),
+        s_meas_by_window=(0, 1, 11, 119, 117),
+    ),
+    "laguna-jul26-run2-range100-dev-v1": StageBContractProfile(
+        name="laguna-jul26-run2-range100-dev-v1",
+        development_only=True,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        path_policy=MANIFEST_BOUND_ANY_PATH_POLICY,
+        aggregate_sha256=(
+            "27351e0a30bf37e394b89bf5059c4863"
+            "e0a884874390642e62806b5725a11149"
+        ),
+        semantic_stamp_sha256=(
+            "3cd685d44feaff25d5cf7aa343fd1701"
+            "7eddc73829711e4fc1c6637828b27839"
+        ),
+        bag_relative_path=None,
+        manifest_relative_path=None,
+        evaluation_relative_path=None,
+        frames=600,
+        windows=5,
+        frames_per_window=120,
+        forward_gap_resets=4,
+        s_ref=590,
+        s_meas=423,
+        s_ref_by_window=(120, 110, 120, 120, 120),
+        s_meas_by_window=(1, 110, 119, 73, 120),
+    ),
+    "laguna-jul26-run1-blind6-v1": StageBContractProfile(
+        name="laguna-jul26-run1-blind6-v1",
+        development_only=False,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        aggregate_sha256=(
+            "8a2c449b49de2d36b13b1c5f0d6a2f"
+            "5ecf2c32b0062c972d7858b559064811fd"
+        ),
+        semantic_stamp_sha256=(
+            "4953719c4c46538f56605c38717d3ece"
+            "9647c91d38af576fb86dd058d9789ea0"
+        ),
+        bag_relative_path=Path(
+            "stage_c_artifacts/run1_run2_blind6_v1/run1_stage_b"
+        ),
+        manifest_relative_path=Path(
+            "stage_c_artifacts/run1_run2_blind6_v1/"
+            "run1_stage_b_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_c_artifacts/run1_run2_blind6_v1/"
+            "run1_stage_b_evaluation.json"
+        ),
+        frames=720,
+        windows=6,
+        frames_per_window=120,
+        forward_gap_resets=5,
+        s_ref=707,
+        s_meas=580,
+        s_ref_by_window=(120, 116, 120, 120, 120, 111),
+        s_meas_by_window=(120, 10, 120, 106, 120, 104),
+    ),
+    "laguna-jul26-run2-blind6-v1": StageBContractProfile(
+        name="laguna-jul26-run2-blind6-v1",
+        development_only=False,
+        temporal_contract=SCAN_END_TEMPORAL_CONTRACT,
+        aggregate_sha256=(
+            "1b7448068e18d5780051c17388443a72"
+            "6be1287a530613377a3581937482a61b"
+        ),
+        semantic_stamp_sha256=(
+            "aff40c37b75e437cf2c5798902315b748"
+            "e36bde61dcb0927c22e7520476728b8"
+        ),
+        bag_relative_path=Path(
+            "stage_c_artifacts/run1_run2_blind6_v1/run2_stage_b"
+        ),
+        manifest_relative_path=Path(
+            "stage_c_artifacts/run1_run2_blind6_v1/"
+            "run2_stage_b_manifest.json"
+        ),
+        evaluation_relative_path=Path(
+            "stage_c_artifacts/run1_run2_blind6_v1/"
+            "run2_stage_b_evaluation.json"
+        ),
+        frames=720,
+        windows=6,
+        frames_per_window=120,
+        forward_gap_resets=5,
+        s_ref=688,
+        s_meas=357,
+        s_ref_by_window=(120, 89, 119, 120, 120, 120),
+        s_meas_by_window=(0, 0, 0, 119, 120, 118),
+    ),
 }
 
 _SEALED_STAGE_B_CONTRACT = STAGE_B_CONTRACT_PROFILES[
@@ -490,6 +613,40 @@ def stage_b_contract_profile(name: str) -> StageBContractProfile:
     profile = STAGE_B_CONTRACT_PROFILES.get(str(name))
     if profile is None:
         raise ContractError(f"Stage-B contract profile is not allowlisted: {name}")
+    if profile.path_policy not in STAGE_B_PATH_POLICIES:
+        raise ContractError(
+            f"Stage-B profile {profile.name} has unsupported path policy "
+            f"{profile.path_policy!r}"
+        )
+    profile_paths = {
+        "bag_relative_path": profile.bag_relative_path,
+        "manifest_relative_path": profile.manifest_relative_path,
+        "evaluation_relative_path": profile.evaluation_relative_path,
+    }
+    if profile.path_policy == REPOSITORY_RELATIVE_PATH_POLICY:
+        for label, path in profile_paths.items():
+            if (
+                path is None
+                or not isinstance(path, Path)
+                or path.is_absolute()
+                or path == Path(".")
+                or ".." in path.parts
+            ):
+                raise ContractError(
+                    f"Stage-B profile {profile.name} {label} must be a safe "
+                    "repository-relative path"
+                )
+    else:
+        if not profile.development_only:
+            raise ContractError(
+                "manifest-bound-any-path is restricted to DEVELOPMENT_ONLY "
+                f"profiles: {profile.name}"
+            )
+        if any(path is not None for path in profile_paths.values()):
+            raise ContractError(
+                f"Stage-B profile {profile.name} manifest-bound-any-path "
+                "must not carry a hidden repository path allowlist"
+            )
     _detection_wire_contract(profile.temporal_contract)
     return profile
 
@@ -502,10 +659,24 @@ def validate_stage_b_artifact_paths(
     manifest_path: Path | None = None,
     evaluation_path: Path | None = None,
 ) -> None:
-    """Fail closed unless selected inputs use the allowlisted artifact paths."""
+    """Apply the selected profile's explicit artifact path policy."""
 
     profile = stage_b_contract_profile(contract_name)
+    if profile.path_policy == MANIFEST_BOUND_ANY_PATH_POLICY:
+        # Location is intentionally unconstrained for these development-only
+        # exports. Content is still bound later by the manifest's per-file
+        # SHA-256 entries, the profile aggregate/semantic hashes, and layout.
+        return
+
     root = repository.resolve()
+    if (
+        profile.bag_relative_path is None
+        or profile.manifest_relative_path is None
+        or profile.evaluation_relative_path is None
+    ):
+        raise ContractError(
+            f"Stage-B profile {profile.name} repository paths are incomplete"
+        )
     expected = {
         "Stage-B bag": (root / profile.bag_relative_path).resolve(),
         "Stage-B manifest": (
@@ -691,11 +862,21 @@ def validate_stage_b_contract(
     } != expected_binding:
         raise ContractError("Stage-B evaluation binding differs from manifest")
 
+    result_bag = _mapping(manifest.get("result_bag"), "result_bag")
+    if result_bag.get("aggregate_sha256") != profile.aggregate_sha256:
+        raise ContractError(
+            "Stage-B result_bag aggregate differs from selected contract"
+        )
+
     contract = _mapping(
         manifest.get("semantic_contract"), "semantic_contract"
     )
     if contract.get("accepted") is not True or contract.get("failures") != []:
         raise ContractError("Stage-B semantic contract is not accepted")
+    if contract.get("semantic_stamp_sha256") != profile.semantic_stamp_sha256:
+        raise ContractError(
+            "Stage-B manifest semantic-stamp hash differs from selected contract"
+        )
     if int(contract.get("frame_count", -1)) != profile.frames:
         raise ContractError(
             f"Stage-B frame_count must be exactly {profile.frames}"
@@ -749,6 +930,27 @@ def validate_stage_b_contract(
             "Stage-B stamps do not form "
             f"{profile.windows} {profile.frames_per_window}-frame windows"
         )
+    for index, (manifest_window_value, stamp_window) in enumerate(
+        zip(manifest_windows, stamp_windows, strict=True)
+    ):
+        manifest_window = _mapping(manifest_window_value, "manifest window")
+        observed_window = (
+            int(manifest_window.get("index", -1)),
+            int(manifest_window.get("start_stamp_ns", -1)),
+            int(manifest_window.get("end_stamp_ns", -1)),
+            int(manifest_window.get("frame_count", -1)),
+        )
+        expected_window = (
+            index,
+            stamp_window[0],
+            stamp_window[-1],
+            profile.frames_per_window,
+        )
+        if observed_window != expected_window:
+            raise ContractError(
+                "Stage-B manifest window differs from evaluation stamps: "
+                f"{observed_window} != {expected_window}"
+            )
 
     scan_sets = _mapping(evaluation.get("scan_sets"), "scan_sets")
     s_all = int(_mapping(scan_sets.get("S_all"), "S_all").get("scans", -1))
@@ -807,6 +1009,7 @@ def validate_stage_b_contract(
 
     return {
         "contract_profile": profile.name,
+        "path_policy": profile.path_policy,
         "temporal_contract": profile.temporal_contract,
         "evidence_scope": (
             "DEVELOPMENT_ONLY"
@@ -883,6 +1086,7 @@ def build_replay_plan(
         "accepted_for_evaluation": False,
         "stage_c_accepted": False,
         "contract_profile": profile.name,
+        "path_policy": profile.path_policy,
         "evidence_scope": contract["evidence_scope"],
         "development_only": profile.development_only,
         "formal_acceptance_eligible": not profile.development_only,

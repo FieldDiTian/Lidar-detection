@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Audit Stage-C semantic-time, forward-gap, slow, and loop behavior.
 
-Three captures are required:
+Three captures are required.  Their exact size, semantic-stamp digest, reset
+layout, frozen Stage-B sets, and temporal contract come from the explicitly
+selected ``run_stage_c_windows`` contract profile:
 
-* ``formal``: the canonical 600 Stage-B semantic frames, including four
+* ``formal``: one canonical Stage-B semantic sequence, including the profile's
   large forward gaps that must reset the tracker before the next update;
-* ``slow``: the same 600-frame input at a slow wall replay rate, which must
-  produce the same semantic stamps and confirmed track IDs; and
+* ``slow``: the same sequence at a slow wall replay rate, which must produce
+  the same semantic stamps and confirmed track IDs; and
 * ``loop``: at least four temporal epochs with three internal backward jumps.
 
 The production path reads ROS 2 bags.  JSON captures are supported only for
@@ -28,18 +30,19 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from run_stage_c_windows import (
+    ARTIFACT_KIND as CAPTURE_MANIFEST_KIND,
     CAPTURE_ROLE_REPETITIONS,
-    EXPECTED_FORWARD_GAP_RESETS,
-    EXPECTED_FRAMES,
-    EXPECTED_FRAMES_PER_WINDOW,
-    EXPECTED_STAGE_B_AGGREGATE_SHA256,
-    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
-    EXPECTED_WINDOWS,
+    CAPTURE_ROLE_PLAYBACK_RATES,
+    DEFAULT_STAGE_B_CONTRACT,
+    STAGE_B_CONTRACT_PROFILES,
+    StageBContractProfile,
     WINDOW_GAP_NS,
     ContractError,
     semantic_stamp_sha256,
+    stage_b_contract_profile,
 )
 from evaluate_stage_c_tracking import decode_track_cloud
+from generate_stage_c_tested_source import ManifestError, bag_identity
 
 
 SCHEMA_VERSION = 1
@@ -48,6 +51,11 @@ CAPTURE_KIND = "stage_c_replay_capture"
 EXPECTED_LOOP_EPOCHS = CAPTURE_ROLE_REPETITIONS[
     "replay_time_loop_audit"
 ]
+CAPTURE_MANIFEST_ROLES = {
+    "formal": "formal_evaluation",
+    "slow": "slow_rate_audit",
+    "loop": "replay_time_loop_audit",
+}
 
 CLOCK_TOPIC = "/clock"
 TRACK_TOPIC = "/lidar_detection/tracked_vehicles"
@@ -85,6 +93,29 @@ def _mapping(value: Any, label: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ContractError(f"{label} must be an object")
     return value
+
+
+def _profile_binding(profile: StageBContractProfile) -> dict[str, str]:
+    return {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+
+
+def _profile_frozen_sets(profile: StageBContractProfile) -> dict[str, int]:
+    return {
+        "S_all": profile.frames,
+        "S_ref": profile.s_ref,
+        "S_meas": profile.s_meas,
+    }
+
+
+def _profile_evidence_scope(profile: StageBContractProfile) -> str:
+    return (
+        "DEVELOPMENT_ONLY"
+        if profile.development_only
+        else "SEALED_ACCEPTANCE_INPUT"
+    )
 
 
 def _stamp_ns(stamp: Any) -> int:
@@ -282,6 +313,191 @@ def load_fixture_capture(path: Path) -> dict[str, Any]:
     return capture
 
 
+def verify_capture_manifest_binding(
+    manifest: Mapping[str, Any],
+    *,
+    label: str,
+    expected_role: str,
+    profile: StageBContractProfile,
+    source_bag: Path,
+) -> dict[str, Any]:
+    """Bind one replay bag to the runner manifest for the same profile/role."""
+
+    if (
+        manifest.get("schema_version") != 1
+        or manifest.get("artifact_kind") != CAPTURE_MANIFEST_KIND
+        or manifest.get("execution_status") != "CAPTURE_COMPLETE"
+        or manifest.get("capture_completed") is not True
+        or manifest.get("stage_c_accepted") is not False
+    ):
+        raise ContractError(f"{label} capture manifest schema/status differs")
+    if manifest.get("capture_role") != expected_role:
+        raise ContractError(f"{label} capture role differs")
+
+    expected_scope = _profile_evidence_scope(profile)
+    if (
+        manifest.get("contract_profile") != profile.name
+        or manifest.get("evidence_scope") != expected_scope
+        or manifest.get("development_only") is not profile.development_only
+        or manifest.get("formal_acceptance_eligible")
+        is not (not profile.development_only)
+    ):
+        raise ContractError(f"{label} capture profile/scope differs")
+    expected_evaluation_eligibility = (
+        expected_role == "formal_evaluation" and not profile.development_only
+    )
+    if (
+        manifest.get("accepted_for_evaluation")
+        is not expected_evaluation_eligibility
+    ):
+        raise ContractError(f"{label} capture evaluation eligibility differs")
+
+    expected_binding = _profile_binding(profile)
+    input_value = _mapping(manifest.get("input"), f"{label}.input")
+    if input_value.get("result_binding") != expected_binding:
+        raise ContractError(f"{label} capture result binding differs")
+    if input_value.get("temporal_contract") != profile.temporal_contract:
+        raise ContractError(f"{label} capture temporal contract differs")
+
+    repetitions = CAPTURE_ROLE_REPETITIONS[expected_role]
+    expected_capture_frames = profile.frames * repetitions
+    expected_value = _mapping(
+        manifest.get("expected"), f"{label}.expected"
+    )
+    expected_contract = {
+        "frames": profile.frames,
+        "windows": profile.windows,
+        "frames_per_window": profile.frames_per_window,
+        "forward_gap_resets": profile.forward_gap_resets,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+        "stage_b_temporal_contract": profile.temporal_contract,
+        "repetitions": repetitions,
+        "capture_frames": expected_capture_frames,
+    }
+    if any(
+        expected_value.get(key) != value
+        for key, value in expected_contract.items()
+    ):
+        raise ContractError(f"{label} capture expected contract differs")
+    if manifest.get("frozen_sets") != _profile_frozen_sets(profile):
+        raise ContractError(f"{label} capture frozen sets differ")
+
+    replay = _mapping(
+        manifest.get("replay_contract"), f"{label}.replay_contract"
+    )
+    expected_replay = {
+        "capture_role": expected_role,
+        "playback_rate": CAPTURE_ROLE_PLAYBACK_RATES[expected_role],
+        "repetitions": repetitions,
+        "expected_frames_per_repetition": profile.frames,
+        "expected_capture_frames": expected_capture_frames,
+    }
+    if any(replay.get(key) != value for key, value in expected_replay.items()):
+        raise ContractError(f"{label} capture replay contract differs")
+
+    source_bag = source_bag.resolve()
+    output_bag_value = manifest.get("output_bag")
+    if (
+        not isinstance(output_bag_value, str)
+        or not output_bag_value
+        or Path(output_bag_value).resolve() != source_bag
+    ):
+        raise ContractError(f"{label} capture output bag path differs")
+    try:
+        live_identity = bag_identity(source_bag)
+    except ManifestError as error:
+        raise ContractError(
+            f"{label} capture output bag identity cannot be read: {error}"
+        ) from error
+    if manifest.get("output_bag_identity") != live_identity:
+        raise ContractError(f"{label} capture output bag identity differs")
+    return {
+        "validated": True,
+        "capture_role": expected_role,
+        "contract_profile": profile.name,
+        "result_binding": expected_binding,
+        "output_bag": str(source_bag),
+        "output_bag_identity": live_identity,
+    }
+
+
+def verify_capture_manifest_set(
+    manifests: Mapping[str, Mapping[str, Any] | None],
+    *,
+    captures: Mapping[str, Mapping[str, Any]],
+    profile: StageBContractProfile,
+    real_rosbag_evidence: bool,
+) -> dict[str, Any]:
+    """Require and cross-check runner manifests for non-legacy real bags."""
+
+    labels = tuple(CAPTURE_MANIFEST_ROLES)
+    supplied = [label for label in labels if manifests.get(label) is not None]
+    required = (
+        real_rosbag_evidence and profile.name != DEFAULT_STAGE_B_CONTRACT
+    )
+    if required and len(supplied) != len(labels):
+        missing = sorted(set(labels) - set(supplied))
+        raise ContractError(
+            "non-default real-bag replay audit requires formal/slow/loop "
+            f"capture manifests; missing={missing}"
+        )
+    if supplied and len(supplied) != len(labels):
+        missing = sorted(set(labels) - set(supplied))
+        raise ContractError(
+            "capture manifests must be supplied as a complete "
+            f"formal/slow/loop set; missing={missing}"
+        )
+    if not supplied:
+        return {
+            "required": required,
+            "provided": False,
+            "validated": not required,
+            "status": (
+                "FIXTURE_COMPATIBILITY"
+                if not real_rosbag_evidence
+                else "LEGACY_SEALED5_COMPATIBILITY"
+            ),
+            "captures": {},
+        }
+    if not real_rosbag_evidence:
+        return {
+            "required": False,
+            "provided": True,
+            "validated": False,
+            "status": "FIXTURE_MANIFESTS_NOT_AUDITED",
+            "captures": {},
+        }
+
+    verified: dict[str, Any] = {}
+    for label, expected_role in CAPTURE_MANIFEST_ROLES.items():
+        manifest = manifests[label]
+        assert manifest is not None
+        source_bag_value = captures[label].get("source_bag")
+        if not isinstance(source_bag_value, str) or not source_bag_value:
+            raise ContractError(f"{label} real capture source bag is missing")
+        verified[label] = verify_capture_manifest_binding(
+            manifest,
+            label=label,
+            expected_role=expected_role,
+            profile=profile,
+            source_bag=Path(source_bag_value),
+        )
+    observed_profiles = {
+        value["contract_profile"] for value in verified.values()
+    }
+    if observed_profiles != {profile.name}:
+        raise ContractError(
+            "formal/slow/loop capture manifest profiles differ"
+        )
+    return {
+        "required": required,
+        "provided": True,
+        "validated": True,
+        "status": "CAPTURE_MANIFESTS_VERIFIED",
+        "captures": verified,
+    }
+
+
 def normalize_capture(
     capture: Mapping[str, Any], label: str
 ) -> dict[str, Any]:
@@ -458,10 +674,32 @@ def audit_replay_time(
     loop_capture: Mapping[str, Any],
     *,
     minimum_loop_epochs: int = EXPECTED_LOOP_EPOCHS,
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
+    formal_capture_manifest: Mapping[str, Any] | None = None,
+    slow_capture_manifest: Mapping[str, Any] | None = None,
+    loop_capture_manifest: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    profile = stage_b_contract_profile(contract_name)
     formal = normalize_capture(formal_capture, "formal")
     slow = normalize_capture(slow_capture, "slow")
     loop = normalize_capture(loop_capture, "loop")
+    captures = {"formal": formal, "slow": slow, "loop": loop}
+    evidence_kinds = {
+        formal["evidence_kind"],
+        slow["evidence_kind"],
+        loop["evidence_kind"],
+    }
+    real_rosbag_evidence = evidence_kinds == {"rosbag"}
+    manifest_contract = verify_capture_manifest_set(
+        {
+            "formal": formal_capture_manifest,
+            "slow": slow_capture_manifest,
+            "loop": loop_capture_manifest,
+        },
+        captures=captures,
+        profile=profile,
+        real_rosbag_evidence=real_rosbag_evidence,
+    )
     failures: list[str] = []
     checks: dict[str, dict[str, Any]] = {}
 
@@ -474,35 +712,61 @@ def audit_replay_time(
         if not passed:
             failures.append(name)
 
+    check(
+        "contract_profile_formal_acceptance_eligible",
+        not profile.development_only,
+        True,
+        not profile.development_only,
+    )
+
     formal_stamps = [frame["stamp_ns"] for frame in formal["frames"]]
     slow_stamps = [frame["stamp_ns"] for frame in slow["frames"]]
     check(
         "formal_frame_count",
         len(formal_stamps),
-        EXPECTED_FRAMES,
-        len(formal_stamps) == EXPECTED_FRAMES,
+        profile.frames,
+        len(formal_stamps) == profile.frames,
     )
     check(
         "formal_semantic_stamp_sha256",
         semantic_stamp_sha256(formal_stamps),
-        EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
-        len(formal_stamps) == EXPECTED_FRAMES
+        profile.semantic_stamp_sha256,
+        len(formal_stamps) == profile.frames
         and semantic_stamp_sha256(formal_stamps)
-        == EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+        == profile.semantic_stamp_sha256,
     )
     forward_indices = _forward_gap_indices(formal_stamps)
+    formal_window_starts = [0, *forward_indices]
+    formal_window_ends = [*forward_indices, len(formal_stamps)]
+    formal_window_lengths = [
+        end - start
+        for start, end in zip(formal_window_starts, formal_window_ends)
+    ]
+    check(
+        "formal_window_count",
+        len(formal_window_lengths),
+        profile.windows,
+        len(formal_window_lengths) == profile.windows,
+    )
+    check(
+        "formal_window_lengths",
+        formal_window_lengths,
+        [profile.frames_per_window] * profile.windows,
+        formal_window_lengths
+        == [profile.frames_per_window] * profile.windows,
+    )
     check(
         "formal_forward_gap_count",
         len(forward_indices),
-        EXPECTED_FORWARD_GAP_RESETS,
-        len(forward_indices) == EXPECTED_FORWARD_GAP_RESETS,
+        profile.forward_gap_resets,
+        len(forward_indices) == profile.forward_gap_resets,
     )
     check(
         "formal_forward_reset_counter",
         _counter_final(formal, "large_gap_resets"),
-        EXPECTED_FORWARD_GAP_RESETS,
+        profile.forward_gap_resets,
         _counter_final(formal, "large_gap_resets")
-        == EXPECTED_FORWARD_GAP_RESETS,
+        == profile.forward_gap_resets,
     )
     check(
         "formal_backward_reset_counter",
@@ -516,13 +780,13 @@ def audit_replay_time(
             key: _counter_final(formal, key)
             for key in ("input_frames", "valid_frames", "output_frames")
         },
-        {key: EXPECTED_FRAMES for key in (
+        {key: profile.frames for key in (
             "input_frames",
             "valid_frames",
             "output_frames",
         )},
         all(
-            _counter_final(formal, key) == EXPECTED_FRAMES
+            _counter_final(formal, key) == profile.frames
             for key in ("input_frames", "valid_frames", "output_frames")
         ),
     )
@@ -533,9 +797,9 @@ def audit_replay_time(
     check(
         "formal_reset_reasons",
         formal_reset_reasons,
-        ["measurement_gap"] * EXPECTED_FORWARD_GAP_RESETS,
+        ["measurement_gap"] * profile.forward_gap_resets,
         formal_reset_reasons
-        == ["measurement_gap"] * EXPECTED_FORWARD_GAP_RESETS,
+        == ["measurement_gap"] * profile.forward_gap_resets,
     )
     formal_reset_epochs = [
         formal["frames"][index]["diagnostic"]["track_epoch"]
@@ -544,15 +808,15 @@ def audit_replay_time(
     check(
         "formal_reset_epochs",
         formal_reset_epochs,
-        list(range(1, EXPECTED_FORWARD_GAP_RESETS + 1)),
+        list(range(1, profile.forward_gap_resets + 1)),
         formal_reset_epochs
-        == list(range(1, EXPECTED_FORWARD_GAP_RESETS + 1)),
+        == list(range(1, profile.forward_gap_resets + 1)),
     )
     check(
         "formal_reset_cleanup",
         sum(_cleanup_ok(formal["frames"][index]) for index in forward_indices),
-        EXPECTED_FORWARD_GAP_RESETS,
-        len(forward_indices) == EXPECTED_FORWARD_GAP_RESETS
+        profile.forward_gap_resets,
+        len(forward_indices) == profile.forward_gap_resets
         and all(_cleanup_ok(formal["frames"][index]) for index in forward_indices),
     )
     check(
@@ -595,8 +859,8 @@ def audit_replay_time(
     check(
         "slow_frame_count",
         len(slow_stamps),
-        EXPECTED_FRAMES,
-        len(slow_stamps) == EXPECTED_FRAMES,
+        profile.frames,
+        len(slow_stamps) == profile.frames,
     )
     check(
         "slow_semantic_stamps_equal_formal",
@@ -631,9 +895,9 @@ def audit_replay_time(
     check(
         "slow_forward_reset_counter",
         _counter_final(slow, "large_gap_resets"),
-        EXPECTED_FORWARD_GAP_RESETS,
+        profile.forward_gap_resets,
         _counter_final(slow, "large_gap_resets")
-        == EXPECTED_FORWARD_GAP_RESETS,
+        == profile.forward_gap_resets,
     )
     check(
         "slow_backward_reset_counter",
@@ -652,7 +916,7 @@ def audit_replay_time(
         for start, end in zip(epoch_starts, epoch_ends)
     ]
     expected_backward = minimum_loop_epochs - 1
-    expected_loop_frames = minimum_loop_epochs * EXPECTED_FRAMES
+    expected_loop_frames = minimum_loop_epochs * profile.frames
     check(
         "loop_frame_count",
         len(loop_stamps),
@@ -681,8 +945,8 @@ def audit_replay_time(
     check(
         "loop_epoch_lengths",
         epoch_lengths,
-        [EXPECTED_FRAMES] * minimum_loop_epochs,
-        epoch_lengths == [EXPECTED_FRAMES] * minimum_loop_epochs,
+        [profile.frames] * minimum_loop_epochs,
+        epoch_lengths == [profile.frames] * minimum_loop_epochs,
     )
     epoch_forward_gap_counts = [
         len(
@@ -695,9 +959,9 @@ def audit_replay_time(
     check(
         "loop_each_epoch_forward_gap_count",
         epoch_forward_gap_counts,
-        [EXPECTED_FORWARD_GAP_RESETS] * minimum_loop_epochs,
+        [profile.forward_gap_resets] * minimum_loop_epochs,
         epoch_forward_gap_counts
-        == [EXPECTED_FORWARD_GAP_RESETS] * minimum_loop_epochs,
+        == [profile.forward_gap_resets] * minimum_loop_epochs,
     )
     epoch_stamp_hashes = [
         semantic_stamp_sha256([frame["stamp_ns"] for frame in epoch])
@@ -706,9 +970,9 @@ def audit_replay_time(
     check(
         "loop_each_epoch_formal_stamps",
         epoch_stamp_hashes,
-        [EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256] * minimum_loop_epochs,
+        [profile.semantic_stamp_sha256] * minimum_loop_epochs,
         epoch_stamp_hashes
-        == [EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256] * minimum_loop_epochs,
+        == [profile.semantic_stamp_sha256] * minimum_loop_epochs,
     )
     formal_semantic_pairs = [
         (
@@ -759,7 +1023,7 @@ def audit_replay_time(
         == ["backward_sensor_stamp"] * len(frame_backward),
     )
     expected_loop_large_gaps = (
-        minimum_loop_epochs * EXPECTED_FORWARD_GAP_RESETS
+        minimum_loop_epochs * profile.forward_gap_resets
     )
     check(
         "loop_forward_reset_counter",
@@ -801,12 +1065,6 @@ def audit_replay_time(
         == len(loop["frames"][-1]["all_track_ids"]),
     )
 
-    evidence_kinds = {
-        formal["evidence_kind"],
-        slow["evidence_kind"],
-        loop["evidence_kind"],
-    }
-    real_rosbag_evidence = evidence_kinds == {"rosbag"}
     check(
         "real_rosbag_evidence",
         sorted(evidence_kinds),
@@ -819,19 +1077,33 @@ def audit_replay_time(
         "accepted": not failures,
         "failures": failures,
         "evidence_status": (
-            "ROSBAG_AUDITED" if real_rosbag_evidence else "FIXTURE_ONLY"
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else (
+                "ROSBAG_AUDITED"
+                if real_rosbag_evidence
+                else "FIXTURE_ONLY"
+            )
         ),
-        "result_binding": {
-            "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
-            "semantic_stamp_sha256": (
-                EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-            ),
-        },
+        "contract_profile": profile.name,
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
+        "evidence_scope": _profile_evidence_scope(profile),
+        "audit_scope": (
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else "SEALED_FORMAL"
+        ),
+        "temporal_contract": profile.temporal_contract,
+        "result_binding": _profile_binding(profile),
+        "frozen_sets": _profile_frozen_sets(profile),
         "requirements": {
-            "formal_frames": EXPECTED_FRAMES,
-            "formal_windows": EXPECTED_WINDOWS,
-            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
-            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
+            "formal_frames": profile.frames,
+            "formal_windows": profile.windows,
+            "frames_per_window": profile.frames_per_window,
+            "forward_gap_resets": profile.forward_gap_resets,
+            "frozen_sets": _profile_frozen_sets(profile),
+            "temporal_contract": profile.temporal_contract,
             "minimum_loop_epochs": minimum_loop_epochs,
             "cleanup": (
                 "first post-reset frame has empty confirmed array and exactly "
@@ -842,7 +1114,7 @@ def audit_replay_time(
                 "state, covariance, lifecycle, and counter payloads"
             ),
             "loop_equivalence": (
-                f"exactly {minimum_loop_epochs} {EXPECTED_FRAMES}-frame "
+                f"exactly {minimum_loop_epochs} {profile.frames}-frame "
                 "formal stamp sequences and full "
                 "track semantics after normalizing only track_epoch"
             ),
@@ -853,6 +1125,7 @@ def audit_replay_time(
             "track_semantic_sequence_sha256": (
                 _frame_semantic_sequence_sha256(formal["frames"])
             ),
+            "window_lengths": formal_window_lengths,
             "forward_gap_indices": forward_indices,
             "forward_gap_resets_final": _counter_final(
                 formal, "large_gap_resets"
@@ -890,16 +1163,36 @@ def audit_replay_time(
             "formal": formal["source_bag"],
             "slow": slow["source_bag"],
             "loop": loop["source_bag"],
+            "capture_manifests": manifest_contract,
         },
     }
 
 
 def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--contract",
+        choices=tuple(sorted(STAGE_B_CONTRACT_PROFILES)),
+        default=DEFAULT_STAGE_B_CONTRACT,
+        help=(
+            "exact Stage-B cohort; non-default real-bag audits require all "
+            "three runner capture manifests, and development profiles can "
+            "never pass formal acceptance"
+        ),
+    )
     for name in ("formal", "slow", "loop"):
         group = parser.add_mutually_exclusive_group(required=True)
         group.add_argument(f"--{name}-bag", type=Path)
         group.add_argument(f"--{name}-capture-json", type=Path)
+        parser.add_argument(
+            f"--{name}-capture-manifest",
+            type=Path,
+            help=(
+                "run_stage_c_windows capture manifest binding this replay "
+                "bag; all three are required for non-default real-bag "
+                "profiles"
+            ),
+        )
     parser.add_argument(
         "--minimum-loop-epochs",
         type=int,
@@ -916,14 +1209,47 @@ def _capture(arguments: argparse.Namespace, name: str) -> dict[str, Any]:
     return load_fixture_capture(getattr(arguments, f"{name}_capture_json"))
 
 
+def _capture_manifest(
+    arguments: argparse.Namespace, name: str
+) -> dict[str, Any] | None:
+    path = getattr(arguments, f"{name}_capture_manifest")
+    return _load_json(path) if path is not None else None
+
+
+def _validate_cli_manifest_dependencies(arguments: argparse.Namespace) -> None:
+    labels = tuple(CAPTURE_MANIFEST_ROLES)
+    supplied = [
+        label
+        for label in labels
+        if getattr(arguments, f"{label}_capture_manifest") is not None
+    ]
+    all_real_bags = all(
+        getattr(arguments, f"{label}_bag") is not None for label in labels
+    )
+    required = (
+        all_real_bags and arguments.contract != DEFAULT_STAGE_B_CONTRACT
+    )
+    if (required or supplied) and len(supplied) != len(labels):
+        missing = sorted(set(labels) - set(supplied))
+        raise ContractError(
+            "formal/slow/loop capture manifests are required as a complete "
+            f"set for this replay mode; missing={missing}"
+        )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = argument_parser().parse_args(argv)
     try:
+        _validate_cli_manifest_dependencies(arguments)
         report = audit_replay_time(
             _capture(arguments, "formal"),
             _capture(arguments, "slow"),
             _capture(arguments, "loop"),
             minimum_loop_epochs=arguments.minimum_loop_epochs,
+            contract_name=arguments.contract,
+            formal_capture_manifest=_capture_manifest(arguments, "formal"),
+            slow_capture_manifest=_capture_manifest(arguments, "slow"),
+            loop_capture_manifest=_capture_manifest(arguments, "loop"),
         )
     except (ContractError, KeyError, OSError, TypeError, ValueError) as error:
         print(f"Stage-C replay-time audit failed: {error}", file=sys.stderr)
@@ -939,6 +1265,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "output": str(arguments.output.resolve()),
                 "accepted": report["accepted"],
                 "evidence_status": report["evidence_status"],
+                "contract_profile": report["contract_profile"],
+                "formal_acceptance_eligible": report[
+                    "formal_acceptance_eligible"
+                ],
                 "failures": report["failures"],
             },
             sort_keys=True,

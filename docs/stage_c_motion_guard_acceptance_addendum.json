@@ -1,6 +1,8 @@
 {
   "schema_version": 1,
   "report_kind": "stage_c_motion_guard_acceptance_addendum",
+  "historical_snapshot": true,
+  "superseded_by": "docs/stage_c_acceptance.json",
   "stage": "C - Target Tracking",
   "generated_on": "2026-07-30",
   "status": "PASS",

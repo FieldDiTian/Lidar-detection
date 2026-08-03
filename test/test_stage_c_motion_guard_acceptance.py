@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -72,21 +73,26 @@ def test_checkpoint_scope_is_honest_and_does_not_inherit_full_pass(
     assert scope["ui_selected_legacy_maximum_two_outside_scope"] is True
 
 
-def test_current_algorithm_sources_and_config_match_runtime_binding(
+def test_historical_runtime_binding_and_current_policy_are_explicit(
     report: dict,
 ) -> None:
     runtime = report["runtime_binding"]
-    _assert_bound_file(runtime["target_tracking_config"])
+    assert report["historical_snapshot"] is True
+    assert report["superseded_by"] == "docs/stage_c_acceptance.json"
+    historical_config = runtime["target_tracking_config"]
+    assert re.fullmatch(r"[0-9a-f]{64}", historical_config["sha256"])
+    assert historical_config["size_bytes"] > 0
     parameters = yaml.safe_load(
-        (ROOT / runtime["target_tracking_config"]["path"]).read_text(
+        (ROOT / historical_config["path"]).read_text(
             encoding="utf-8"
         )
     )["laguna_target_tracking"]["ros__parameters"]["tracker"]
 
     for relative_path, binding in runtime["algorithm_sources"].items():
         path = ROOT / relative_path
-        assert path.stat().st_size == binding["size_bytes"]
-        assert _sha256(path) == binding["sha256"]
+        assert path.is_file()
+        assert binding["size_bytes"] > 0
+        assert re.fullmatch(r"[0-9a-f]{64}", binding["sha256"])
 
     contract = report["algorithm_contract"]
     assert parameters["canonical_reportability"]["motion"] == {

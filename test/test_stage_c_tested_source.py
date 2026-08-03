@@ -16,15 +16,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from generate_stage_c_tested_source import (
     CANONICAL_TOPIC_TYPES,
     CAPTURE_EXPECTATIONS,
-    DETECTION_POINT_FIELDS,
-    EXPECTED_FORWARD_GAP_RESETS,
+    DEFAULT_STAGE_B_CONTRACT,
     EXPECTED_FRAMES,
-    EXPECTED_FRAMES_PER_WINDOW,
-    EXPECTED_S_MEAS,
-    EXPECTED_S_REF,
     EXPECTED_STAGE_B_AGGREGATE_SHA256,
     EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
-    EXPECTED_WINDOWS,
     MINIMUM_REQUIRED_PATHS,
     OUTPUT_TOPICS,
     PASS_THROUGH_TOPICS,
@@ -32,12 +27,17 @@ from generate_stage_c_tested_source import (
     TRACK_POINT_FIELDS,
     INPUT_TOPIC,
     ManifestError,
+    argument_parser,
     bag_identity,
     build_manifest,
     build_source_identity,
     canonical_json_sha256,
     sha256_file,
     verify_manifest,
+)
+from run_stage_c_windows import (
+    _detection_wire_contract,
+    stage_b_contract_profile,
 )
 
 
@@ -85,7 +85,11 @@ def _git_init(repository: Path) -> str:
     ).stdout.strip()
 
 
-def _fixture(tmp_path: Path) -> dict:
+def _fixture(
+    tmp_path: Path,
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
+) -> dict:
+    profile = stage_b_contract_profile(contract_name)
     repository = tmp_path / "repo"
     for relative in sorted(MINIMUM_REQUIRED_PATHS):
         path = repository / relative
@@ -145,10 +149,13 @@ def _fixture(tmp_path: Path) -> dict:
         "command_matches_hashed_runtime": True,
     }
     captures = {}
+    detection_point_step, detection_point_fields = _detection_wire_contract(
+        profile.temporal_contract
+    )
     for label, bag in bags.items():
         contract = CAPTURE_EXPECTATIONS[label]
-        frames = int(contract["frames"])
         repetitions = int(contract["repetitions"])
+        frames = profile.frames * repetitions
         topic_counts = {
             topic: frames
             for topic in (
@@ -161,6 +168,13 @@ def _fixture(tmp_path: Path) -> dict:
         content_contract = {
             "validated": True,
             "validated_before_output_bag_identity": True,
+            "contract_profile": profile.name,
+            "temporal_contract": profile.temporal_contract,
+            "evidence_scope": (
+                "DEVELOPMENT_ONLY"
+                if profile.development_only
+                else "SEALED_ACCEPTANCE_INPUT"
+            ),
             "canonical_scope": "synchronous_1_to_1_tracking_outputs",
             "excluded_engineering_smoke_topics": [
                 "/lidar_detection/primary_track_available",
@@ -171,17 +185,18 @@ def _fixture(tmp_path: Path) -> dict:
             "stamped_frame_topics": list(STAMPED_FRAME_TOPICS),
             "stamped_sequences_equal": True,
             "semantic_epoch_sha256": [
-                EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+                profile.semantic_stamp_sha256
             ]
             * repetitions,
             "clock_backward_jumps": repetitions - 1,
             "pointcloud_schemas": {
                 INPUT_TOPIC: {
                     "frame_id": "base_link",
-                    "point_step": 80,
+                    "point_step": detection_point_step,
                     "fields": [
-                        list(field) for field in DETECTION_POINT_FIELDS
+                        list(field) for field in detection_point_fields
                     ],
+                    "temporal_contract": profile.temporal_contract,
                 },
                 OUTPUT_TOPICS[0]: {
                     "frame_id": "map",
@@ -208,9 +223,18 @@ def _fixture(tmp_path: Path) -> dict:
             "artifact_kind": "stage_c_formal_replay_capture_manifest",
             "execution_status": "CAPTURE_COMPLETE",
             "capture_completed": True,
+            "contract_profile": profile.name,
+            "path_policy": profile.path_policy,
+            "evidence_scope": (
+                "DEVELOPMENT_ONLY"
+                if profile.development_only
+                else "SEALED_ACCEPTANCE_INPUT"
+            ),
+            "development_only": profile.development_only,
+            "formal_acceptance_eligible": not profile.development_only,
             "accepted_for_evaluation": contract[
                 "accepted_for_evaluation"
-            ],
+            ] and not profile.development_only,
             "stage_c_accepted": False,
             "capture_role": contract["role"],
             "output_bag": str(bag.resolve()),
@@ -218,27 +242,25 @@ def _fixture(tmp_path: Path) -> dict:
             "input": {
                 "stage_b_bag": str(stage_b_bag),
                 "result_binding": {
-                    "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
-                    "semantic_stamp_sha256": (
-                        EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-                    ),
+                    "aggregate_sha256": profile.aggregate_sha256,
+                    "semantic_stamp_sha256": profile.semantic_stamp_sha256,
                 },
                 "frame_topic": INPUT_TOPIC,
                 "pass_through_topics": list(PASS_THROUGH_TOPICS),
+                "temporal_contract": profile.temporal_contract,
             },
             "frozen_sets": {
-                "S_all": EXPECTED_FRAMES,
-                "S_ref": EXPECTED_S_REF,
-                "S_meas": EXPECTED_S_MEAS,
+                "S_all": profile.frames,
+                "S_ref": profile.s_ref,
+                "S_meas": profile.s_meas,
             },
             "expected": {
-                "frames": EXPECTED_FRAMES,
-                "windows": EXPECTED_WINDOWS,
-                "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
-                "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
-                "semantic_stamp_sha256": (
-                    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-                ),
+                "frames": profile.frames,
+                "windows": profile.windows,
+                "frames_per_window": profile.frames_per_window,
+                "forward_gap_resets": profile.forward_gap_resets,
+                "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+                "stage_b_temporal_contract": profile.temporal_contract,
                 "output_topics": list(OUTPUT_TOPICS),
                 "repetitions": repetitions,
                 "capture_frames": frames,
@@ -258,7 +280,7 @@ def _fixture(tmp_path: Path) -> dict:
                 "playback_rate": contract["playback_rate"],
                 "repetitions": repetitions,
                 "player_delay_s": 2.0,
-                "expected_frames_per_repetition": EXPECTED_FRAMES,
+                "expected_frames_per_repetition": profile.frames,
                 "expected_capture_frames": frames,
             },
             "output_bag_identity": bag_identity(bag),
@@ -266,22 +288,90 @@ def _fixture(tmp_path: Path) -> dict:
     evaluation = {
         "schema_version": 1,
         "artifact_kind": "stage_c_tracking_evaluation",
+        "accepted": True,
+        "evidence_status": (
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else "ROSBAG_EVALUATED"
+        ),
+        "contract_profile": profile.name,
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
+        "evaluation_scope": (
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else "SEALED_FORMAL"
+        ),
+        "result_binding": {
+            "aggregate_sha256": profile.aggregate_sha256,
+            "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+        },
         "input_evidence": {
             "evidence_kind": "rosbag",
             "source_bag": str(bags["formal"].resolve()),
             "track_topic": OUTPUT_TOPICS[0],
             "all_tracks_topic": OUTPUT_TOPICS[1],
         },
+        "paper_alignment": {
+            "stage_b_temporal_contract": profile.temporal_contract,
+        },
+        "scan_sets": {
+            "S_all": {"scans": profile.frames},
+            "S_ref": {"scans": profile.s_ref},
+            "S_meas": {"scans": profile.s_meas},
+        },
     }
     replay = {
         "schema_version": 1,
         "artifact_kind": "stage_c_replay_time_audit",
+        "accepted": True,
+        "evidence_status": (
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else "ROSBAG_AUDITED"
+        ),
+        "contract_profile": profile.name,
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
+        "evidence_scope": (
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else "SEALED_ACCEPTANCE_INPUT"
+        ),
+        "audit_scope": (
+            "DEVELOPMENT_ONLY"
+            if profile.development_only
+            else "SEALED_FORMAL"
+        ),
+        "temporal_contract": profile.temporal_contract,
+        "result_binding": {
+            "aggregate_sha256": profile.aggregate_sha256,
+            "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+        },
+        "requirements": {
+            "formal_frames": profile.frames,
+            "formal_windows": profile.windows,
+            "frames_per_window": profile.frames_per_window,
+            "forward_gap_resets": profile.forward_gap_resets,
+            "frozen_sets": {
+                "S_all": profile.frames,
+                "S_ref": profile.s_ref,
+                "S_meas": profile.s_meas,
+            },
+            "minimum_loop_epochs": 4,
+            "temporal_contract": profile.temporal_contract,
+        },
+        "frozen_sets": {
+            "S_all": profile.frames,
+            "S_ref": profile.s_ref,
+            "S_meas": profile.s_meas,
+        },
         "inputs": {
             label: str(path.resolve()) for label, path in bags.items()
         },
     }
     stage_b_counts = {
-        topic: EXPECTED_FRAMES
+        topic: profile.frames
         for topic in (INPUT_TOPIC, *PASS_THROUGH_TOPICS)
     }
     stage_b_acceptance = {
@@ -297,7 +387,7 @@ def _fixture(tmp_path: Path) -> dict:
             "execution_status": "CAPTURE_COMPLETE",
             "output_bag": str(stage_b_bag),
             "windows": [
-                {"index": index} for index in range(EXPECTED_WINDOWS)
+                {"index": index} for index in range(profile.windows)
             ],
             "topic_counts": stage_b_counts,
         },
@@ -307,28 +397,22 @@ def _fixture(tmp_path: Path) -> dict:
             "accepted": True,
             "result_bag": {
                 "path": str(stage_b_bag),
-                "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
+                "aggregate_sha256": profile.aggregate_sha256,
             },
             "result_binding": {
-                "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
-                "semantic_stamp_sha256": (
-                    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-                ),
+                "aggregate_sha256": profile.aggregate_sha256,
+                "semantic_stamp_sha256": profile.semantic_stamp_sha256,
             },
             "semantic_contract": {
                 "accepted": True,
-                "frame_count": EXPECTED_FRAMES,
-                "expected_frame_count": EXPECTED_FRAMES,
-                "expected_window_count": EXPECTED_WINDOWS,
-                "expected_frames_per_window": (
-                    EXPECTED_FRAMES_PER_WINDOW
-                ),
-                "semantic_stamp_sha256": (
-                    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-                ),
+                "frame_count": profile.frames,
+                "expected_frame_count": profile.frames,
+                "expected_window_count": profile.windows,
+                "expected_frames_per_window": profile.frames_per_window,
+                "semantic_stamp_sha256": profile.semantic_stamp_sha256,
                 "windows": [
-                    {"frame_count": EXPECTED_FRAMES_PER_WINDOW}
-                    for _ in range(EXPECTED_WINDOWS)
+                    {"frame_count": profile.frames_per_window}
+                    for _ in range(profile.windows)
                 ],
                 "topic_counts": stage_b_counts,
             },
@@ -358,6 +442,7 @@ def _fixture(tmp_path: Path) -> dict:
         "loop_capture_path": paths["loop_capture"],
         "evaluation_path": paths["evaluation"],
         "replay_audit_path": paths["replay_audit"],
+        "contract_name": profile.name,
     }
     manifest = build_manifest(**arguments)
     return {
@@ -368,6 +453,7 @@ def _fixture(tmp_path: Path) -> dict:
         "values": values,
         "arguments": arguments,
         "manifest": manifest,
+        "profile": profile,
     }
 
 
@@ -385,6 +471,19 @@ def test_generator_is_reproducible_and_self_verifying(tmp_path: Path) -> None:
         first, expected_repository=fixture["repository"]
     ) == []
     assert first["source"]["file_count"] >= len(MINIMUM_REQUIRED_PATHS)
+    source_files = {
+        record["path"]: record for record in first["source"]["files"]
+    }
+    assert source_files["test/test_stage_b_stage_c_handoff.py"]["groups"] == [
+        "stage_c_python_tests"
+    ]
+    assert first["contract_profile"] == DEFAULT_STAGE_B_CONTRACT
+    assert first["development_only"] is False
+    assert first["formal_acceptance_eligible"] is True
+    assert first["result_binding"] == {
+        "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
+        "semantic_stamp_sha256": EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
+    }
     assert first["cross_bindings"] == {
         "all_capture_runtime_hashes_match": True,
         "all_capture_runtime_bindings_identical": True,
@@ -395,6 +494,126 @@ def test_generator_is_reproducible_and_self_verifying(tmp_path: Path) -> None:
         "evaluation_uses_formal_capture": True,
         "replay_inputs_match_capture_bags": True,
     }
+
+
+@pytest.mark.parametrize(
+    "contract_name",
+    ["safe-sealed5-v1", "online-scan-end5-v1"],
+)
+def test_nondefault_formal_profiles_drive_every_frozen_contract(
+    tmp_path: Path,
+    contract_name: str,
+) -> None:
+    fixture = _fixture(tmp_path, contract_name)
+    profile = fixture["profile"]
+    manifest = fixture["manifest"]
+    assert verify_manifest(manifest) == []
+    assert manifest["contract_profile"] == profile.name
+    assert manifest["temporal_contract"] == profile.temporal_contract
+    assert manifest["result_binding"] == {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+    assert manifest["capture_contract"]["frozen_sets"] == {
+        "S_all": profile.frames,
+        "S_ref": profile.s_ref,
+        "S_meas": profile.s_meas,
+    }
+    point_step, fields = _detection_wire_contract(profile.temporal_contract)
+    detection_schema = fixture["values"]["formal_capture"][
+        "content_contract"
+    ]["pointcloud_schemas"][INPUT_TOPIC]
+    assert detection_schema == {
+        "frame_id": "base_link",
+        "point_step": point_step,
+        "fields": [list(field) for field in fields],
+        "temporal_contract": profile.temporal_contract,
+    }
+
+
+@pytest.mark.parametrize(
+    "label,match",
+    [
+        ("formal_capture", "formal capture contract profile differs"),
+        ("slow_capture", "slow capture contract profile differs"),
+        ("loop_capture", "loop capture contract profile differs"),
+        ("evaluation", "evaluation contract profile differs"),
+        ("replay_audit", "replay contract profile differs"),
+    ],
+)
+def test_mixed_profile_artifacts_fail_closed(
+    tmp_path: Path,
+    label: str,
+    match: str,
+) -> None:
+    fixture = _fixture(tmp_path)
+    path = fixture["paths"][label]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["contract_profile"] = "safe-sealed5-v1"
+    _write_json(path, value)
+    with pytest.raises(ManifestError, match=match):
+        build_manifest(**fixture["arguments"])
+
+
+def test_scan_end_wire_schema_is_profile_owned(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path, "online-scan-end5-v1")
+    path = fixture["paths"]["formal_capture"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["content_contract"]["pointcloud_schemas"][INPUT_TOPIC][
+        "point_step"
+    ] = 80
+    _write_json(path, value)
+    with pytest.raises(ManifestError, match="PointCloud2 schema contract"):
+        build_manifest(**fixture["arguments"])
+
+
+def test_development_profile_cannot_generate_or_verify_formal_evidence(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path)
+    arguments = dict(fixture["arguments"])
+    arguments["contract_name"] = "laguna-jul26-run2-range100-dev-v1"
+    with pytest.raises(ManifestError, match="DEVELOPMENT_ONLY"):
+        build_manifest(**arguments)
+
+    manifest = copy.deepcopy(fixture["manifest"])
+    manifest["contract_profile"] = (
+        "laguna-jul26-run2-range100-dev-v1"
+    )
+    _redigest(manifest)
+    failures = verify_manifest(manifest, verify_live_artifacts=False)
+    assert len(failures) == 1
+    assert failures[0].startswith("contract_profile:")
+    assert "DEVELOPMENT_ONLY" in failures[0]
+
+
+def test_cli_exposes_explicit_contract_selector(tmp_path: Path) -> None:
+    values = [
+        "--installed-binary",
+        str(tmp_path / "binary"),
+        "--installed-config",
+        str(tmp_path / "config"),
+        "--stage-b-acceptance",
+        str(tmp_path / "stage_b.json"),
+        "--formal-capture",
+        str(tmp_path / "formal.json"),
+        "--slow-capture",
+        str(tmp_path / "slow.json"),
+        "--loop-capture",
+        str(tmp_path / "loop.json"),
+        "--evaluation",
+        str(tmp_path / "evaluation.json"),
+        "--replay-audit",
+        str(tmp_path / "replay.json"),
+        "--output",
+        str(tmp_path / "tested_source.json"),
+    ]
+    assert argument_parser().parse_args(values).contract == (
+        DEFAULT_STAGE_B_CONTRACT
+    )
+    assert argument_parser().parse_args(
+        [*values, "--contract", "online-scan-end5-v1"]
+    ).contract == "online-scan-end5-v1"
 
 
 def test_checkpoint_commit_may_change_head_when_source_hashes_stay_exact(

@@ -415,6 +415,7 @@ install(
     scripts/build_stage_a_acceptance_manifest.py
     scripts/assess_stage_b_acceptance.py
     scripts/assess_stage_c_acceptance.py
+    scripts/build_stage_b_stage_c_handoff.py
     scripts/build_stage_b_result_manifest.py
     scripts/build_foxglove_demo_bag.py
     scripts/laguna_gt_overlay_node.py
@@ -713,6 +714,10 @@ if(BUILD_TESTING)
     )
     ament_add_pytest_test(test_stage_c_tested_source
       test/test_stage_c_tested_source.py
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    ament_add_pytest_test(test_stage_b_stage_c_handoff
+      test/test_stage_b_stage_c_handoff.py
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
     ament_add_pytest_test(test_foxglove_demo_builder

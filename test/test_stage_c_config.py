@@ -43,7 +43,7 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     assert tracker["point_count_measurement_noise"] == {
         "enabled": True,
         "reference_count": 20,
-        "minimum_scale": pytest.approx(0.2),
+        "minimum_scale": pytest.approx(1.0),
         "maximum_scale": pytest.approx(4.0),
     }
     assert tracker["management_window"] == 20
@@ -96,10 +96,24 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     assert tracker["bootstrap_maximum_sample_age_s"] == pytest.approx(0.5)
     assert tracker["bootstrap_maximum_sample_gap_s"] == pytest.approx(0.2)
     assert tracker["bootstrap_minimum_dt_s"] > 0.0
-    assert tracker["bootstrap_maximum_model_residual_m"] == pytest.approx(1.25)
+    assert tracker["bootstrap_maximum_model_residual_m"] == pytest.approx(2.0)
     assert tracker["bootstrap_maximum_speed_mps"] == pytest.approx(
         310.0 / 3.6
     )
+    assert tracker["provisional_association"] == {
+        "enabled": False,
+        "minimum_samples": 3,
+        "minimum_span_s": pytest.approx(0.2),
+        "maximum_sample_gap_s": pytest.approx(0.2),
+        "minimum_speed_mps": pytest.approx(2.0),
+        "maximum_model_residual_m": pytest.approx(2.0),
+        "required_consecutive_fits": 2,
+        "strong_geometry": {
+            "minimum_point_count": 20,
+            "minimum_observed_area_m2": pytest.approx(1.5),
+            "minimum_observed_span_m": pytest.approx(2.0),
+        },
+    }
 
     declared = _declared_parameters(node_source)
     assert {
@@ -164,9 +178,33 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
             "minimum_age_difference_iterations"
         ),
         "tracker.bootstrap_maximum_model_residual_m",
+        "tracker.provisional_association.enabled",
+        "tracker.provisional_association.minimum_samples",
+        "tracker.provisional_association.minimum_span_s",
+        "tracker.provisional_association.maximum_sample_gap_s",
+        "tracker.provisional_association.minimum_speed_mps",
+        "tracker.provisional_association.maximum_model_residual_m",
+        "tracker.provisional_association.required_consecutive_fits",
+        (
+            "tracker.provisional_association.strong_geometry."
+            "minimum_point_count"
+        ),
+        (
+            "tracker.provisional_association.strong_geometry."
+            "minimum_observed_area_m2"
+        ),
+        (
+            "tracker.provisional_association.strong_geometry."
+            "minimum_observed_span_m"
+        ),
     }.issubset(declared)
     assert not any("heading" in name or "map_yaw" in name for name in declared)
     assert '"measurement_model", "MAP_XY_ONLY"' in node_source
+    assert '"association_support_metadata",' in node_source
+    assert (
+        '"MAP_XY_PLUS_STRONG_GEOMETRY_FOR_ISOLATED_PROVISIONAL_EDGES"'
+        in node_source
+    )
     assert '"association_measurement_noise",' in node_source
     assert '"PAPER_BASE_R_UNSCALED"' in node_source
     assert (
@@ -175,6 +213,10 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     )
     assert '"measurement_update_noise",' in node_source
     assert '"POINT_COUNT_CLAMPED"' in node_source
+    assert (
+        '"measurement_update_minimum_covariance_is_paper_r",'
+        in node_source
+    )
     assert '"body_heading_measurement_used", "false"' in node_source
     assert '"cluster_label_used_as_track_id", "false"' in node_source
     assert '"bootstrap_maximum_model_residual_m",' in node_source
@@ -225,6 +267,26 @@ def test_paper_table_i_and_position_only_measurement_are_frozen(
     assert (
         '"canonical_conflict_suppression_body_heading_used",' in node_source
     )
+    assert '"provisional_association_scope",' in node_source
+    assert (
+        '"TENTATIVE_GNN_EDGE_MEAN_ONLY_THEN_OFFICIAL_EKF_UPDATE"'
+        in node_source
+    )
+    assert '"provisional_velocity_published", "false"' in node_source
+    assert '"provisional_state_serialized", "false"' in node_source
+    assert (
+        '"OFFICIAL_CVTR_MEAN_PRE_RESCUE_IF_PROVISIONAL_SELECTED"'
+        in node_source
+    )
+    assert '"provisional_gate_metric_serialized", "false"' in node_source
+    assert (
+        '"provisional_association_truth_assisted", "false"' in node_source
+    )
+    assert (
+        '"provisional_association_track_count_limited", "false"'
+        in node_source
+    )
+    assert 'point_field("provisional' not in node_source
 
 
 def test_sensor_time_epoch_and_nonmutating_prediction_are_explicit(

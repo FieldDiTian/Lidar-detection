@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import hashlib
 import json
 import math
 import statistics
@@ -35,16 +36,22 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from generate_stage_c_tested_source import ManifestError, bag_identity
 from run_stage_c_windows import (
+    ARTIFACT_KIND as STAGE_C_CAPTURE_ARTIFACT_KIND,
+    CANONICAL_TOPIC_TYPES,
+    CAPTURE_ROLE_PLAYBACK_RATES,
     DEFAULT_STAGE_B_CONTRACT,
-    EXPECTED_FRAMES,
-    EXPECTED_FRAMES_PER_WINDOW,
-    EXPECTED_S_MEAS,
-    EXPECTED_S_REF,
-    EXPECTED_STAGE_B_AGGREGATE_SHA256,
-    EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256,
-    EXPECTED_WINDOWS,
+    DEFAULT_OUTPUT_TOPICS,
+    INPUT_TOPIC,
+    LEGACY_DETECTION_POINT_FIELDS,
+    LEGACY_DETECTION_POINT_STEP,
+    PASS_THROUGH_TOPICS,
+    SCAN_END_DETECTION_POINT_FIELDS,
+    SCAN_END_DETECTION_POINT_STEP,
     STAGE_B_CONTRACT_PROFILES,
+    STAMPED_FRAME_TOPICS,
+    TRACK_POINT_FIELDS as CAPTURE_TRACK_POINT_FIELDS,
     ContractError,
     semantic_stamp_sha256,
     stage_b_contract_profile,
@@ -72,6 +79,7 @@ SOURCE_TRANSPONDER = 1
 # evidence deliberately contains disjoint windows, so expose that cold-start
 # effect separately instead of hiding it inside the raw tracking probability.
 PAPER_CONFIRMATION_HITS = 6
+RAW_OBSERVABLE_POINT_THRESHOLD = 3
 SEGMENTATION_LATENCY_TOPIC = (
     "/lidar_detection/segmentation_latency_ms"
 )
@@ -96,6 +104,9 @@ class Thresholds:
     minimum_tracking_probability: float | None = None
     minimum_persistent_true_frames: int = 1
     maximum_consecutive_id_switches: int = 0
+    minimum_raw_observable_post_cold_start_recall: float = 0.75
+    maximum_raw_observable_missed_run_frames: int = 10
+    minimum_raw_observable_window_scans: int = 30
 
 
 @dataclass(frozen=True)
@@ -111,6 +122,15 @@ class DirectSpeedReference:
     """Direct offline speed samples plus their auditable source provenance."""
 
     samples: tuple[DirectSpeedSample, ...]
+    provenance: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class RawObservabilityEvidence:
+    """Validated raw-return eligibility aligned to one Stage-B cohort."""
+
+    raw_observable_by_ordinal: tuple[bool, ...]
+    raw_roi_points_by_ordinal: tuple[int, ...]
     provenance: Mapping[str, Any]
 
 
@@ -204,7 +224,13 @@ def verify_scan_end_track_bag_binding(
     manifest: Mapping[str, Any],
     temporal_contract: str,
 ) -> dict[str, Any] | None:
-    """Bind a scan-end combined A/B/C track bag to the Stage-B manifest."""
+    """Legacy combined-bag helper retained for API compatibility.
+
+    The production CLI no longer uses this path.  A real Stage-C output bag is
+    now bound through :func:`verify_stage_c_capture_binding`, which requires a
+    finalized Stage-C capture manifest instead of pretending that the tracker
+    output directory is the Stage-B input directory.
+    """
 
     if temporal_contract == LEGACY_STAGE_B_TEMPORAL_CONTRACT:
         return None
@@ -221,6 +247,639 @@ def verify_scan_end_track_bag_binding(
             "scan-end track bag differs from the manifest result bag"
         )
     return verify_bag_identity(track_bag, identity)
+
+
+def _sha256_string(value: Any, label: str) -> str:
+    digest = str(value)
+    if len(digest) != 64 or any(
+        character not in "0123456789abcdef" for character in digest
+    ):
+        raise ContractError(f"{label} must be a lowercase SHA-256 digest")
+    return digest
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def validate_raw_observability(
+    raw_observability: Mapping[str, Any],
+    stage_b_evaluation: Mapping[str, Any],
+    *,
+    contract_name: str,
+    provenance: Mapping[str, Any],
+) -> RawObservabilityEvidence:
+    """Validate exact raw-return membership against the Stage-B frame order."""
+
+    profile = stage_b_contract_profile(contract_name)
+    expected_binding = {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+    if raw_observability.get("schema_version") != 2:
+        raise ContractError("raw-observability schema_version must be 2")
+    if raw_observability.get("result_binding") != expected_binding:
+        raise ContractError("raw-observability result binding differs")
+
+    evaluation_frames_value = stage_b_evaluation.get("frames")
+    raw_frames_value = raw_observability.get("frames")
+    if (
+        not isinstance(evaluation_frames_value, list)
+        or not isinstance(raw_frames_value, list)
+        or len(evaluation_frames_value) != profile.frames
+        or len(raw_frames_value) != profile.frames
+    ):
+        raise ContractError(
+            "raw-observability and Stage-B evaluation must contain exactly "
+            f"{profile.frames} frames"
+        )
+    evaluation_frames = [
+        _mapping(value, f"stage_b_evaluation.frames[{index}]")
+        for index, value in enumerate(evaluation_frames_value)
+    ]
+    raw_frames = [
+        _mapping(value, f"raw_observability.frames[{index}]")
+        for index, value in enumerate(raw_frames_value)
+    ]
+    expected_stamps = [int(frame["stamp_ns"]) for frame in evaluation_frames]
+    observed_stamps = [int(frame.get("stamp_ns", -1)) for frame in raw_frames]
+    if observed_stamps != expected_stamps:
+        raise ContractError(
+            "raw-observability semantic stamps/order differ from Stage B"
+        )
+    if semantic_stamp_sha256(observed_stamps) != profile.semantic_stamp_sha256:
+        raise ContractError("raw-observability semantic-stamp hash differs")
+
+    raw_points: list[int] = []
+    raw_observable: list[bool] = []
+    for index, (raw_frame, evaluation_frame) in enumerate(
+        zip(raw_frames, evaluation_frames, strict=True)
+    ):
+        if raw_frame.get("S_all") is not True:
+            raise ContractError(
+                f"raw_observability.frames[{index}].S_all must be true"
+            )
+        reference_resolved = bool(evaluation_frame.get("reference_resolved"))
+        if bool(raw_frame.get("S_ref")) != reference_resolved:
+            raise ContractError(
+                "raw-observability S_ref membership differs from Stage B"
+            )
+        point_count = raw_frame.get("raw_roi_points")
+        if point_count is None and not reference_resolved:
+            # The raw audit intentionally emits null when no target reference
+            # exists, because an oriented target ROI is undefined. These
+            # frames can never enter the raw-observable denominator.
+            point_count = 0
+        if (
+            isinstance(point_count, bool)
+            or not isinstance(point_count, int)
+            or point_count < 0
+        ):
+            raise ContractError(
+                f"raw_observability.frames[{index}].raw_roi_points is invalid"
+            )
+        raw_points.append(point_count)
+        raw_observable.append(
+            reference_resolved
+            and raw_frame.get("S_decoded_complete") is True
+            and point_count >= RAW_OBSERVABLE_POINT_THRESHOLD
+        )
+
+    aggregate = _mapping(
+        raw_observability.get("aggregate"), "raw_observability.aggregate"
+    )
+    if (
+        aggregate.get("S_all") != profile.frames
+        or aggregate.get("S_ref") != profile.s_ref
+    ):
+        raise ContractError("raw-observability aggregate S_all/S_ref differs")
+    return RawObservabilityEvidence(
+        raw_observable_by_ordinal=tuple(raw_observable),
+        raw_roi_points_by_ordinal=tuple(raw_points),
+        provenance=dict(provenance),
+    )
+
+
+def load_bound_raw_observability(
+    stage_b_handoff_path: Path,
+    stage_b_evaluation: Mapping[str, Any],
+    *,
+    contract_name: str,
+) -> RawObservabilityEvidence:
+    """Load raw-return evidence only through its sealed Stage-B handoff."""
+
+    profile = stage_b_contract_profile(contract_name)
+    expected_binding = {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+    handoff = _load_json(stage_b_handoff_path)
+    if (
+        handoff.get("schema_version") != 2
+        or handoff.get("artifact_kind")
+        != "stage_b_stage_c_profile_handoff"
+        or handoff.get("contract_profile") != profile.name
+        or handoff.get("engineering_checkpoint_passed") is not True
+        or handoff.get("result_binding") != expected_binding
+    ):
+        raise ContractError("Stage-B handoff status/profile/binding differs")
+    result_manifest = _mapping(
+        handoff.get("result_manifest"), "stage_b_handoff.result_manifest"
+    )
+    if result_manifest.get("result_binding") != expected_binding:
+        raise ContractError("Stage-B handoff nested result binding differs")
+    engineering = _mapping(
+        handoff.get("raw_observable_engineering"),
+        "stage_b_handoff.raw_observable_engineering",
+    )
+    if (
+        engineering.get("passed") is not True
+        or engineering.get("raw_point_threshold")
+        != RAW_OBSERVABLE_POINT_THRESHOLD
+    ):
+        raise ContractError("Stage-B handoff raw-observable contract differs")
+
+    handoff_provenance = _mapping(
+        handoff.get("provenance"), "stage_b_handoff.provenance"
+    )
+    record = _mapping(
+        handoff_provenance.get("raw_observability"),
+        "stage_b_handoff.provenance.raw_observability",
+    )
+    raw_path_value = record.get("path")
+    if not isinstance(raw_path_value, str) or not raw_path_value:
+        raise ContractError("raw-observability provenance path is invalid")
+    raw_path = Path(raw_path_value)
+    if not raw_path.is_absolute() or not raw_path.is_file():
+        raise ContractError("raw-observability provenance path is not a file")
+    size_bytes = record.get("size_bytes")
+    if (
+        isinstance(size_bytes, bool)
+        or not isinstance(size_bytes, int)
+        or size_bytes <= 0
+        or raw_path.stat().st_size != size_bytes
+    ):
+        raise ContractError("raw-observability live file size differs")
+    expected_sha256 = _sha256_string(
+        record.get("sha256"),
+        "stage_b_handoff.provenance.raw_observability.sha256",
+    )
+    if _file_sha256(raw_path) != expected_sha256:
+        raise ContractError("raw-observability live file SHA-256 differs")
+    if (
+        record.get("result_binding") != expected_binding
+        or record.get("frame_count") != profile.frames
+    ):
+        raise ContractError("raw-observability provenance metadata differs")
+
+    raw = _load_json(raw_path)
+    evidence = validate_raw_observability(
+        raw,
+        stage_b_evaluation,
+        contract_name=profile.name,
+        provenance={
+            "handoff_path": str(stage_b_handoff_path.resolve()),
+            "raw_observability": dict(record),
+            "result_binding": expected_binding,
+            "raw_point_threshold": RAW_OBSERVABLE_POINT_THRESHOLD,
+        },
+    )
+    evaluation_frames = [
+        _mapping(value, "stage_b_evaluation frame")
+        for value in stage_b_evaluation["frames"]
+    ]
+    eligible_by_window = [0] * profile.windows
+    matched_by_window = [0] * profile.windows
+    for ordinal, (eligible, evaluation_frame) in enumerate(
+        zip(
+            evidence.raw_observable_by_ordinal,
+            evaluation_frames,
+            strict=True,
+        )
+    ):
+        if not eligible:
+            continue
+        window_index = ordinal // profile.frames_per_window
+        eligible_by_window[window_index] += 1
+        association = _mapping(
+            evaluation_frame.get("association") or {},
+            "stage_b_evaluation association",
+        )
+        if bool(association.get("matched")):
+            matched_by_window[window_index] += 1
+    eligible_total = sum(eligible_by_window)
+    matched_total = sum(matched_by_window)
+    observed_recall = (
+        matched_total / eligible_total if eligible_total else None
+    )
+    handoff_recall = engineering.get("recall")
+    if (
+        engineering.get("eligible") != eligible_total
+        or engineering.get("matched") != matched_total
+        or engineering.get("eligible_by_window") != eligible_by_window
+        or engineering.get("matched_by_window") != matched_by_window
+        or isinstance(handoff_recall, bool)
+        or not isinstance(handoff_recall, (int, float))
+        or observed_recall is None
+        or not math.isclose(
+            float(handoff_recall), observed_recall, rel_tol=0.0, abs_tol=1e-12
+        )
+    ):
+        raise ContractError(
+            "Stage-B handoff raw-observable summary differs from bound JSON"
+        )
+    return evidence
+
+
+def _bag_file_records(
+    value: Any,
+    label: str,
+    *,
+    path_key: str,
+) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or not value:
+        raise ContractError(f"{label} must be a non-empty array")
+    records: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, item_value in enumerate(value):
+        item = _mapping(item_value, f"{label}[{index}]")
+        path_value = item.get(path_key)
+        if not isinstance(path_value, str) or not path_value:
+            raise ContractError(f"{label}[{index}].{path_key} is invalid")
+        path = Path(path_value)
+        if path.is_absolute() or ".." in path.parts or path == Path("."):
+            raise ContractError(f"{label}[{index}].{path_key} is unsafe")
+        if path_value in seen:
+            raise ContractError(f"{label} contains duplicate path {path_value}")
+        seen.add(path_value)
+        size_value = item.get("size_bytes")
+        if (
+            isinstance(size_value, bool)
+            or not isinstance(size_value, int)
+            or size_value < 0
+        ):
+            raise ContractError(f"{label}[{index}].size_bytes is invalid")
+        records.append(
+            {
+                path_key: path_value,
+                "size_bytes": size_value,
+                "sha256": _sha256_string(
+                    item.get("sha256"), f"{label}[{index}].sha256"
+                ),
+            }
+        )
+    return sorted(records, key=lambda record: str(record[path_key]))
+
+
+def _canonical_stage_b_file_manifest_sha256(
+    records: Sequence[Mapping[str, Any]],
+) -> str:
+    payload = json.dumps(
+        list(records), sort_keys=True, separators=(",", ":")
+    ).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _capture_expected_scope(development_only: bool) -> str:
+    return "DEVELOPMENT_ONLY" if development_only else "SEALED_ACCEPTANCE_INPUT"
+
+
+def _verify_capture_stage_b_identity(
+    capture: Mapping[str, Any],
+    stage_b_manifest: Mapping[str, Any],
+    stage_b_contract: Mapping[str, Any],
+    *,
+    contract_name: str,
+) -> None:
+    profile = stage_b_contract_profile(contract_name)
+    expected_binding = {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+    manifest_binding = _mapping(
+        stage_b_manifest.get("result_binding"),
+        "stage_b_manifest.result_binding",
+    )
+    if dict(manifest_binding) != expected_binding:
+        raise ContractError("Stage-B manifest binding differs from capture profile")
+    if stage_b_contract.get("result_binding") != expected_binding:
+        raise ContractError("validated Stage-B contract binding differs")
+
+    result_bag = _mapping(
+        stage_b_manifest.get("result_bag"),
+        "stage_b_manifest.result_bag",
+    )
+    if result_bag.get("aggregate_sha256") != profile.aggregate_sha256:
+        raise ContractError("Stage-B manifest bag aggregate differs")
+    manifest_bag_path_value = result_bag.get("path")
+    if (
+        not isinstance(manifest_bag_path_value, str)
+        or not manifest_bag_path_value
+    ):
+        raise ContractError("Stage-B manifest bag path is invalid")
+    manifest_bag_path = Path(manifest_bag_path_value).resolve()
+    manifest_files = _bag_file_records(
+        result_bag.get("files"),
+        "stage_b_manifest.result_bag.files",
+        path_key="relative_path",
+    )
+    manifest_file_count = result_bag.get("file_count")
+    manifest_total_size = result_bag.get("total_size_bytes")
+    if (
+        isinstance(manifest_file_count, bool)
+        or manifest_file_count != len(manifest_files)
+        or isinstance(manifest_total_size, bool)
+        or manifest_total_size
+        != sum(record["size_bytes"] for record in manifest_files)
+    ):
+        raise ContractError("Stage-B manifest bag accounting differs")
+
+    capture_input = _mapping(capture.get("input"), "capture.input")
+    if capture_input.get("result_binding") != expected_binding:
+        raise ContractError("capture Stage-B result binding differs")
+    capture_stage_b_path_value = capture_input.get("stage_b_bag")
+    if (
+        not isinstance(capture_stage_b_path_value, str)
+        or not capture_stage_b_path_value
+        or Path(capture_stage_b_path_value).resolve() != manifest_bag_path
+    ):
+        raise ContractError("capture Stage-B input bag path differs")
+    if (
+        capture_input.get("frame_topic") != INPUT_TOPIC
+        or capture_input.get("pass_through_topics")
+        != list(PASS_THROUGH_TOPICS)
+        or capture_input.get("temporal_contract")
+        != profile.temporal_contract
+    ):
+        raise ContractError("capture Stage-B input topic/time contract differs")
+
+    verified = _mapping(
+        capture_input.get("verified_bag_identity"),
+        "capture.input.verified_bag_identity",
+    )
+    verified_path_value = verified.get("path")
+    if (
+        not isinstance(verified_path_value, str)
+        or not verified_path_value
+        or Path(verified_path_value).resolve() != manifest_bag_path
+        or verified.get("matches_accepted_manifest") is not True
+        or verified.get("accepted_aggregate_sha256")
+        != profile.aggregate_sha256
+        or verified.get("hash_kind") != "full-file SHA-256"
+    ):
+        raise ContractError("capture Stage-B verified bag identity differs")
+    verified_files = _bag_file_records(
+        verified.get("files"),
+        "capture.input.verified_bag_identity.files",
+        path_key="relative_path",
+    )
+    if verified_files != manifest_files:
+        raise ContractError("capture Stage-B verified files differ from manifest")
+    if (
+        verified.get("file_count") != len(manifest_files)
+        or verified.get("total_size_bytes") != manifest_total_size
+        or verified.get("canonical_manifest_sha256")
+        != _canonical_stage_b_file_manifest_sha256(manifest_files)
+    ):
+        raise ContractError("capture Stage-B verified bag accounting differs")
+
+    if capture.get("frozen_sets") != stage_b_contract.get("sets"):
+        raise ContractError("capture frozen Stage-B sets differ")
+    if capture.get("windows") != stage_b_contract.get("windows"):
+        raise ContractError("capture Stage-B windows differ")
+    if capture.get("forward_gap_ns") != stage_b_contract.get("forward_gap_ns"):
+        raise ContractError("capture Stage-B forward-gap contract differs")
+
+
+def _verify_capture_content_contract(
+    capture: Mapping[str, Any],
+    *,
+    contract_name: str,
+) -> None:
+    profile = stage_b_contract_profile(contract_name)
+    counts = _mapping(capture.get("topic_counts"), "capture.topic_counts")
+    expected_frame_topics = (
+        INPUT_TOPIC,
+        *PASS_THROUGH_TOPICS,
+        *DEFAULT_OUTPUT_TOPICS,
+    )
+    if set(counts) != {*expected_frame_topics, "/clock"}:
+        raise ContractError("capture topic set differs from formal contract")
+    for topic in expected_frame_topics:
+        value = counts.get(topic)
+        if isinstance(value, bool) or value != profile.frames:
+            raise ContractError(f"capture topic count differs for {topic}")
+    clock_count = counts.get("/clock")
+    if (
+        isinstance(clock_count, bool)
+        or not isinstance(clock_count, int)
+        or clock_count <= 0
+    ):
+        raise ContractError("capture has no valid /clock evidence")
+
+    content = _mapping(capture.get("content_contract"), "capture.content_contract")
+    expected_scope = _capture_expected_scope(profile.development_only)
+    required_content = {
+        "validated": True,
+        "validated_before_output_bag_identity": True,
+        "contract_profile": profile.name,
+        "temporal_contract": profile.temporal_contract,
+        "evidence_scope": expected_scope,
+        "canonical_scope": "synchronous_1_to_1_tracking_outputs",
+        "stamped_sequences_equal": True,
+        "clock_backward_jumps": 0,
+    }
+    if any(content.get(key) != value for key, value in required_content.items()):
+        raise ContractError("capture content contract was not canonically validated")
+    if content.get("excluded_engineering_smoke_topics") != [
+        "/lidar_detection/primary_track_available",
+        "/lidar_detection/tracked_vehicles_prediction",
+    ]:
+        raise ContractError("capture asynchronous-output scope differs")
+    if content.get("topic_types") != dict(sorted(CANONICAL_TOPIC_TYPES.items())):
+        raise ContractError("capture topic type contract differs")
+    if content.get("topic_counts") != dict(sorted(counts.items())):
+        raise ContractError("capture content/topic accounting differs")
+    if content.get("stamped_frame_topics") != list(STAMPED_FRAME_TOPICS):
+        raise ContractError("capture stamped topic contract differs")
+    if content.get("semantic_epoch_sha256") != [
+        profile.semantic_stamp_sha256
+    ]:
+        raise ContractError("capture semantic stamp epoch differs from Stage B")
+
+    detection_fields = (
+        SCAN_END_DETECTION_POINT_FIELDS
+        if profile.temporal_contract == SCAN_END_STAGE_B_TEMPORAL_CONTRACT
+        else LEGACY_DETECTION_POINT_FIELDS
+    )
+    detection_step = (
+        SCAN_END_DETECTION_POINT_STEP
+        if profile.temporal_contract == SCAN_END_STAGE_B_TEMPORAL_CONTRACT
+        else LEGACY_DETECTION_POINT_STEP
+    )
+    detection_schema = {
+        "frame_id": "base_link",
+        "point_step": detection_step,
+        "fields": [list(field) for field in detection_fields],
+    }
+    if profile.temporal_contract == SCAN_END_STAGE_B_TEMPORAL_CONTRACT:
+        detection_schema["temporal_contract"] = profile.temporal_contract
+    track_schema = {
+        "frame_id": "map",
+        "point_step": TRACK_POINT_STEP,
+        "fields": [list(field) for field in CAPTURE_TRACK_POINT_FIELDS],
+    }
+    if content.get("pointcloud_schemas") != {
+        INPUT_TOPIC: detection_schema,
+        DEFAULT_TRACK_TOPIC: track_schema,
+        DEFAULT_ALL_TRACKS_TOPIC: track_schema,
+    }:
+        raise ContractError("capture PointCloud2 schema contract differs")
+    if content.get("primary_disabled_contract") != {
+        "primary_speed_all_nan": True,
+        "diagnostic_frames": profile.frames,
+        "primary_selection": "disabled",
+        "primary_available": False,
+        "primary_output_frames": 0,
+        "primary_truth_assisted": False,
+    }:
+        raise ContractError("capture disabled-primary contract differs")
+
+
+def verify_stage_c_capture_binding(
+    track_bag: Path,
+    capture_manifest: Mapping[str, Any],
+    stage_b_manifest: Mapping[str, Any],
+    stage_b_contract: Mapping[str, Any],
+    *,
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
+    track_topic: str = DEFAULT_TRACK_TOPIC,
+    all_tracks_topic: str = DEFAULT_ALL_TRACKS_TOPIC,
+    tracking_latency_topic: str = DEFAULT_TRACK_LATENCY_TOPIC,
+) -> dict[str, Any]:
+    """Bind one formal Stage-C output bag to its sealed capture manifest."""
+
+    profile = stage_b_contract_profile(contract_name)
+    if (
+        track_topic != DEFAULT_TRACK_TOPIC
+        or all_tracks_topic != DEFAULT_ALL_TRACKS_TOPIC
+        or tracking_latency_topic != DEFAULT_TRACK_LATENCY_TOPIC
+    ):
+        raise ContractError(
+            "formal Stage-C capture evaluation requires canonical topics"
+        )
+    expected_scope = _capture_expected_scope(profile.development_only)
+    required_top_level = {
+        "schema_version": 1,
+        "artifact_kind": STAGE_C_CAPTURE_ARTIFACT_KIND,
+        "execution_status": "CAPTURE_COMPLETE",
+        "capture_completed": True,
+        "capture_role": "formal_evaluation",
+        "contract_profile": profile.name,
+        "evidence_scope": expected_scope,
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
+        "accepted_for_evaluation": not profile.development_only,
+        "stage_c_accepted": False,
+    }
+    if any(
+        capture_manifest.get(key) != value
+        for key, value in required_top_level.items()
+    ):
+        raise ContractError("Stage-C capture schema/status/profile differs")
+
+    expected = _mapping(capture_manifest.get("expected"), "capture.expected")
+    required_expected = {
+        "frames": profile.frames,
+        "windows": profile.windows,
+        "frames_per_window": profile.frames_per_window,
+        "forward_gap_resets": profile.forward_gap_resets,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+        "stage_b_temporal_contract": profile.temporal_contract,
+        "output_topics": list(DEFAULT_OUTPUT_TOPICS),
+        "repetitions": 1,
+        "capture_frames": profile.frames,
+    }
+    if any(expected.get(key) != value for key, value in required_expected.items()):
+        raise ContractError("Stage-C capture expected contract differs")
+
+    execution = _mapping(
+        capture_manifest.get("execution"), "capture.execution"
+    )
+    replay = _mapping(
+        capture_manifest.get("replay_contract"), "capture.replay_contract"
+    )
+    formal_rate = float(CAPTURE_ROLE_PLAYBACK_RATES["formal_evaluation"])
+    playback_rate = execution.get("playback_rate")
+    player_delay = execution.get("player_delay_s")
+    if (
+        execution.get("repetitions") != 1
+        or isinstance(playback_rate, bool)
+        or not isinstance(playback_rate, (int, float))
+        or not math.isfinite(float(playback_rate))
+        or float(playback_rate) != formal_rate
+        or isinstance(player_delay, bool)
+        or not isinstance(player_delay, (int, float))
+        or not math.isfinite(float(player_delay))
+        or float(player_delay) < 0.0
+    ):
+        raise ContractError("Stage-C capture execution contract differs")
+    required_replay = {
+        "capture_role": "formal_evaluation",
+        "playback_rate": formal_rate,
+        "repetitions": 1,
+        "player_delay_s": float(player_delay),
+        "expected_frames_per_repetition": profile.frames,
+        "expected_capture_frames": profile.frames,
+    }
+    if dict(replay) != required_replay:
+        raise ContractError("Stage-C capture replay contract differs")
+
+    _verify_capture_stage_b_identity(
+        capture_manifest,
+        stage_b_manifest,
+        stage_b_contract,
+        contract_name=profile.name,
+    )
+    _verify_capture_content_contract(
+        capture_manifest,
+        contract_name=profile.name,
+    )
+
+    output_bag_value = capture_manifest.get("output_bag")
+    if not isinstance(output_bag_value, str) or not output_bag_value:
+        raise ContractError("Stage-C capture output_bag is invalid")
+    resolved_track_bag = track_bag.resolve()
+    if Path(output_bag_value).resolve() != resolved_track_bag:
+        raise ContractError("track bag differs from capture output_bag")
+    declared_identity = _mapping(
+        capture_manifest.get("output_bag_identity"),
+        "capture.output_bag_identity",
+    )
+    declared_path = declared_identity.get("path")
+    if (
+        not isinstance(declared_path, str)
+        or not declared_path
+        or Path(declared_path).resolve() != resolved_track_bag
+    ):
+        raise ContractError("capture output bag identity path differs")
+    try:
+        live_identity = bag_identity(resolved_track_bag)
+    except ManifestError as error:
+        raise ContractError(f"cannot identify Stage-C track bag: {error}") from error
+    if dict(declared_identity) != live_identity:
+        raise ContractError("live Stage-C track bag identity differs from capture")
+    return {
+        "validated": True,
+        "contract_profile": profile.name,
+        "capture_role": "formal_evaluation",
+        "stage_b_result_binding": dict(stage_b_contract["result_binding"]),
+        "output_bag_identity": live_identity,
+    }
 
 
 def _finite(value: Any, label: str) -> float:
@@ -1096,12 +1755,56 @@ def evaluate(
     thresholds: Thresholds = Thresholds(),
     *,
     direct_speed_reference: DirectSpeedReference | None = None,
+    raw_observability: RawObservabilityEvidence | None = None,
     reference_maximum_side_gap_s: float = 0.25,
     contract_name: str = DEFAULT_STAGE_B_CONTRACT,
 ) -> dict[str, Any]:
     """Build the complete Stage-C metric report from normalized tracks."""
 
     profile = stage_b_contract_profile(contract_name)
+    if (
+        not math.isfinite(
+            thresholds.minimum_raw_observable_post_cold_start_recall
+        )
+        or not 0.0
+        <= thresholds.minimum_raw_observable_post_cold_start_recall
+        <= 1.0
+        or isinstance(
+            thresholds.maximum_raw_observable_missed_run_frames, bool
+        )
+        or thresholds.maximum_raw_observable_missed_run_frames < 0
+        or isinstance(thresholds.minimum_raw_observable_window_scans, bool)
+        or thresholds.minimum_raw_observable_window_scans <= 0
+    ):
+        raise ContractError("raw-observable stability thresholds are invalid")
+    if raw_observability is None and not profile.development_only:
+        raise ContractError(
+            "formal Stage-C evaluation requires bound raw-observability evidence"
+        )
+    if raw_observability is not None:
+        if not isinstance(raw_observability, RawObservabilityEvidence):
+            raise ContractError(
+                "raw_observability must be validated RawObservabilityEvidence"
+            )
+        if (
+            len(raw_observability.raw_observable_by_ordinal) != profile.frames
+            or len(raw_observability.raw_roi_points_by_ordinal)
+            != profile.frames
+        ):
+            raise ContractError("raw-observability evidence frame count differs")
+        raw_provenance = _mapping(
+            raw_observability.provenance, "raw_observability.provenance"
+        )
+        expected_raw_binding = {
+            "aggregate_sha256": profile.aggregate_sha256,
+            "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+        }
+        if (
+            raw_provenance.get("result_binding") != expected_raw_binding
+            or raw_provenance.get("raw_point_threshold")
+            != RAW_OBSERVABLE_POINT_THRESHOLD
+        ):
+            raise ContractError("raw-observability evidence provenance differs")
     temporal_contract = stage_b_temporal_contract_name(
         stage_b_evaluation
     )
@@ -1446,6 +2149,20 @@ def evaluate(
                 "S_ref": reference_resolved,
                 "S_meas": measurement_matched,
                 "S_track": matched_track is not None,
+                "S_raw_observable": (
+                    bool(
+                        raw_observability.raw_observable_by_ordinal[ordinal]
+                    )
+                    if raw_observability is not None
+                    else None
+                ),
+                "raw_roi_points": (
+                    int(
+                        raw_observability.raw_roi_points_by_ordinal[ordinal]
+                    )
+                    if raw_observability is not None
+                    else None
+                ),
                 "S_pair": measurement_matched and matched_track is not None,
                 "S_speed": (
                     matched_track is not None
@@ -1674,6 +2391,177 @@ def evaluate(
         and post_cold_start_detection_probability is not None
         else None
     )
+    raw_observable_post_cold_start_recall: float | None = None
+    raw_observable_maximum_missed_run: int | None = None
+    raw_observable_continuity_assessable = False
+    raw_observable_stability: dict[str, Any]
+    if raw_observability is None:
+        raw_observable_stability = {
+            "status": "NOT_RUN_DEVELOPMENT_PROFILE",
+            "acceptance_gated": False,
+            "raw_point_threshold": RAW_OBSERVABLE_POINT_THRESHOLD,
+            "total": None,
+            "windows": [],
+        }
+    else:
+        raw_windows: list[dict[str, Any]] = []
+        total_eligible = 0
+        total_tracked = 0
+        total_post_cold_eligible = 0
+        total_post_cold_tracked = 0
+        qualifying_window_count = 0
+        unassessable_window_count = 0
+        assessed_missed_runs: list[int] = []
+        for window_index in range(profile.windows):
+            window_reports = [
+                report
+                for report in frame_reports
+                if report["window_index"] == window_index
+            ]
+            eligible_reports = [
+                report
+                for report in window_reports
+                if report["S_raw_observable"] is True
+            ]
+            tracked_reports = [
+                report for report in eligible_reports if report["S_track"]
+            ]
+            post_cold_eligible = [
+                report
+                for report in eligible_reports
+                if int(report["ordinal"]) not in cold_start_ordinals
+            ]
+            post_cold_tracked = [
+                report for report in post_cold_eligible if report["S_track"]
+            ]
+            eligible_count = len(eligible_reports)
+            tracked_count = len(tracked_reports)
+            post_cold_eligible_count = len(post_cold_eligible)
+            post_cold_tracked_count = len(post_cold_tracked)
+            total_eligible += eligible_count
+            total_tracked += tracked_count
+            total_post_cold_eligible += post_cold_eligible_count
+            total_post_cold_tracked += post_cold_tracked_count
+
+            qualifies_for_continuity = (
+                eligible_count
+                >= thresholds.minimum_raw_observable_window_scans
+            )
+            if qualifies_for_continuity:
+                qualifying_window_count += 1
+            first_tracked = tracked_reports[0] if tracked_reports else None
+            longest_missed_run: int | None = None
+            if first_tracked is not None:
+                longest_missed_run = 0
+                current_missed_run = 0
+                first_tracked_ordinal = int(first_tracked["ordinal"])
+                for report in window_reports:
+                    if int(report["ordinal"]) <= first_tracked_ordinal:
+                        continue
+                    if report["S_raw_observable"] is not True:
+                        current_missed_run = 0
+                    elif report["S_track"]:
+                        current_missed_run = 0
+                    else:
+                        current_missed_run += 1
+                        longest_missed_run = max(
+                            longest_missed_run, current_missed_run
+                        )
+            if qualifies_for_continuity:
+                if longest_missed_run is None:
+                    unassessable_window_count += 1
+                else:
+                    assessed_missed_runs.append(longest_missed_run)
+            raw_windows.append(
+                {
+                    "window_index": window_index,
+                    "eligible": eligible_count,
+                    "tracked": tracked_count,
+                    "recall": (
+                        tracked_count / eligible_count
+                        if eligible_count
+                        else None
+                    ),
+                    "post_cold_start": {
+                        "eligible": post_cold_eligible_count,
+                        "tracked": post_cold_tracked_count,
+                        "recall": (
+                            post_cold_tracked_count
+                            / post_cold_eligible_count
+                            if post_cold_eligible_count
+                            else None
+                        ),
+                    },
+                    "qualifies_for_continuity_gate": (
+                        qualifies_for_continuity
+                    ),
+                    "first_raw_observable_tracked_ordinal": (
+                        int(first_tracked["ordinal"])
+                        if first_tracked is not None
+                        else None
+                    ),
+                    "first_raw_observable_tracked_stamp_ns": (
+                        int(first_tracked["stamp_ns"])
+                        if first_tracked is not None
+                        else None
+                    ),
+                    "longest_consecutive_raw_observable_missed_run_after_first_track_frames": (
+                        longest_missed_run
+                    ),
+                }
+            )
+        raw_observable_post_cold_start_recall = (
+            total_post_cold_tracked / total_post_cold_eligible
+            if total_post_cold_eligible
+            else None
+        )
+        raw_observable_maximum_missed_run = (
+            max(assessed_missed_runs) if assessed_missed_runs else None
+        )
+        raw_observable_continuity_assessable = (
+            qualifying_window_count > 0 and unassessable_window_count == 0
+        )
+        raw_observable_stability = {
+            "status": "EVALUATED",
+            "acceptance_gated": True,
+            "raw_point_threshold": RAW_OBSERVABLE_POINT_THRESHOLD,
+            "provenance": dict(raw_observability.provenance),
+            "cold_start_exclusion": {
+                "confirmation_hits": PAPER_CONFIRMATION_HITS,
+                "definition": (
+                    "exclude the first Mc-1 frozen Stage-B S_meas ordinals "
+                    "in each semantic reset window"
+                ),
+                "excluded_ordinals_by_window": (
+                    cold_start_ordinals_by_window
+                ),
+            },
+            "total": {
+                "eligible": total_eligible,
+                "tracked": total_tracked,
+                "recall": (
+                    total_tracked / total_eligible
+                    if total_eligible
+                    else None
+                ),
+                "post_cold_start": {
+                    "eligible": total_post_cold_eligible,
+                    "tracked": total_post_cold_tracked,
+                    "recall": raw_observable_post_cold_start_recall,
+                },
+            },
+            "continuity_gate": {
+                "minimum_eligible_scans_per_window": (
+                    thresholds.minimum_raw_observable_window_scans
+                ),
+                "qualifying_window_count": qualifying_window_count,
+                "unassessable_window_count": unassessable_window_count,
+                "maximum_longest_missed_run_frames": (
+                    raw_observable_maximum_missed_run
+                ),
+            },
+            "windows": raw_windows,
+        }
     map_radial = distribution(map_radial_errors)
     paired_map_x = distribution(paired_map_x_errors)
     paired_map_y = distribution(paired_map_y_errors)
@@ -1831,6 +2719,28 @@ def evaluate(
         and pipeline_latency["maximum"]
         < thresholds.maximum_pipeline_latency_ms,
     )
+    if raw_observability is not None:
+        _check(
+            checks,
+            "raw_observable_post_cold_start_recall",
+            raw_observable_post_cold_start_recall,
+            ">=",
+            thresholds.minimum_raw_observable_post_cold_start_recall,
+            raw_observable_post_cold_start_recall is not None
+            and raw_observable_post_cold_start_recall
+            >= thresholds.minimum_raw_observable_post_cold_start_recall,
+        )
+        _check(
+            checks,
+            "raw_observable_longest_missed_run_after_first_track_frames",
+            raw_observable_maximum_missed_run,
+            "<=",
+            thresholds.maximum_raw_observable_missed_run_frames,
+            raw_observable_continuity_assessable
+            and raw_observable_maximum_missed_run is not None
+            and raw_observable_maximum_missed_run
+            <= thresholds.maximum_raw_observable_missed_run_frames,
+        )
 
     # The paper publishes neither a 3 m radial p95 bound, a 3 m/s speed p95
     # bound, nor a global requirement that confirmed-track probability must
@@ -1968,6 +2878,7 @@ def evaluate(
             ),
         },
         "reference_evidence": reference_provenance,
+        "raw_observable_stability": raw_observable_stability,
         "stratified_diagnostics": stratified_diagnostics,
         "paper_alignment": {
             "state": ["x", "y", "v", "course", "yaw_rate"],
@@ -2216,6 +3127,14 @@ def argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stage-b-manifest", type=Path, required=True)
     parser.add_argument("--stage-b-evaluation", type=Path, required=True)
     parser.add_argument(
+        "--stage-b-handoff",
+        type=Path,
+        help=(
+            "required for formal evaluation; binds the raw-observability "
+            "JSON path, byte size, SHA-256, result binding, and frame order"
+        ),
+    )
+    parser.add_argument(
         "--contract",
         choices=tuple(sorted(STAGE_B_CONTRACT_PROFILES)),
         default=DEFAULT_STAGE_B_CONTRACT,
@@ -2227,6 +3146,14 @@ def argument_parser() -> argparse.ArgumentParser:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--track-bag", type=Path)
     source.add_argument("--track-capture-json", type=Path)
+    parser.add_argument(
+        "--capture-manifest",
+        type=Path,
+        help=(
+            "required with --track-bag; finalized Stage-C formal capture "
+            "manifest binding the Stage-B input and Stage-C output identity"
+        ),
+    )
     parser.add_argument(
         "--reference-bag",
         type=Path,
@@ -2258,12 +3185,38 @@ def argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--association-gate-m", type=float, default=5.0)
+    parser.add_argument(
+        "--minimum-raw-observable-post-cold-start-recall",
+        type=float,
+        default=0.75,
+    )
+    parser.add_argument(
+        "--maximum-raw-observable-missed-run-frames",
+        type=int,
+        default=10,
+    )
+    parser.add_argument(
+        "--minimum-raw-observable-window-scans",
+        type=int,
+        default=30,
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = argument_parser().parse_args(argv)
     try:
+        if arguments.track_bag is not None and arguments.capture_manifest is None:
+            raise ContractError(
+                "--capture-manifest is required with --track-bag"
+            )
+        if (
+            arguments.track_capture_json is not None
+            and arguments.capture_manifest is not None
+        ):
+            raise ContractError(
+                "--capture-manifest is only valid with --track-bag"
+            )
         source_repository = Path(__file__).resolve().parents[1]
         validate_stage_b_artifact_paths(
             contract_name=arguments.contract,
@@ -2273,23 +3226,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         manifest = _load_json(arguments.stage_b_manifest)
         stage_b_evaluation = _load_json(arguments.stage_b_evaluation)
-        validate_stage_b_contract(
+        stage_b_contract = validate_stage_b_contract(
             manifest,
             stage_b_evaluation,
             contract_name=arguments.contract,
         )
-        temporal_contract = stage_b_temporal_contract_name(
-            stage_b_evaluation
-        )
-        direct_speed_reference = read_direct_speed_reference_bag(
-            arguments.reference_bag,
-            reference_topic=arguments.reference_topic,
-        )
+        profile = stage_b_contract_profile(arguments.contract)
+        raw_observability: RawObservabilityEvidence | None = None
+        if arguments.stage_b_handoff is not None:
+            raw_observability = load_bound_raw_observability(
+                arguments.stage_b_handoff.resolve(),
+                stage_b_evaluation,
+                contract_name=arguments.contract,
+            )
+        elif not profile.development_only:
+            raise ContractError(
+                "--stage-b-handoff is required for formal evaluation"
+            )
+        capture_binding: dict[str, Any] | None = None
         if arguments.track_bag is not None:
-            verify_scan_end_track_bag_binding(
+            capture_manifest = _load_json(arguments.capture_manifest)
+            capture_binding = verify_stage_c_capture_binding(
                 arguments.track_bag,
+                capture_manifest,
                 manifest,
-                temporal_contract,
+                stage_b_contract,
+                contract_name=arguments.contract,
+                track_topic=arguments.track_topic,
+                all_tracks_topic=arguments.all_tracks_topic,
+                tracking_latency_topic=arguments.tracking_latency_topic,
             )
             capture = read_track_bag(
                 arguments.track_bag,
@@ -2299,16 +3264,43 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         else:
             capture = load_fixture_capture(arguments.track_capture_json)
+        direct_speed_reference = read_direct_speed_reference_bag(
+            arguments.reference_bag,
+            reference_topic=arguments.reference_topic,
+        )
         report = evaluate(
             stage_b_evaluation,
             capture,
-            Thresholds(association_gate_m=arguments.association_gate_m),
+            Thresholds(
+                association_gate_m=arguments.association_gate_m,
+                minimum_raw_observable_post_cold_start_recall=(
+                    arguments.minimum_raw_observable_post_cold_start_recall
+                ),
+                maximum_raw_observable_missed_run_frames=(
+                    arguments.maximum_raw_observable_missed_run_frames
+                ),
+                minimum_raw_observable_window_scans=(
+                    arguments.minimum_raw_observable_window_scans
+                ),
+            ),
             direct_speed_reference=direct_speed_reference,
+            raw_observability=raw_observability,
             reference_maximum_side_gap_s=(
                 arguments.reference_maximum_side_gap_s
             ),
             contract_name=arguments.contract,
         )
+        if capture_binding is not None:
+            report_input = _mapping(
+                report.get("input_evidence"), "report.input_evidence"
+            )
+            report_input["capture_manifest"] = {
+                "path": str(arguments.capture_manifest.resolve()),
+                "sha256": hashlib.sha256(
+                    arguments.capture_manifest.read_bytes()
+                ).hexdigest(),
+                **capture_binding,
+            }
     except (ContractError, KeyError, OSError, TypeError, ValueError) as error:
         print(f"Stage-C evaluation failed: {error}", file=sys.stderr)
         return 1

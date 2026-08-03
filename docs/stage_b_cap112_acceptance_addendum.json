@@ -1,6 +1,8 @@
 {
   "schema_version": 1,
   "report_kind": "stage_b_cap112_acceptance_addendum",
+  "historical_snapshot": true,
+  "superseded_by": "docs/stage_b_acceptance.json",
   "date": "2026-07-30",
   "stage": "B - Vehicle Detection and Pose Estimation",
   "status": "PASS",

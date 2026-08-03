@@ -22,13 +22,11 @@ from generate_stage_c_tested_source import (
     canonical_json_sha256,
 )
 from run_stage_c_windows import (
+    DEFAULT_STAGE_B_CONTRACT,
     DEFAULT_OUTPUT_TOPICS,
-    EXPECTED_FORWARD_GAP_RESETS,
     EXPECTED_FRAMES,
-    EXPECTED_FRAMES_PER_WINDOW,
-    EXPECTED_S_MEAS,
-    EXPECTED_S_REF,
-    EXPECTED_WINDOWS,
+    StageBContractProfile,
+    stage_b_contract_profile,
 )
 
 
@@ -37,11 +35,20 @@ FORMAL_BAG = "/fixture/stage_c_formal"
 SLOW_BAG = "/fixture/stage_c_slow"
 LOOP_BAG = "/fixture/stage_c_loop"
 SEMANTIC_SHA256 = "c" * 64
+DEFAULT_PROFILE = stage_b_contract_profile(DEFAULT_STAGE_B_CONTRACT)
 
 
-def stage_b() -> dict:
+def profile_binding(profile: StageBContractProfile) -> dict[str, str]:
+    return {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+
+
+def stage_b(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
+    binding = profile_binding(profile)
     topic_counts = {
-        topic: EXPECTED_FRAMES
+        topic: profile.frames
         for topic in (
             "/lidar_detection/vehicle_detections",
             "/lidar_detection/segmentation_latency_ms",
@@ -62,7 +69,7 @@ def stage_b() -> dict:
             "execution_status": "CAPTURE_COMPLETE",
             "output_bag": STAGE_B_BAG,
             "windows": [
-                {"index": index} for index in range(EXPECTED_WINDOWS)
+                {"index": index} for index in range(profile.windows)
             ],
             "topic_counts": topic_counts,
         },
@@ -72,25 +79,23 @@ def stage_b() -> dict:
             "accepted": True,
             "result_bag": {
                 "path": STAGE_B_BAG,
-                "aggregate_sha256": EXPECTED_BINDING[
-                    "aggregate_sha256"
-                ],
+                "aggregate_sha256": binding["aggregate_sha256"],
             },
-            "result_binding": copy.deepcopy(EXPECTED_BINDING),
+            "result_binding": copy.deepcopy(binding),
             "semantic_contract": {
                 "accepted": True,
-                "frame_count": EXPECTED_FRAMES,
-                "expected_frame_count": EXPECTED_FRAMES,
-                "expected_window_count": EXPECTED_WINDOWS,
+                "frame_count": profile.frames,
+                "expected_frame_count": profile.frames,
+                "expected_window_count": profile.windows,
                 "expected_frames_per_window": (
-                    EXPECTED_FRAMES_PER_WINDOW
+                    profile.frames_per_window
                 ),
-                "semantic_stamp_sha256": EXPECTED_BINDING[
+                "semantic_stamp_sha256": binding[
                     "semantic_stamp_sha256"
                 ],
                 "windows": [
-                    {"frame_count": EXPECTED_FRAMES_PER_WINDOW}
-                    for _ in range(EXPECTED_WINDOWS)
+                    {"frame_count": profile.frames_per_window}
+                    for _ in range(profile.windows)
                 ],
                 "topic_counts": topic_counts,
             },
@@ -98,9 +103,10 @@ def stage_b() -> dict:
     }
 
 
-def capture() -> dict:
+def capture(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
+    binding = profile_binding(profile)
     counts = {
-        topic: EXPECTED_FRAMES
+        topic: profile.frames
         for topic in (
             "/lidar_detection/vehicle_detections",
             "/lidar_detection/segmentation_latency_ms",
@@ -109,10 +115,13 @@ def capture() -> dict:
             *DEFAULT_OUTPUT_TOPICS,
         )
     }
-    counts["/clock"] = EXPECTED_FRAMES * 2
+    counts["/clock"] = profile.frames * 2
     return {
         "schema_version": 1,
         "artifact_kind": "stage_c_formal_replay_capture_manifest",
+        "contract_profile": profile.name,
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
         "execution_status": "CAPTURE_COMPLETE",
         "capture_completed": True,
         "accepted_for_evaluation": True,
@@ -131,27 +140,30 @@ def capture() -> dict:
             "latest_compiled_source_mtime_ns": 1,
             "binary_fresh_vs_compiled_source": True,
         },
-        "input": {"result_binding": copy.deepcopy(EXPECTED_BINDING)},
+        "input": {
+            "result_binding": copy.deepcopy(binding),
+            "temporal_contract": profile.temporal_contract,
+        },
         "frozen_sets": {
-            "S_all": EXPECTED_FRAMES,
-            "S_ref": EXPECTED_S_REF,
-            "S_meas": EXPECTED_S_MEAS,
+            "S_all": profile.frames,
+            "S_ref": profile.s_ref,
+            "S_meas": profile.s_meas,
         },
         "expected": {
-            "frames": EXPECTED_FRAMES,
-            "windows": EXPECTED_WINDOWS,
-            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
-            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
-            "semantic_stamp_sha256": EXPECTED_BINDING[
-                "semantic_stamp_sha256"
-            ],
+            "frames": profile.frames,
+            "windows": profile.windows,
+            "frames_per_window": profile.frames_per_window,
+            "forward_gap_resets": profile.forward_gap_resets,
+            "semantic_stamp_sha256": binding["semantic_stamp_sha256"],
+            "stage_b_temporal_contract": profile.temporal_contract,
             "output_topics": list(DEFAULT_OUTPUT_TOPICS),
         },
         "topic_counts": counts,
     }
 
 
-def evaluation() -> dict:
+def evaluation(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
+    binding = profile_binding(profile)
     comparison_shortfalls = [
         "p95_position_error_m",
         "paired_tracking_p95_not_worse_than_raw",
@@ -161,18 +173,24 @@ def evaluation() -> dict:
     return {
         "schema_version": 1,
         "artifact_kind": "stage_c_tracking_evaluation",
+        "contract_profile": profile.name,
+        "development_only": profile.development_only,
+        "formal_acceptance_eligible": not profile.development_only,
         "accepted": True,
         "evidence_status": "ROSBAG_EVALUATED",
         "failures": [],
-        "result_binding": copy.deepcopy(EXPECTED_BINDING),
+        "result_binding": copy.deepcopy(binding),
         "input_evidence": {
             "evidence_kind": "rosbag",
             "source_bag": FORMAL_BAG,
         },
         "scan_sets": {
-            "S_all": {"scans": EXPECTED_FRAMES},
-            "S_ref": {"scans": EXPECTED_S_REF},
-            "S_meas": {"scans": EXPECTED_S_MEAS},
+            "S_all": {"scans": profile.frames},
+            "S_ref": {"scans": profile.s_ref},
+            "S_meas": {"scans": profile.s_meas},
+        },
+        "paper_alignment": {
+            "stage_b_temporal_contract": profile.temporal_contract
         },
         "open_world": {
             "semantic_false_positive_probability": {
@@ -195,14 +213,15 @@ def evaluation() -> dict:
     }
 
 
-def replay() -> dict:
+def replay(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
+    binding = profile_binding(profile)
     return {
         "schema_version": 1,
         "artifact_kind": "stage_c_replay_time_audit",
         "accepted": True,
         "failures": [],
         "evidence_status": "ROSBAG_AUDITED",
-        "result_binding": copy.deepcopy(EXPECTED_BINDING),
+        "result_binding": copy.deepcopy(binding),
         "inputs": {
             "formal": FORMAL_BAG,
             "slow": SLOW_BAG,
@@ -213,12 +232,12 @@ def replay() -> dict:
             for name in acceptance_module.REQUIRED_REPLAY_CHECKS
         },
         "formal": {
-            "frame_count": EXPECTED_FRAMES,
-            "forward_gap_resets_final": EXPECTED_FORWARD_GAP_RESETS,
+            "frame_count": profile.frames,
+            "forward_gap_resets_final": profile.forward_gap_resets,
             "track_semantic_sequence_sha256": SEMANTIC_SHA256,
         },
         "slow": {
-            "frame_count": EXPECTED_FRAMES,
+            "frame_count": profile.frames,
             "semantically_equal": True,
             "track_ids_equal": True,
             "full_track_payloads_equal": True,
@@ -226,21 +245,21 @@ def replay() -> dict:
             "track_semantic_sequence_sha256": SEMANTIC_SHA256,
         },
         "loop": {
-            "frame_count": EXPECTED_FRAMES * EXPECTED_LOOP_EPOCHS,
+            "frame_count": profile.frames * EXPECTED_LOOP_EPOCHS,
             "epoch_count": EXPECTED_LOOP_EPOCHS,
-            "epoch_lengths": [EXPECTED_FRAMES] * EXPECTED_LOOP_EPOCHS,
+            "epoch_lengths": [profile.frames] * EXPECTED_LOOP_EPOCHS,
             "epoch_forward_gap_counts": [
-                EXPECTED_FORWARD_GAP_RESETS
+                profile.forward_gap_resets
             ]
             * EXPECTED_LOOP_EPOCHS,
             "forward_gap_resets_final": (
-                EXPECTED_FORWARD_GAP_RESETS * EXPECTED_LOOP_EPOCHS
+                profile.forward_gap_resets * EXPECTED_LOOP_EPOCHS
             ),
             "backward_time_resets_final": EXPECTED_LOOP_EPOCHS - 1,
             "reset_counter_final": EXPECTED_LOOP_EPOCHS - 1,
             "epoch_reconfirmed": [True] * EXPECTED_LOOP_EPOCHS,
             "epoch_stamp_sha256": [
-                EXPECTED_BINDING["semantic_stamp_sha256"]
+                binding["semantic_stamp_sha256"]
             ]
             * EXPECTED_LOOP_EPOCHS,
             "epoch_track_semantic_sequence_sha256": [
@@ -309,11 +328,13 @@ def make_tested_source(
     }
 
 
-def evidence() -> tuple[dict, dict, dict, dict, dict]:
-    stage_b_value = stage_b()
-    capture_value = capture()
-    evaluation_value = evaluation()
-    replay_value = replay()
+def evidence(
+    profile: StageBContractProfile = DEFAULT_PROFILE,
+) -> tuple[dict, dict, dict, dict, dict]:
+    stage_b_value = stage_b(profile)
+    capture_value = capture(profile)
+    evaluation_value = evaluation(profile)
+    replay_value = replay(profile)
     source_value = make_tested_source(
         stage_b_value,
         capture_value,
@@ -386,11 +407,78 @@ def test_comparison_shortfalls_do_not_block_engineering_commit() -> None:
     report = assess(*values)
     assert report["engineering_checkpoint_passed"] is True
     assert report["commit_allowed"] is True
+    assert report["contract_profile"] == DEFAULT_STAGE_B_CONTRACT
+    assert report["result_binding"] == EXPECTED_BINDING
     assert report["comparison_shortfalls"] == evaluation()["acceptance"][
         "comparison_shortfalls"
     ]
     assert report["section_v_reproduced"] is False
     assert report["final_pipeline_acceptance_passed"] is False
+
+
+def test_explicit_nondefault_contract_drives_all_profile_checks() -> None:
+    profile = stage_b_contract_profile("safe-sealed5-v1")
+
+    report = assess(*evidence(profile), contract_name=profile.name)
+
+    assert report["engineering_checkpoint_passed"] is True
+    assert report["commit_allowed"] is True
+    assert report["contract_profile"] == profile.name
+    assert report["result_binding"] == profile_binding(profile)
+    assert report["formal_capture"] == {
+        "bag": FORMAL_BAG,
+        "frames": profile.frames,
+        "windows": profile.windows,
+        "frames_per_window": profile.frames_per_window,
+        "forward_gap_resets": profile.forward_gap_resets,
+    }
+
+
+def test_capture_and_evaluation_profile_bindings_fail_closed() -> None:
+    profile = stage_b_contract_profile("safe-sealed5-v1")
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+    ) = evidence(profile)
+    capture_value.pop("contract_profile")
+    evaluation_value["contract_profile"] = DEFAULT_STAGE_B_CONTRACT
+    source_value = make_tested_source(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+    )
+
+    report = assess(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        source_value,
+        contract_name=profile.name,
+    )
+
+    assert report["commit_allowed"] is False
+    assert "capture_contract_profile" in report["blocking_failures"]
+    assert "evaluation_contract_profile" in report["blocking_failures"]
+
+
+def test_development_contract_cannot_self_promote_to_formal_pass() -> None:
+    profile = stage_b_contract_profile(
+        "laguna-jul26-run2-range100-dev-v1"
+    )
+
+    report = assess(*evidence(profile), contract_name=profile.name)
+
+    assert report["development_only"] is True
+    assert report["formal_acceptance_eligible"] is False
+    assert report["commit_allowed"] is False
+    assert "contract_profile_not_formal_acceptance_eligible" in report[
+        "blocking_failures"
+    ]
 
 
 def test_engineering_failure_blocks_commit_but_is_not_comparison() -> None:
@@ -501,6 +589,54 @@ def test_tested_source_live_failure_blocks_commit() -> None:
         "tested_source_live:capture_contract:tampered"
         in report["blocking_failures"]
     )
+
+
+def test_cli_explicit_contract_accepts_matching_nondefault_profile(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    profile = stage_b_contract_profile("safe-sealed5-v1")
+    values = evidence(profile)
+    paths = {}
+    for label, value in zip(
+        ("stage_b", "capture", "evaluation", "replay", "source"),
+        values,
+        strict=True,
+    ):
+        path = tmp_path / f"{label}.json"
+        path.write_text(json.dumps(value), encoding="utf-8")
+        paths[label] = path
+    monkeypatch.setattr(
+        acceptance_module, "verify_manifest", lambda *args, **kwargs: []
+    )
+    output = tmp_path / "acceptance.json"
+
+    code = main(
+        [
+            "--repository",
+            str(ROOT),
+            "--contract",
+            profile.name,
+            "--stage-b-acceptance",
+            str(paths["stage_b"]),
+            "--capture-manifest",
+            str(paths["capture"]),
+            "--evaluation",
+            str(paths["evaluation"]),
+            "--replay-time-audit",
+            str(paths["replay"]),
+            "--tested-source",
+            str(paths["source"]),
+            "--output",
+            str(output),
+        ]
+    )
+
+    assert code == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["commit_allowed"] is True
+    assert report["contract_profile"] == profile.name
+    assert report["result_binding"] == profile_binding(profile)
 
 
 def test_cli_writes_fail_report_without_ignored_artifacts(

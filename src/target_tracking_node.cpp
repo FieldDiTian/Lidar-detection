@@ -146,6 +146,9 @@ struct TrackingCounters {
   std::uint64_t input_measurements{0U};
   std::uint64_t associations{0U};
   std::uint64_t noncompetitive_association_pairs{0U};
+  std::uint64_t provisional_association_tracks{0U};
+  std::uint64_t provisional_association_pairs{0U};
+  std::uint64_t provisional_associations{0U};
   std::uint64_t released_associated_measurements{0U};
   std::uint64_t tracks_created{0U};
   std::uint64_t tracks_deleted{0U};
@@ -571,6 +574,57 @@ private:
     config.bootstrap_maximum_speed_mps = declare_parameter<double>(
         "tracker.bootstrap_maximum_speed_mps",
         config.bootstrap_maximum_speed_mps);
+    config.provisional_association_enabled = declare_parameter<bool>(
+        "tracker.provisional_association.enabled",
+        config.provisional_association_enabled);
+    config.provisional_association_minimum_samples =
+        positive_size(
+            declare_parameter<std::int64_t>(
+                "tracker.provisional_association.minimum_samples",
+                static_cast<std::int64_t>(
+                    config.provisional_association_minimum_samples)),
+            "tracker.provisional_association.minimum_samples");
+    config.provisional_association_minimum_span_s = declare_parameter<double>(
+        "tracker.provisional_association.minimum_span_s",
+        config.provisional_association_minimum_span_s);
+    config.provisional_association_maximum_sample_gap_s =
+        declare_parameter<double>(
+            "tracker.provisional_association.maximum_sample_gap_s",
+            config.provisional_association_maximum_sample_gap_s);
+    config.provisional_association_minimum_speed_mps =
+        declare_parameter<double>(
+            "tracker.provisional_association.minimum_speed_mps",
+            config.provisional_association_minimum_speed_mps);
+    config.provisional_association_maximum_model_residual_m =
+        declare_parameter<double>(
+            "tracker.provisional_association.maximum_model_residual_m",
+            config.provisional_association_maximum_model_residual_m);
+    config.provisional_association_required_consecutive_fits =
+        positive_size(
+            declare_parameter<std::int64_t>(
+                "tracker.provisional_association.required_consecutive_fits",
+                static_cast<std::int64_t>(
+                    config
+                        .provisional_association_required_consecutive_fits)),
+            "tracker.provisional_association.required_consecutive_fits");
+    config.provisional_association_strong_geometry_minimum_point_count =
+        positive_size(
+            declare_parameter<std::int64_t>(
+                "tracker.provisional_association.strong_geometry.minimum_point_count",
+                static_cast<std::int64_t>(
+                    config
+                        .provisional_association_strong_geometry_minimum_point_count)),
+            "tracker.provisional_association.strong_geometry.minimum_point_count");
+    config.provisional_association_strong_geometry_minimum_observed_area_m2 =
+        declare_parameter<double>(
+            "tracker.provisional_association.strong_geometry.minimum_observed_area_m2",
+            config
+                .provisional_association_strong_geometry_minimum_observed_area_m2);
+    config.provisional_association_strong_geometry_minimum_observed_span_m =
+        declare_parameter<double>(
+            "tracker.provisional_association.strong_geometry.minimum_observed_span_m",
+            config
+                .provisional_association_strong_geometry_minimum_observed_span_m);
     return config;
   }
 
@@ -816,6 +870,12 @@ private:
       counters_.associations += step_stats.associations;
       counters_.noncompetitive_association_pairs +=
           step_stats.noncompetitive_association_pairs;
+      counters_.provisional_association_tracks +=
+          step_stats.provisional_association_tracks;
+      counters_.provisional_association_pairs +=
+          step_stats.provisional_association_pairs;
+      counters_.provisional_associations +=
+          step_stats.provisional_associations;
       counters_.released_associated_measurements +=
           step_stats.released_associated_measurements;
       counters_.tracks_created += step_stats.created_tracks;
@@ -1515,6 +1575,18 @@ private:
               value_string(step_stats.noncompetitive_association_pairs));
     add_value(status, "noncompetitive_association_pairs_total",
               value_string(counters_.noncompetitive_association_pairs));
+    add_value(status, "provisional_association_tracks_frame",
+              value_string(step_stats.provisional_association_tracks));
+    add_value(status, "provisional_association_tracks_total",
+              value_string(counters_.provisional_association_tracks));
+    add_value(status, "provisional_association_pairs_frame",
+              value_string(step_stats.provisional_association_pairs));
+    add_value(status, "provisional_association_pairs_total",
+              value_string(counters_.provisional_association_pairs));
+    add_value(status, "provisional_associations_frame",
+              value_string(step_stats.provisional_associations));
+    add_value(status, "provisional_associations_total",
+              value_string(counters_.provisional_associations));
     add_value(status, "associations_frame",
               value_string(step_stats.associations));
     add_value(status, "associations_total",
@@ -1571,6 +1643,11 @@ private:
     add_value(status, "association_measurement_noise",
               "PAPER_BASE_R_UNSCALED");
     add_value(
+        status, "association_support_metadata",
+        tracker_->config().provisional_association_enabled
+            ? "MAP_XY_PLUS_STRONG_GEOMETRY_FOR_ISOLATED_PROVISIONAL_EDGES"
+            : "MAP_XY_ONLY");
+    add_value(
         status, "association_cost",
         tracker_->config().gaussian_likelihood_association_cost_enabled
             ? "MAHALANOBIS_PLUS_GAUSSIAN_LOGDET_AND_MISS_PRIOR"
@@ -1588,6 +1665,10 @@ private:
               tracker_->config().point_count_measurement_noise_enabled
                   ? "POINT_COUNT_CLAMPED"
                   : "PAPER_BASE_R_UNSCALED");
+    add_value(
+        status, "measurement_update_minimum_covariance_is_paper_r",
+        bool_string(
+            tracker_->config().point_count_minimum_noise_scale >= 1.0));
     add_value(status, "point_count_measurement_noise_enabled",
               bool_string(
                   tracker_->config().point_count_measurement_noise_enabled));
@@ -1728,6 +1809,57 @@ private:
         status, "bootstrap_maximum_model_residual_m",
         value_string(
             tracker_->config().bootstrap_maximum_model_residual_m));
+    add_value(status, "provisional_association_enabled",
+              bool_string(
+                  tracker_->config().provisional_association_enabled));
+    add_value(status, "provisional_association_minimum_samples",
+              value_string(tracker_->config()
+                               .provisional_association_minimum_samples));
+    add_value(status, "provisional_association_minimum_span_s",
+              value_string(tracker_->config()
+                               .provisional_association_minimum_span_s));
+    add_value(status, "provisional_association_maximum_sample_gap_s",
+              value_string(tracker_->config()
+                               .provisional_association_maximum_sample_gap_s));
+    add_value(status, "provisional_association_minimum_speed_mps",
+              value_string(tracker_->config()
+                               .provisional_association_minimum_speed_mps));
+    add_value(status, "provisional_association_maximum_model_residual_m",
+              value_string(
+                  tracker_->config()
+                      .provisional_association_maximum_model_residual_m));
+    add_value(status, "provisional_association_required_consecutive_fits",
+              value_string(
+                  tracker_->config()
+                      .provisional_association_required_consecutive_fits));
+    add_value(
+        status,
+        "provisional_association_strong_geometry_minimum_point_count",
+        value_string(
+            tracker_->config()
+                .provisional_association_strong_geometry_minimum_point_count));
+    add_value(
+        status,
+        "provisional_association_strong_geometry_minimum_observed_area_m2",
+        value_string(
+            tracker_->config()
+                .provisional_association_strong_geometry_minimum_observed_area_m2));
+    add_value(
+        status,
+        "provisional_association_strong_geometry_minimum_observed_span_m",
+        value_string(
+            tracker_->config()
+                .provisional_association_strong_geometry_minimum_observed_span_m));
+    add_value(status, "provisional_association_scope",
+              "TENTATIVE_GNN_EDGE_MEAN_ONLY_THEN_OFFICIAL_EKF_UPDATE");
+    add_value(status, "provisional_velocity_published", "false");
+    add_value(status, "provisional_state_serialized", "false");
+    add_value(
+        status, "track_innovation_squared_semantics",
+        "OFFICIAL_CVTR_MEAN_PRE_RESCUE_IF_PROVISIONAL_SELECTED");
+    add_value(status, "provisional_gate_metric_serialized", "false");
+    add_value(status, "provisional_association_truth_assisted", "false");
+    add_value(status, "provisional_association_track_count_limited", "false");
     add_value(status, "output_is_planar", "true");
     add_value(status, "canonical_output_lifecycle",
               "CONFIRMED_AND_REPORTABLE");

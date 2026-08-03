@@ -20,10 +20,12 @@ struct CvtrMeasurement {
   double x{0.0};
   double y{0.0};
   std::int32_t source_index{-1};
-  // Stage B cluster support metadata. Point count changes only the covariance
-  // of an already-associated position update. Point count and observed extent
-  // may also contribute to the optional canonical-output reportability latch;
-  // neither changes association, EKF state, M/N lifecycle, or deletion.
+  // Stage B cluster support metadata. Point count may scale the covariance of
+  // an already-associated update, and point count plus observed extent may
+  // contribute to the optional canonical-output reportability latch. When
+  // provisional association is explicitly enabled, its separately configured
+  // strong-geometry gate also uses these fields to admit a rescue edge. They
+  // never directly set CVTR state, lifecycle, target count, or deletion.
   std::uint32_t point_count{0U};
   double observed_length_m{0.0};
   double observed_width_m{0.0};
@@ -155,6 +157,31 @@ struct CvtrTrackerConfig {
   // Paper Section IV describes the AV-21 maximum speed as 310 km/h. This
   // truth-independent physical envelope is only a sanity cap on initialization.
   double bootstrap_maximum_speed_mps{86.11111111111111};
+
+  // Laguna-only association aid for an uninitialized tentative track. A
+  // short, strong-geometry position history may estimate Cartesian motion
+  // before the formal five-sample bootstrap is ready. The estimate changes
+  // only the position used to score the next association edge. Its fitted
+  // velocity and provisional mean are never copied into or serialized as the
+  // official CVTR state. A selected rescue measurement still follows the
+  // ordinary EKF update, formal bootstrap, and paper M/N lifecycle.
+  // Defaults keep the extension disabled for library users; Laguna enables
+  // it explicitly after dataset-level validation.
+  bool provisional_association_enabled{false};
+  std::size_t provisional_association_minimum_samples{3U};
+  double provisional_association_minimum_span_s{0.20};
+  double provisional_association_maximum_sample_gap_s{0.20};
+  double provisional_association_minimum_speed_mps{2.0};
+  double provisional_association_maximum_model_residual_m{2.0};
+  std::size_t provisional_association_required_consecutive_fits{2U};
+  // Kept separate from canonical reportability so disabling or tuning output
+  // filtering cannot silently alter the association graph.
+  std::size_t
+      provisional_association_strong_geometry_minimum_point_count{20U};
+  double
+      provisional_association_strong_geometry_minimum_observed_area_m2{1.5};
+  double
+      provisional_association_strong_geometry_minimum_observed_span_m{2.0};
 };
 
 struct CvtrTrackEstimate {
@@ -176,8 +203,17 @@ struct CvtrTrackEstimate {
   std::size_t history_size{0U};
   std::size_t consecutive_misses{0U};
   bool kinematics_initialized{false};
+  // C++ debug view only. The ROS PointCloud2 track schema intentionally does
+  // not publish provisional association state or velocity.
+  bool provisional_association_active{false};
+  std::size_t provisional_association_consecutive_fits{0U};
   bool associated_this_iteration{false};
   std::int32_t source_index{-1};
+  // Squared innovation against the official CVTR prediction. For an ordinary
+  // association this is the metric used by the gate. If an isolated
+  // provisional rescue is selected, this deliberately remains the
+  // pre-rescue official value (and may exceed the gate); the provisional
+  // scoring metric is not serialized as an official track innovation.
   double innovation_squared{0.0};
   // Number of strong-geometry hits remaining in the rolling reportability
   // frame window. Retained under the historical field name for debug-wire
@@ -195,6 +231,13 @@ struct CvtrStepStats {
   // Mahalanobis-feasible pairs whose likelihood-aware pair cost is no better
   // than explicit track-unassignment plus measurement-birth.
   std::size_t noncompetitive_association_pairs{0U};
+  // Number of distinct tentative tracks and candidate edges whose originally
+  // infeasible official score was improved by the isolated provisional
+  // position, plus the subset selected by GNN. These are diagnostics only;
+  // provisional velocity is never exposed in track output.
+  std::size_t provisional_association_tracks{0U};
+  std::size_t provisional_association_pairs{0U};
+  std::size_t provisional_associations{0U};
   std::size_t associations{0U};
   // An associated measurement is released when the track that consumed it
   // fails the M/N elimination rule in the same iteration. The normal birth
@@ -273,6 +316,17 @@ class CvtrTracker {
       std::int64_t stamp_ns{0};
       double x{0.0};
       double y{0.0};
+      bool strong_geometry_support{false};
+    };
+
+    struct ProvisionalAssociationMotion {
+      bool valid{false};
+      std::int64_t reference_stamp_ns{0};
+      double reference_x{0.0};
+      double reference_y{0.0};
+      double velocity_x{0.0};
+      double velocity_y{0.0};
+      std::size_t consecutive_valid_fits{0U};
     };
 
     struct ReportabilityObservation {
@@ -295,6 +349,7 @@ class CvtrTracker {
     std::size_t consecutive_misses{0U};
     bool kinematics_initialized{false};
     std::deque<InitializationSample> initialization_samples;
+    ProvisionalAssociationMotion provisional_association_motion;
     bool associated_this_iteration{false};
     std::int32_t source_index{-1};
     double innovation_squared{0.0};
@@ -323,12 +378,19 @@ class CvtrTracker {
       const CvtrMeasurement &measurement) const;
   [[nodiscard]] bool
   is_strong_geometry_support(const CvtrMeasurement &measurement) const;
+  [[nodiscard]] bool is_provisional_strong_geometry_support(
+      const CvtrMeasurement &measurement) const;
   [[nodiscard]] std::optional<double>
   reportability_motion_fit_speed(const Track &track) const;
   void update_reportability(Track &track, std::int64_t observation_stamp_ns,
                             const CvtrMeasurement *measurement) const;
   void update_track(Track &track, const CvtrMeasurement &measurement,
-                    double innovation_squared) const;
+                    double innovation_squared,
+                    bool provisional_association_used) const;
+  void update_provisional_association_motion(Track &track) const;
+  [[nodiscard]] bool apply_provisional_association_prediction(
+      const Track &source, const CvtrMeasurement &measurement,
+      std::int64_t stamp_ns, Track &predicted) const;
   bool try_initialize_kinematics(Track &track) const;
   void canonicalize_speed(Track &track) const;
   void symmetrize_and_validate(Track &track) const;

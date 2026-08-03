@@ -33,6 +33,8 @@ from run_stage_c_windows import (
     LEGACY_DETECTION_POINT_FIELDS,
     LEGACY_DETECTION_POINT_STEP,
     LEGACY_TEMPORAL_CONTRACT,
+    MANIFEST_BOUND_ANY_PATH_POLICY,
+    REPOSITORY_RELATIVE_PATH_POLICY,
     SCAN_END_DETECTION_POINT_FIELDS,
     SCAN_END_DETECTION_POINT_STEP,
     SCAN_END_TEMPORAL_CONTRACT,
@@ -43,6 +45,8 @@ from run_stage_c_windows import (
     build_replay_plan,
     main,
     metadata_topic_counts,
+    semantic_stamp_sha256,
+    stage_b_contract_profile,
     validate_capture_role,
     validate_stage_b_artifact_paths,
     validate_stage_b_contract,
@@ -54,13 +58,76 @@ from run_stage_c_windows import (
 
 MANIFEST_PATH = ROOT / EXPECTED_STAGE_B_MANIFEST_RELATIVE_PATH
 EVALUATION_PATH = ROOT / EXPECTED_STAGE_B_EVALUATION_RELATIVE_PATH
-pytestmark = pytest.mark.skipif(
+requires_recorded_stage_b = pytest.mark.skipif(
     not (MANIFEST_PATH.is_file() and EVALUATION_PATH.is_file()),
     reason=(
         "optional recorded Stage-B replay artifacts are absent; "
         "provenance/contract tests remain covered by self-contained fixtures"
     ),
 )
+
+
+CURRENT_DEVELOPMENT_PROFILES = {
+    "laguna-jul26-run1-range100-dev-v1": {
+        "aggregate_sha256": (
+            "06009f5ea691c0b3e28c1ff168d74775"
+            "65beb149201c577ab90aaa8ea4c1ab9a"
+        ),
+        "semantic_stamp_sha256": (
+            "aacdded3af68f6185af3dbff479625bb"
+            "9b284d1e743787e6479c3c9c03896cfd"
+        ),
+        "s_ref": 588,
+        "s_meas": 248,
+        "s_ref_by_window": (120, 109, 120, 119, 120),
+        "s_meas_by_window": (0, 1, 11, 119, 117),
+    },
+    "laguna-jul26-run2-range100-dev-v1": {
+        "aggregate_sha256": (
+            "27351e0a30bf37e394b89bf5059c4863"
+            "e0a884874390642e62806b5725a11149"
+        ),
+        "semantic_stamp_sha256": (
+            "3cd685d44feaff25d5cf7aa343fd1701"
+            "7eddc73829711e4fc1c6637828b27839"
+        ),
+        "s_ref": 590,
+        "s_meas": 423,
+        "s_ref_by_window": (120, 110, 120, 120, 120),
+        "s_meas_by_window": (1, 110, 119, 73, 120),
+    },
+}
+
+CURRENT_FORMAL_BLIND6_PROFILES = {
+    "laguna-jul26-run1-blind6-v1": {
+        "aggregate_sha256": (
+            "8a2c449b49de2d36b13b1c5f0d6a2f"
+            "5ecf2c32b0062c972d7858b559064811fd"
+        ),
+        "semantic_stamp_sha256": (
+            "4953719c4c46538f56605c38717d3ece"
+            "9647c91d38af576fb86dd058d9789ea0"
+        ),
+        "s_ref": 707,
+        "s_meas": 580,
+        "s_ref_by_window": (120, 116, 120, 120, 120, 111),
+        "s_meas_by_window": (120, 10, 120, 106, 120, 104),
+    },
+    "laguna-jul26-run2-blind6-v1": {
+        "aggregate_sha256": (
+            "1b7448068e18d5780051c17388443a72"
+            "6be1287a530613377a3581937482a61b"
+        ),
+        "semantic_stamp_sha256": (
+            "aff40c37b75e437cf2c5798902315b748"
+            "e36bde61dcb0927c22e7520476728b8"
+        ),
+        "s_ref": 688,
+        "s_meas": 357,
+        "s_ref_by_window": (120, 89, 119, 120, 120, 120),
+        "s_meas_by_window": (0, 0, 0, 119, 120, 118),
+    },
+}
 
 
 def load_inputs() -> tuple[dict, dict]:
@@ -111,6 +178,7 @@ def detection_cloud(
     )
 
 
+@requires_recorded_stage_b
 def test_frozen_stage_b_contract_is_exact() -> None:
     manifest, evaluation = load_inputs()
     contract = validate_stage_b_contract(manifest, evaluation)
@@ -149,6 +217,13 @@ def test_frozen_stage_b_contract_is_exact() -> None:
 def test_safe_sealed_stage_b_contract_is_formal_and_exact() -> None:
     contract_name = "safe-sealed5-v1"
     profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    if (
+        profile.manifest_relative_path is None
+        or profile.evaluation_relative_path is None
+        or not (ROOT / profile.manifest_relative_path).is_file()
+        or not (ROOT / profile.evaluation_relative_path).is_file()
+    ):
+        pytest.skip("optional safe-sealed Stage-B artifacts are absent")
     manifest = json.loads(
         (ROOT / profile.manifest_relative_path).read_text(encoding="utf-8")
     )
@@ -186,6 +261,8 @@ def test_profiles_explicitly_bind_their_temporal_wire() -> None:
         "online-scan-end5-v1",
         "motion-guard-raw5-v4",
         "motion-guard-cap112-raw5-v1",
+        *CURRENT_DEVELOPMENT_PROFILES,
+        *CURRENT_FORMAL_BLIND6_PROFILES,
     }
     assert {
         name
@@ -197,6 +274,365 @@ def test_profiles_explicitly_bind_their_temporal_wire() -> None:
         for name, profile in STAGE_B_CONTRACT_PROFILES.items()
         if name not in scan_end_profiles
     } == {LEGACY_TEMPORAL_CONTRACT}
+
+
+@pytest.mark.parametrize(
+    "contract_name, expected",
+    tuple(CURRENT_DEVELOPMENT_PROFILES.items()),
+)
+def test_current_dual_dataset_profiles_are_exact_and_development_only(
+    contract_name: str,
+    expected: dict,
+) -> None:
+    profile = stage_b_contract_profile(contract_name)
+
+    assert profile.development_only is True
+    assert profile.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+    assert profile.path_policy == MANIFEST_BOUND_ANY_PATH_POLICY
+    assert profile.bag_relative_path is None
+    assert profile.manifest_relative_path is None
+    assert profile.evaluation_relative_path is None
+    assert profile.frames == 600
+    assert profile.windows == 5
+    assert profile.frames_per_window == 120
+    assert profile.forward_gap_resets == 4
+    assert profile.aggregate_sha256 == expected["aggregate_sha256"]
+    assert profile.semantic_stamp_sha256 == expected["semantic_stamp_sha256"]
+    assert profile.s_ref == expected["s_ref"]
+    assert profile.s_meas == expected["s_meas"]
+    assert profile.s_ref_by_window == expected["s_ref_by_window"]
+    assert profile.s_meas_by_window == expected["s_meas_by_window"]
+
+
+@pytest.mark.parametrize(
+    "contract_name, expected",
+    tuple(CURRENT_FORMAL_BLIND6_PROFILES.items()),
+)
+def test_current_blind6_profiles_are_exact_and_formal(
+    contract_name: str,
+    expected: dict,
+) -> None:
+    profile = stage_b_contract_profile(contract_name)
+
+    assert profile.development_only is False
+    assert profile.temporal_contract == SCAN_END_TEMPORAL_CONTRACT
+    assert profile.path_policy == REPOSITORY_RELATIVE_PATH_POLICY
+    assert profile.frames == 720
+    assert profile.windows == 6
+    assert profile.frames_per_window == 120
+    assert profile.forward_gap_resets == 5
+    assert profile.aggregate_sha256 == expected["aggregate_sha256"]
+    assert profile.semantic_stamp_sha256 == expected[
+        "semantic_stamp_sha256"
+    ]
+    assert profile.s_ref == expected["s_ref"]
+    assert profile.s_meas == expected["s_meas"]
+    assert profile.s_ref_by_window == expected["s_ref_by_window"]
+    assert profile.s_meas_by_window == expected["s_meas_by_window"]
+
+
+def _manifest_bound_profile_fixture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    contract_name: str,
+) -> tuple[object, Path, Path, Path, dict, dict]:
+    configured = STAGE_B_CONTRACT_PROFILES[contract_name]
+    stamps = [
+        1_700_000_000_000_000_000
+        + window_index * 30_000_000_000
+        + frame_index * 100_000_000
+        for window_index in range(configured.windows)
+        for frame_index in range(configured.frames_per_window)
+    ]
+    semantic_hash = semantic_stamp_sha256(stamps)
+    aggregate_hash = (
+        "1" * 64 if "run1" in contract_name else "2" * 64
+    )
+    profile = replace(
+        configured,
+        aggregate_sha256=aggregate_hash,
+        semantic_stamp_sha256=semantic_hash,
+    )
+    monkeypatch.setitem(STAGE_B_CONTRACT_PROFILES, contract_name, profile)
+
+    export_root = tmp_path / "relocated exports" / contract_name
+    bag = export_root / "arbitrary bag location"
+    bag.mkdir(parents=True)
+    (bag / "metadata.yaml").write_text("metadata\n", encoding="utf-8")
+    (bag / "data.mcap").write_bytes(b"full-file identity fixture")
+    result_bag = bag_file_identity(bag)
+    result_bag["aggregate_sha256"] = aggregate_hash
+
+    frames = []
+    manifest_windows = []
+    ordinal = 0
+    for window_index in range(profile.windows):
+        start = ordinal
+        for frame_index in range(profile.frames_per_window):
+            frames.append(
+                {
+                    "stamp_ns": stamps[ordinal],
+                    "reference_resolved": (
+                        frame_index < profile.s_ref_by_window[window_index]
+                    ),
+                    "association": {
+                        "matched": (
+                            frame_index
+                            < profile.s_meas_by_window[window_index]
+                        )
+                    },
+                }
+            )
+            ordinal += 1
+        manifest_windows.append(
+            {
+                "index": window_index,
+                "start_stamp_ns": stamps[start],
+                "end_stamp_ns": stamps[ordinal - 1],
+                "frame_count": profile.frames_per_window,
+            }
+        )
+
+    binding = {
+        "aggregate_sha256": aggregate_hash,
+        "semantic_stamp_sha256": semantic_hash,
+    }
+    manifest = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_canonical_result_manifest",
+        "accepted": True,
+        "failures": [],
+        "result_binding": dict(binding),
+        "result_bag": result_bag,
+        "semantic_contract": {
+            "accepted": True,
+            "failures": [],
+            "frame_count": profile.frames,
+            "expected_frame_count": profile.frames,
+            "expected_window_count": profile.windows,
+            "expected_frames_per_window": profile.frames_per_window,
+            "semantic_stamp_sha256": semantic_hash,
+            "windows": manifest_windows,
+        },
+    }
+    evaluation = {
+        "result_binding": dict(binding),
+        "frames": frames,
+        "scan_sets": {
+            "S_all": {"scans": profile.frames},
+            "S_ref": {"scans": profile.s_ref},
+        },
+        "association": {"matched": profile.s_meas},
+        "temporal_contract": {
+            "name": SCAN_END_TEMPORAL_CONTRACT,
+            "frame_header_reference": "scan_end",
+            "stage_b_truth_time": "header_plus_per_detection_offset",
+            "stage_b_base_frame_ego_time": "frame_header",
+            "stage_c_truth_time": "frame_header_scan_end",
+        },
+    }
+    manifest_path = export_root / "manifests" / "stage_b.json"
+    evaluation_path = export_root / "reports" / "evaluation.json"
+    manifest_path.parent.mkdir()
+    evaluation_path.parent.mkdir()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    evaluation_path.write_text(json.dumps(evaluation), encoding="utf-8")
+    return (
+        profile,
+        bag,
+        manifest_path,
+        evaluation_path,
+        manifest,
+        evaluation,
+    )
+
+
+@pytest.mark.parametrize("contract_name", tuple(CURRENT_DEVELOPMENT_PROFILES))
+def test_manifest_bound_profiles_accept_arbitrary_paths_but_remain_nonformal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    contract_name: str,
+) -> None:
+    (
+        profile,
+        bag,
+        manifest_path,
+        evaluation_path,
+        manifest,
+        evaluation,
+    ) = _manifest_bound_profile_fixture(tmp_path, monkeypatch, contract_name)
+
+    validate_stage_b_artifact_paths(
+        contract_name=contract_name,
+        repository=tmp_path / "unrelated repository",
+        stage_b_bag=bag,
+        manifest_path=manifest_path,
+        evaluation_path=evaluation_path,
+    )
+    contract = validate_stage_b_contract(
+        manifest,
+        evaluation,
+        contract_name=contract_name,
+    )
+    assert contract["path_policy"] == MANIFEST_BOUND_ANY_PATH_POLICY
+    assert contract["evidence_scope"] == "DEVELOPMENT_ONLY"
+    assert contract["formal_acceptance_eligible"] is False
+
+    output = tmp_path / "plans" / f"{contract_name}.json"
+    code = main(
+        [
+            "--contract",
+            contract_name,
+            "--stage-b-bag",
+            str(bag),
+            "--stage-b-manifest",
+            str(manifest_path),
+            "--stage-b-evaluation",
+            str(evaluation_path),
+            "--output-report",
+            str(output),
+            "--plan-only",
+        ]
+    )
+    assert code == 0
+    plan = json.loads(output.read_text(encoding="utf-8"))
+    assert plan["contract_profile"] == profile.name
+    assert plan["path_policy"] == MANIFEST_BOUND_ANY_PATH_POLICY
+    assert plan["development_only"] is True
+    assert plan["formal_acceptance_eligible"] is False
+    assert plan["accepted_for_evaluation"] is False
+    assert plan["input"]["verified_bag_identity"][
+        "matches_accepted_manifest"
+    ] is True
+
+
+@pytest.mark.parametrize(
+    "mutation, match",
+    (
+        (
+            lambda manifest, evaluation: manifest["result_bag"].__setitem__(
+                "aggregate_sha256", "0" * 64
+            ),
+            "result_bag aggregate differs",
+        ),
+        (
+            lambda manifest, evaluation: manifest[
+                "semantic_contract"
+            ].__setitem__("semantic_stamp_sha256", "0" * 64),
+            "manifest semantic-stamp hash differs",
+        ),
+        (
+            lambda manifest, evaluation: manifest["semantic_contract"][
+                "windows"
+            ][0].__setitem__("end_stamp_ns", 0),
+            "manifest window differs",
+        ),
+        (
+            lambda manifest, evaluation: evaluation["frames"][0].__setitem__(
+                "stamp_ns", 0
+            ),
+            "semantic stamps are stale",
+        ),
+    ),
+)
+def test_manifest_bound_contract_hash_and_layout_tampering_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation,
+    match: str,
+) -> None:
+    contract_name = "laguna-jul26-run1-range100-dev-v1"
+    _, _, _, _, manifest, evaluation = _manifest_bound_profile_fixture(
+        tmp_path, monkeypatch, contract_name
+    )
+    mutation(manifest, evaluation)
+
+    with pytest.raises(ContractError, match=match):
+        validate_stage_b_contract(
+            manifest,
+            evaluation,
+            contract_name=contract_name,
+        )
+
+
+def test_manifest_bound_contract_full_file_hash_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract_name = "laguna-jul26-run2-range100-dev-v1"
+    _, bag, _, _, manifest, evaluation = _manifest_bound_profile_fixture(
+        tmp_path, monkeypatch, contract_name
+    )
+    (bag / "data.mcap").write_bytes(b"tampered after manifest capture")
+
+    with pytest.raises(ContractError, match="bag files differ"):
+        build_replay_plan(
+            stage_b_bag=bag,
+            manifest=manifest,
+            evaluation=evaluation,
+            output_bag=tmp_path / "unused output",
+            output_topics=DEFAULT_OUTPUT_TOPICS,
+            contract_name=contract_name,
+        )
+
+
+def test_stage_b_profile_path_policy_is_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract_name = "laguna-jul26-run1-range100-dev-v1"
+    profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+
+    monkeypatch.setitem(
+        STAGE_B_CONTRACT_PROFILES,
+        contract_name,
+        replace(profile, path_policy="unknown-policy"),
+    )
+    with pytest.raises(ContractError, match="unsupported path policy"):
+        stage_b_contract_profile(contract_name)
+
+    monkeypatch.setitem(
+        STAGE_B_CONTRACT_PROFILES,
+        contract_name,
+        replace(profile, development_only=False),
+    )
+    with pytest.raises(ContractError, match="restricted to DEVELOPMENT_ONLY"):
+        stage_b_contract_profile(contract_name)
+
+    monkeypatch.setitem(
+        STAGE_B_CONTRACT_PROFILES,
+        contract_name,
+        replace(
+            profile,
+            path_policy=REPOSITORY_RELATIVE_PATH_POLICY,
+            bag_relative_path=Path("../escaped-bag"),
+            manifest_relative_path=Path("manifest.json"),
+            evaluation_relative_path=Path("evaluation.json"),
+        ),
+    )
+    with pytest.raises(ContractError, match="safe repository-relative path"):
+        stage_b_contract_profile(contract_name)
+
+
+def test_legacy_repository_relative_path_allowlist_is_unchanged() -> None:
+    profile = stage_b_contract_profile(DEFAULT_STAGE_B_CONTRACT)
+    assert profile.path_policy == REPOSITORY_RELATIVE_PATH_POLICY
+    assert profile.bag_relative_path is not None
+    assert profile.manifest_relative_path is not None
+    assert profile.evaluation_relative_path is not None
+
+    validate_stage_b_artifact_paths(
+        contract_name=DEFAULT_STAGE_B_CONTRACT,
+        repository=ROOT,
+        stage_b_bag=ROOT / profile.bag_relative_path,
+        manifest_path=ROOT / profile.manifest_relative_path,
+        evaluation_path=ROOT / profile.evaluation_relative_path,
+    )
+    with pytest.raises(ContractError, match="path is not allowlisted"):
+        validate_stage_b_artifact_paths(
+            contract_name=DEFAULT_STAGE_B_CONTRACT,
+            repository=ROOT,
+            stage_b_bag=ROOT / "relocated" / "stage_b",
+        )
 
 
 def test_pointcloud_schema_uses_selected_profile_without_guessing() -> None:
@@ -301,6 +737,15 @@ def test_allowlisted_development_contracts_are_exact_and_never_formal(
     contract_name: str,
 ) -> None:
     profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    if (
+        profile.manifest_relative_path is None
+        or profile.evaluation_relative_path is None
+        or profile.bag_relative_path is None
+        or not (ROOT / profile.manifest_relative_path).is_file()
+        or not (ROOT / profile.evaluation_relative_path).is_file()
+        or not (ROOT / profile.bag_relative_path).exists()
+    ):
+        pytest.skip(f"optional {contract_name} Stage-B artifacts are absent")
     manifest_path = ROOT / profile.manifest_relative_path
     evaluation_path = ROOT / profile.evaluation_relative_path
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -378,6 +823,7 @@ def test_allowlisted_development_contracts_are_exact_and_never_formal(
         ),
     ],
 )
+@requires_recorded_stage_b
 def test_contract_tampering_fails_closed(mutation, match: str) -> None:
     manifest, evaluation = load_inputs()
     mutation(manifest, evaluation)
@@ -385,6 +831,7 @@ def test_contract_tampering_fails_closed(mutation, match: str) -> None:
         validate_stage_b_contract(manifest, evaluation)
 
 
+@requires_recorded_stage_b
 def test_plan_is_explicitly_not_acceptance() -> None:
     manifest, evaluation = load_inputs()
     bag = Path(manifest["result_bag"]["path"])
@@ -424,6 +871,7 @@ def test_plan_is_explicitly_not_acceptance() -> None:
     )
 
 
+@requires_recorded_stage_b
 def test_plan_only_cli_writes_not_run_artifact(tmp_path: Path) -> None:
     manifest, _ = load_inputs()
     output = tmp_path / "plan.json"
@@ -458,6 +906,15 @@ def test_development_plan_cli_is_permanently_non_formal(
     contract_name: str,
 ) -> None:
     profile = STAGE_B_CONTRACT_PROFILES[contract_name]
+    if (
+        profile.manifest_relative_path is None
+        or profile.evaluation_relative_path is None
+        or profile.bag_relative_path is None
+        or not (ROOT / profile.manifest_relative_path).is_file()
+        or not (ROOT / profile.evaluation_relative_path).is_file()
+        or not (ROOT / profile.bag_relative_path).exists()
+    ):
+        pytest.skip(f"optional {contract_name} Stage-B artifacts are absent")
     output = tmp_path / f"{contract_name}.json"
     code = main(
         [
@@ -559,6 +1016,7 @@ def test_loop_capture_accounting_accepts_exact_repetition_count(
     )
 
 
+@requires_recorded_stage_b
 def test_execution_requires_explicit_tracker_and_output(
     tmp_path: Path,
 ) -> None:

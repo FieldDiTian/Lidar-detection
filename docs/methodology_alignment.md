@@ -1,8 +1,8 @@
 # Paper methodology and Laguna contract
 
 Status: **the current run_2 + run_1 Stage A cycle is committed at `31b0019`,
-and the corresponding Stage B engineering cycle is accepted and ready for its
-required phase commit.** Stage C has not yet been accepted for this cycle.
+Stage B is committed at `7970654`, and the Stage C frozen-cohort-v2 engineering
+cycle has passed its dual-record gate.**
 Values marked
 “measured” below were read from the current local artifacts and must be
 re-audited if the bag, `perception-ws`, `race_common`, map, tested binary, or
@@ -546,13 +546,18 @@ horizon. The implementation discloses rather than hides those choices:
   no-YAML default remains 99%; the accepted Laguna config is explicit;
 - feasible normalized Mahalanobis costs plus explicit dummy rows/columns are
   solved globally by Hungarian/Munkres assignment;
-- Stage B `point_count` is used only to scale the covariance of an
-  already-associated Kalman update as
-  `R_update = R_paper * clamp(20 / point_count, 0.2, 4.0)`. Association,
-  bootstrap residual checks, and eligibility keep the unscaled paper
-  `Rdiag=[5,5]`. This truth-independent uncertainty adapter is a disclosed
-  Laguna extension selected on development cohorts, not a paper parameter or
-  a minimum-return classifier;
+- association, its Mahalanobis gate, and bootstrap residual checks always use
+  the paper's fixed `Rdiag=[5,5]`. As a Laguna-only extension, an already
+  associated sparse observation uses
+  `R_update = R_paper * clamp(20 / point_count, 1.0, 4.0)`. Dense observations
+  never receive less than the paper R, and every positive-count detection
+  remains association eligible. This is update uncertainty weighting, not a
+  point-count classifier;
+- a guarded provisional pre-bootstrap association experiment is implemented
+  but disabled in the accepted Laguna profile. Production association support
+  is therefore `MAP_XY_ONLY`; no provisional edge can be selected in the
+  accepted runtime, and the experimental path never publishes or serializes
+  its fitted velocity/state;
 - a new track obtains speed/course only after at least five contiguous
   position observations spanning at least `0.3 s`. A two-dimensional
   Theil-Sen fit is checked sample-by-sample with the same `Rdiag` and
@@ -603,13 +608,28 @@ equivalence, four replay epochs, and source/binary/config/artifact binding.
 A comparison shortfall remains `COMPARISON_SHORTFALL`; it is never relabelled
 `PASS`.
 
-The sealed evidence is split into five deliberately disjoint replay windows.
+The current evidence is split into six deliberately disjoint replay windows
+per recording.
 Each reset makes a confirmed-only stream pay the paper's first `Mc-1=5`
 measurement hits again. The raw probability remains unmodified. An additional
 offline diagnostic defines `W` as the first five Stage B target measurements
 in each reset window and reports probabilities on `S_ref \ W`; it is labelled
 post-sealed, comparison-only, and non-gating. It must not be substituted for a
 preregistered engineering threshold.
+
+The run_1/run_2 frozen-cohort-v2 cycle uses one source/config/binary identity.
+The same six-window cohort was used during v2 tuning, so this is a cross-record
+engineering regression rather than a held-out claim. Both datasets pass all
+engineering checks, slow-rate equivalence, and four-epoch reset tests. Final
+position median/P95 is `0.712/1.727 m` on run_1 and
+`0.663/1.688 m` on run_2; absolute speed-error median/P95 is
+`0.667/2.889 m/s` and `0.155/0.558 m/s`. Feasible consecutive ID switches,
+fragmentations, and duplicate-target-gate proxies are zero on both. The
+Section V verdict remains `COMPARISON_SHORTFALL`: confirmed coverage is reduced
+by the six-hit cold start and rear windows where the decoded three-LiDAR input
+contains almost no target returns. See
+`docs/stage_c_acceptance.md` for the exact per-window evidence and claim
+boundary.
 
 Paper Results targets are comparison targets, not automatic Laguna claims:
 

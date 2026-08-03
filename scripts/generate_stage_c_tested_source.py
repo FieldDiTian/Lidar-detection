@@ -22,6 +22,10 @@ from typing import Any, Iterable, Mapping, Sequence
 SCHEMA_VERSION = 2
 ARTIFACT_KIND = "stage_c_tested_source_manifest"
 CAPTURE_ARTIFACT_KIND = "stage_c_formal_replay_capture_manifest"
+# Keep these names and values as sealed5-v1 compatibility aliases for callers
+# that imported the original single-contract generator.  All acceptance checks
+# below resolve their values from the selected runner profile instead.
+DEFAULT_STAGE_B_CONTRACT = "sealed5-v1"
 EXPECTED_FRAMES = 600
 EXPECTED_WINDOWS = 5
 EXPECTED_FRAMES_PER_WINDOW = 120
@@ -193,6 +197,7 @@ MINIMUM_REQUIRED_PATHS = frozenset(
         "test/test_cvtr_tracker.cpp",
         "test/test_prediction_horizon_guard.cpp",
         "test/test_sensor_time_epoch_guard.cpp",
+        "test/test_stage_b_stage_c_handoff.py",
         "test/test_stage_c_acceptance.py",
         "test/test_stage_c_config.py",
         "test/test_stage_c_evaluator.py",
@@ -206,6 +211,103 @@ MINIMUM_REQUIRED_PATHS = frozenset(
 
 class ManifestError(RuntimeError):
     """Raised when tested-source evidence is incomplete or inconsistent."""
+
+
+def _stage_b_contract_profile(name: str) -> Any:
+    """Resolve the runner-owned profile lazily to avoid an import cycle.
+
+    ``run_stage_c_windows`` imports ``bag_identity`` and
+    ``build_source_identity`` from this module, so importing the runner at
+    module initialization time would leave both modules partially initialized.
+    """
+
+    from run_stage_c_windows import ContractError, stage_b_contract_profile
+
+    try:
+        return stage_b_contract_profile(name)
+    except ContractError as error:
+        raise ManifestError(str(error)) from error
+
+
+def _stage_b_contract_names() -> tuple[str, ...]:
+    """Return the current runner allowlist without duplicating its registry."""
+
+    from run_stage_c_windows import STAGE_B_CONTRACT_PROFILES
+
+    return tuple(sorted(STAGE_B_CONTRACT_PROFILES))
+
+
+def _formal_stage_b_contract_profile(name: str) -> Any:
+    profile = _stage_b_contract_profile(name)
+    if profile.development_only:
+        raise ManifestError(
+            f"Stage-B contract profile {profile.name} is DEVELOPMENT_ONLY and "
+            "cannot generate formal tested-source evidence"
+        )
+    return profile
+
+
+def _profile_result_binding(profile: Any) -> dict[str, str]:
+    return {
+        "aggregate_sha256": profile.aggregate_sha256,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+    }
+
+
+def _profile_frozen_sets(profile: Any) -> dict[str, int]:
+    return {
+        "S_all": profile.frames,
+        "S_ref": profile.s_ref,
+        "S_meas": profile.s_meas,
+    }
+
+
+def _capture_expectations(profile: Any) -> dict[str, dict[str, Any]]:
+    from run_stage_c_windows import (
+        CAPTURE_ROLE_PLAYBACK_RATES,
+        CAPTURE_ROLE_REPETITIONS,
+    )
+
+    formal_role = "formal_evaluation"
+    slow_role = "slow_rate_audit"
+    loop_role = "replay_time_loop_audit"
+    return {
+        "formal": {
+            "role": formal_role,
+            "repetitions": CAPTURE_ROLE_REPETITIONS[formal_role],
+            "frames": (
+                profile.frames * CAPTURE_ROLE_REPETITIONS[formal_role]
+            ),
+            "playback_rate": CAPTURE_ROLE_PLAYBACK_RATES[formal_role],
+            "accepted_for_evaluation": True,
+        },
+        "slow": {
+            "role": slow_role,
+            "repetitions": CAPTURE_ROLE_REPETITIONS[slow_role],
+            "frames": profile.frames * CAPTURE_ROLE_REPETITIONS[slow_role],
+            "playback_rate": CAPTURE_ROLE_PLAYBACK_RATES[slow_role],
+            "accepted_for_evaluation": False,
+        },
+        "loop": {
+            "role": loop_role,
+            "repetitions": CAPTURE_ROLE_REPETITIONS[loop_role],
+            "frames": profile.frames * CAPTURE_ROLE_REPETITIONS[loop_role],
+            "playback_rate": CAPTURE_ROLE_PLAYBACK_RATES[loop_role],
+            "accepted_for_evaluation": False,
+        },
+    }
+
+
+def _profile_detection_schema(profile: Any) -> dict[str, Any]:
+    from run_stage_c_windows import _detection_wire_contract
+
+    point_step, fields = _detection_wire_contract(profile.temporal_contract)
+    return {
+        "frame_id": "base_link",
+        "point_step": point_step,
+        "fields": [list(field) for field in fields],
+        "temporal_contract": profile.temporal_contract,
+    }
 
 
 def sha256_file(path: Path) -> str:
@@ -288,6 +390,10 @@ def discover_stage_c_behavior_files(repository: Path) -> dict[str, list[str]]:
     add("cpp_sources", (repository / "src").glob("*.cpp"))
     add("stage_c_scripts", (repository / "scripts").glob("*stage_c*.py"))
     add("stage_c_python_tests", (repository / "test").glob("test_stage_c*.py"))
+    add(
+        "stage_c_python_tests",
+        (repository / "test" / "test_stage_b_stage_c_handoff.py",),
+    )
     add(
         "stage_c_test_fixtures",
         (repository / "test" / "fixtures").glob("stage_c*"),
@@ -447,6 +553,8 @@ def _exact_int(value: Any, expected: int, label: str) -> None:
 
 def _validate_stage_b_acceptance(
     stage_b: Mapping[str, Any],
+    *,
+    profile: Any,
 ) -> dict[str, Any]:
     """Validate the sealed Stage-B combined-report contract consumed by C."""
 
@@ -457,6 +565,20 @@ def _validate_stage_b_acceptance(
         or stage_b.get("commit_allowed") is not True
     ):
         raise ManifestError("Stage-B combined acceptance status differs")
+    if stage_b.get("artifact_kind") == "stage_b_stage_c_profile_handoff":
+        if (
+            stage_b.get("contract_profile") != profile.name
+            or stage_b.get("development_only") is not False
+            or stage_b.get("formal_acceptance_eligible") is not True
+            or stage_b.get("result_binding")
+            != _profile_result_binding(profile)
+            or _mapping(
+                stage_b.get("raw_observable_engineering"),
+                "stage_b.raw_observable_engineering",
+            ).get("passed")
+            is not True
+        ):
+            raise ManifestError("Stage-B profile handoff contract differs")
 
     capture = _mapping(
         stage_b.get("capture_report"), "stage_b.capture_report"
@@ -473,7 +595,7 @@ def _validate_stage_b_acceptance(
     capture_windows = capture.get("windows")
     if (
         not isinstance(capture_windows, list)
-        or len(capture_windows) != EXPECTED_WINDOWS
+        or len(capture_windows) != profile.windows
     ):
         raise ManifestError("Stage-B capture window count differs")
 
@@ -487,12 +609,7 @@ def _validate_stage_b_acceptance(
         or result_manifest.get("accepted") is not True
     ):
         raise ManifestError("Stage-B result manifest status differs")
-    expected_binding = {
-        "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
-        "semantic_stamp_sha256": (
-            EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-        ),
-    }
+    expected_binding = _profile_result_binding(profile)
     if result_manifest.get("result_binding") != expected_binding:
         raise ManifestError("Stage-B result binding differs")
 
@@ -504,7 +621,7 @@ def _validate_stage_b_acceptance(
         not isinstance(result_bag_path, str)
         or not result_bag_path
         or result_bag.get("aggregate_sha256")
-        != EXPECTED_STAGE_B_AGGREGATE_SHA256
+        != profile.aggregate_sha256
     ):
         raise ManifestError("Stage-B result bag identity differs")
     if Path(str(capture.get("output_bag", ""))).resolve() != Path(
@@ -518,13 +635,11 @@ def _validate_stage_b_acceptance(
     )
     expected_semantic_scalars = {
         "accepted": True,
-        "frame_count": EXPECTED_FRAMES,
-        "expected_frame_count": EXPECTED_FRAMES,
-        "expected_window_count": EXPECTED_WINDOWS,
-        "expected_frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
-        "semantic_stamp_sha256": (
-            EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-        ),
+        "frame_count": profile.frames,
+        "expected_frame_count": profile.frames,
+        "expected_window_count": profile.windows,
+        "expected_frames_per_window": profile.frames_per_window,
+        "semantic_stamp_sha256": profile.semantic_stamp_sha256,
     }
     if any(
         semantic.get(key) != expected
@@ -534,10 +649,10 @@ def _validate_stage_b_acceptance(
     semantic_windows = semantic.get("windows")
     if (
         not isinstance(semantic_windows, list)
-        or len(semantic_windows) != EXPECTED_WINDOWS
+        or len(semantic_windows) != profile.windows
         or any(
             not isinstance(window, Mapping)
-            or window.get("frame_count") != EXPECTED_FRAMES_PER_WINDOW
+            or window.get("frame_count") != profile.frames_per_window
             for window in semantic_windows
         )
     ):
@@ -549,7 +664,7 @@ def _validate_stage_b_acceptance(
     ):
         counts = _mapping(counts_value, f"stage_b.{label}.topic_counts")
         if any(
-            counts.get(topic) != EXPECTED_FRAMES
+            counts.get(topic) != profile.frames
             for topic in (INPUT_TOPIC, *PASS_THROUGH_TOPICS)
         ):
             raise ManifestError(
@@ -558,6 +673,7 @@ def _validate_stage_b_acceptance(
     return {
         "stage_b_bag": Path(result_bag_path).resolve(),
         "result_binding": expected_binding,
+        "temporal_contract": profile.temporal_contract,
     }
 
 
@@ -626,6 +742,7 @@ def _capture_content_contract(
     label: str,
     expected_frames: int,
     repetitions: int,
+    profile: Any,
 ) -> None:
     counts = _mapping(capture.get("topic_counts"), f"{label}.topic_counts")
     expected_counts = {
@@ -653,6 +770,9 @@ def _capture_content_contract(
     if (
         content.get("validated") is not True
         or content.get("validated_before_output_bag_identity") is not True
+        or content.get("contract_profile") != profile.name
+        or content.get("temporal_contract") != profile.temporal_contract
+        or content.get("evidence_scope") != "SEALED_ACCEPTANCE_INPUT"
         or content.get("canonical_scope")
         != "synchronous_1_to_1_tracking_outputs"
         or content.get("stamped_sequences_equal") is not True
@@ -674,7 +794,7 @@ def _capture_content_contract(
     if content.get("stamped_frame_topics") != list(STAMPED_FRAME_TOPICS):
         raise ManifestError(f"{label} stamped topic contract differs")
     if content.get("semantic_epoch_sha256") != [
-        EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
+        profile.semantic_stamp_sha256
     ] * repetitions:
         raise ManifestError(f"{label} semantic stamp epochs differ")
     if content.get("clock_backward_jumps") != repetitions - 1:
@@ -685,11 +805,7 @@ def _capture_content_contract(
         f"{label}.pointcloud_schemas",
     )
     expected_schemas = {
-        INPUT_TOPIC: {
-            "frame_id": "base_link",
-            "point_step": 80,
-            "fields": [list(field) for field in DETECTION_POINT_FIELDS],
-        },
+        INPUT_TOPIC: _profile_detection_schema(profile),
         OUTPUT_TOPICS[0]: {
             "frame_id": "map",
             "point_step": 176,
@@ -726,6 +842,7 @@ def _validate_capture_contracts(
     source_identity: Mapping[str, Any],
     git_head: str,
     latest_compiled_source_mtime_ns: int,
+    profile: Any,
 ) -> dict[str, Any]:
     """Validate all capture provenance and replay-shape cross-bindings."""
 
@@ -733,7 +850,9 @@ def _validate_capture_contracts(
     input_contracts: dict[str, Mapping[str, Any]] = {}
     rates: dict[str, float] = {}
     player_delays: dict[str, float] = {}
-    for label, expected in CAPTURE_EXPECTATIONS.items():
+    capture_expectations = _capture_expectations(profile)
+    expected_binding = _profile_result_binding(profile)
+    for label, expected in capture_expectations.items():
         capture = _mapping(captures.get(label), f"capture.{label}")
         if (
             capture.get("schema_version") != 1
@@ -743,6 +862,14 @@ def _validate_capture_contracts(
             or capture.get("stage_c_accepted") is not False
         ):
             raise ManifestError(f"{label} capture schema/status differs")
+        if (
+            capture.get("contract_profile") != profile.name
+            or capture.get("path_policy") != profile.path_policy
+            or capture.get("evidence_scope") != "SEALED_ACCEPTANCE_INPUT"
+            or capture.get("development_only") is not False
+            or capture.get("formal_acceptance_eligible") is not True
+        ):
+            raise ManifestError(f"{label} capture contract profile differs")
         if capture.get("capture_role") != expected["role"]:
             raise ManifestError(f"{label} capture role differs")
         if (
@@ -765,13 +892,12 @@ def _validate_capture_contracts(
             capture.get("expected"), f"{label}.expected"
         )
         expected_exact = {
-            "frames": EXPECTED_FRAMES,
-            "windows": EXPECTED_WINDOWS,
-            "frames_per_window": EXPECTED_FRAMES_PER_WINDOW,
-            "forward_gap_resets": EXPECTED_FORWARD_GAP_RESETS,
-            "semantic_stamp_sha256": (
-                EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-            ),
+            "frames": profile.frames,
+            "windows": profile.windows,
+            "frames_per_window": profile.frames_per_window,
+            "forward_gap_resets": profile.forward_gap_resets,
+            "semantic_stamp_sha256": profile.semantic_stamp_sha256,
+            "stage_b_temporal_contract": profile.temporal_contract,
             "output_topics": list(OUTPUT_TOPICS),
             "repetitions": expected["repetitions"],
             "capture_frames": expected["frames"],
@@ -820,7 +946,7 @@ def _validate_capture_contracts(
             "playback_rate": rate,
             "repetitions": expected["repetitions"],
             "player_delay_s": float(delay),
-            "expected_frames_per_repetition": EXPECTED_FRAMES,
+            "expected_frames_per_repetition": profile.frames,
             "expected_capture_frames": expected["frames"],
         }
         if replay_contract != expected_replay_contract:
@@ -846,30 +972,25 @@ def _validate_capture_contracts(
         input_value = _mapping(
             capture.get("input"), f"{label}.input"
         )
-        if input_value.get("result_binding") != {
-            "aggregate_sha256": EXPECTED_STAGE_B_AGGREGATE_SHA256,
-            "semantic_stamp_sha256": (
-                EXPECTED_STAGE_B_SEMANTIC_STAMP_SHA256
-            ),
-        }:
+        if input_value.get("result_binding") != expected_binding:
             raise ManifestError(f"{label} Stage-B result binding differs")
         if (
             input_value.get("frame_topic") != INPUT_TOPIC
             or input_value.get("pass_through_topics")
             != list(PASS_THROUGH_TOPICS)
+            or input_value.get("temporal_contract")
+            != profile.temporal_contract
         ):
-            raise ManifestError(f"{label} Stage-B topic contract differs")
+            raise ManifestError(
+                f"{label} Stage-B topic/time contract differs"
+            )
         if Path(str(input_value.get("stage_b_bag", ""))).resolve() != (
             stage_b_bag.resolve()
         ):
             raise ManifestError(
                 f"{label} Stage-B input bag differs from acceptance"
             )
-        if capture.get("frozen_sets") != {
-            "S_all": EXPECTED_FRAMES,
-            "S_ref": EXPECTED_S_REF,
-            "S_meas": EXPECTED_S_MEAS,
-        }:
+        if capture.get("frozen_sets") != _profile_frozen_sets(profile):
             raise ManifestError(f"{label} frozen scan sets differ")
         input_contracts[label] = input_value
         _capture_content_contract(
@@ -877,6 +998,7 @@ def _validate_capture_contracts(
             label=label,
             expected_frames=int(expected["frames"]),
             repetitions=int(expected["repetitions"]),
+            profile=profile,
         )
 
     runtime_digests = {
@@ -909,8 +1031,123 @@ def _validate_capture_contracts(
         "output_bag_identities_match_live": True,
         "all_runtime_bindings_identical": True,
         "stage_b_input_bag": str(stage_b_bag.resolve()),
+        "contract_profile": profile.name,
+        "temporal_contract": profile.temporal_contract,
+        "result_binding": expected_binding,
+        "frozen_sets": _profile_frozen_sets(profile),
         "asynchronous_outputs_are_separate_engineering_smoke": True,
     }
+
+
+def _validate_evaluation_contract(
+    evaluation: Mapping[str, Any],
+    *,
+    formal_bag: Path,
+    profile: Any,
+) -> None:
+    """Bind formal metric evidence to the selected Stage-B cohort."""
+
+    if (
+        evaluation.get("schema_version") != 1
+        or evaluation.get("artifact_kind")
+        != "stage_c_tracking_evaluation"
+        or evaluation.get("evidence_status") != "ROSBAG_EVALUATED"
+    ):
+        raise ManifestError("evaluation schema/evidence status differs")
+    if (
+        evaluation.get("contract_profile") != profile.name
+        or evaluation.get("development_only") is not False
+        or evaluation.get("formal_acceptance_eligible") is not True
+        or evaluation.get("evaluation_scope") != "SEALED_FORMAL"
+    ):
+        raise ManifestError("evaluation contract profile differs")
+    if evaluation.get("result_binding") != _profile_result_binding(profile):
+        raise ManifestError("evaluation Stage-B result binding differs")
+
+    scan_sets = _mapping(evaluation.get("scan_sets"), "evaluation.scan_sets")
+    expected_sets = _profile_frozen_sets(profile)
+    for name, expected in expected_sets.items():
+        scan_set = _mapping(scan_sets.get(name), f"evaluation.scan_sets.{name}")
+        if scan_set.get("scans") != expected:
+            raise ManifestError(f"evaluation {name} frozen set differs")
+    paper_alignment = _mapping(
+        evaluation.get("paper_alignment"), "evaluation.paper_alignment"
+    )
+    if (
+        paper_alignment.get("stage_b_temporal_contract")
+        != profile.temporal_contract
+    ):
+        raise ManifestError("evaluation temporal contract differs")
+
+    input_evidence = _mapping(
+        evaluation.get("input_evidence"), "evaluation.input_evidence"
+    )
+    if Path(str(input_evidence.get("source_bag", ""))).resolve() != (
+        formal_bag.resolve()
+    ):
+        raise ManifestError(
+            "evaluation source bag differs from formal capture"
+        )
+    if (
+        input_evidence.get("evidence_kind") != "rosbag"
+        or input_evidence.get("track_topic") != OUTPUT_TOPICS[0]
+        or input_evidence.get("all_tracks_topic") != OUTPUT_TOPICS[1]
+    ):
+        raise ManifestError("evaluation input topic/evidence contract differs")
+
+
+def _validate_replay_contract(
+    replay: Mapping[str, Any],
+    *,
+    capture_bags: Mapping[str, Path],
+    profile: Any,
+) -> None:
+    """Bind replay-time evidence and each audited bag to one profile."""
+
+    if (
+        replay.get("schema_version") != 1
+        or replay.get("artifact_kind") != "stage_c_replay_time_audit"
+        or replay.get("evidence_status") != "ROSBAG_AUDITED"
+    ):
+        raise ManifestError("replay schema/evidence status differs")
+    if (
+        replay.get("contract_profile") != profile.name
+        or replay.get("development_only") is not False
+        or replay.get("formal_acceptance_eligible") is not True
+        or replay.get("evidence_scope") != "SEALED_ACCEPTANCE_INPUT"
+        or replay.get("audit_scope") != "SEALED_FORMAL"
+        or replay.get("temporal_contract") != profile.temporal_contract
+    ):
+        raise ManifestError("replay contract profile differs")
+    if replay.get("result_binding") != _profile_result_binding(profile):
+        raise ManifestError("replay Stage-B result binding differs")
+    if replay.get("frozen_sets") != _profile_frozen_sets(profile):
+        raise ManifestError("replay frozen scan sets differ")
+    requirements = _mapping(
+        replay.get("requirements"), "replay.requirements"
+    )
+    expected_requirements = {
+        "formal_frames": profile.frames,
+        "formal_windows": profile.windows,
+        "frames_per_window": profile.frames_per_window,
+        "forward_gap_resets": profile.forward_gap_resets,
+        "frozen_sets": _profile_frozen_sets(profile),
+        "minimum_loop_epochs": _capture_expectations(profile)["loop"][
+            "repetitions"
+        ],
+        "temporal_contract": profile.temporal_contract,
+    }
+    for key, expected in expected_requirements.items():
+        if requirements.get(key) != expected:
+            raise ManifestError(f"replay {key} contract differs")
+
+    replay_inputs = _mapping(replay.get("inputs"), "replay.inputs")
+    for label in ("formal", "slow", "loop"):
+        replay_path = Path(str(replay_inputs.get(label, ""))).resolve()
+        if replay_path != capture_bags[label].resolve():
+            raise ManifestError(
+                f"replay {label} bag differs from capture manifest"
+            )
 
 
 def build_manifest(
@@ -924,9 +1161,11 @@ def build_manifest(
     loop_capture_path: Path,
     evaluation_path: Path,
     replay_audit_path: Path,
+    contract_name: str = DEFAULT_STAGE_B_CONTRACT,
 ) -> dict[str, Any]:
     """Build a deterministic manifest after validating all cross-bindings."""
 
+    profile = _formal_stage_b_contract_profile(contract_name)
     repository = repository.resolve()
     source_identity = build_source_identity(repository)
 
@@ -945,7 +1184,7 @@ def build_manifest(
         artifacts[label] = record
         artifact_values[label] = value
     stage_b_contract = _validate_stage_b_acceptance(
-        artifact_values["stage_b_acceptance"]
+        artifact_values["stage_b_acceptance"], profile=profile
     )
 
     binary = _runtime_record(installed_binary)
@@ -997,37 +1236,28 @@ def build_manifest(
         source_identity=source_identity,
         git_head=git_head,
         latest_compiled_source_mtime_ns=latest_compiled_source_mtime_ns,
+        profile=profile,
     )
 
-    replay = artifact_values["replay_audit"]
-    replay_inputs = _mapping(replay.get("inputs"), "replay.inputs")
-    for label in ("formal", "slow", "loop"):
-        replay_path = Path(str(replay_inputs.get(label, ""))).resolve()
-        if replay_path != capture_bags[label]:
-            raise ManifestError(
-                f"replay {label} bag differs from capture manifest"
-            )
-
-    evaluation = artifact_values["evaluation"]
-    input_evidence = _mapping(
-        evaluation.get("input_evidence"), "evaluation.input_evidence"
+    _validate_replay_contract(
+        artifact_values["replay_audit"],
+        capture_bags=capture_bags,
+        profile=profile,
     )
-    if Path(str(input_evidence.get("source_bag", ""))).resolve() != (
-        capture_bags["formal"]
-    ):
-        raise ManifestError(
-            "evaluation source bag differs from formal capture"
-        )
-    if (
-        input_evidence.get("evidence_kind") != "rosbag"
-        or input_evidence.get("track_topic") != OUTPUT_TOPICS[0]
-        or input_evidence.get("all_tracks_topic") != OUTPUT_TOPICS[1]
-    ):
-        raise ManifestError("evaluation input topic/evidence contract differs")
+    _validate_evaluation_contract(
+        artifact_values["evaluation"],
+        formal_bag=capture_bags["formal"],
+        profile=profile,
+    )
 
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "artifact_kind": ARTIFACT_KIND,
+        "contract_profile": profile.name,
+        "temporal_contract": profile.temporal_contract,
+        "development_only": False,
+        "formal_acceptance_eligible": True,
+        "result_binding": _profile_result_binding(profile),
         "repository": str(repository),
         # Captures are intentionally produced before the checkpoint commit.
         # This HEAD is provenance for that pre-commit state, not a demand that
@@ -1088,6 +1318,25 @@ def verify_manifest(
         or manifest.get("artifact_kind") != ARTIFACT_KIND
     ):
         return ["manifest_schema_or_kind"]
+    contract_name = manifest.get("contract_profile")
+    if not isinstance(contract_name, str) or not contract_name:
+        return ["contract_profile:missing"]
+    try:
+        profile = _formal_stage_b_contract_profile(contract_name)
+    except ManifestError as error:
+        return [f"contract_profile:{error}"]
+    expected_profile_contract = {
+        "contract_profile": profile.name,
+        "temporal_contract": profile.temporal_contract,
+        "development_only": False,
+        "formal_acceptance_eligible": True,
+        "result_binding": _profile_result_binding(profile),
+    }
+    if any(
+        manifest.get(key) != expected
+        for key, expected in expected_profile_contract.items()
+    ):
+        failures.append("manifest_contract_profile")
     without_digest = dict(manifest)
     recorded_digest = without_digest.pop("manifest_sha256", None)
     if canonical_json_sha256(without_digest) != recorded_digest:
@@ -1243,10 +1492,11 @@ def verify_manifest(
                 "loop": artifact_values["loop_capture"],
             }
             capture_bags: dict[str, Path] = {}
-            if set(observed_bags) == set(CAPTURE_EXPECTATIONS):
+            if set(observed_bags) == set(_capture_expectations(profile)):
                 try:
                     stage_b_contract = _validate_stage_b_acceptance(
-                        artifact_values["stage_b_acceptance"]
+                        artifact_values["stage_b_acceptance"],
+                        profile=profile,
                     )
                     latest_compiled_mtime_ns = max(
                         (
@@ -1269,6 +1519,7 @@ def verify_manifest(
                         latest_compiled_source_mtime_ns=(
                             latest_compiled_mtime_ns
                         ),
+                        profile=profile,
                     )
                     if manifest.get("capture_contract") != (
                         observed_capture_contract
@@ -1282,34 +1533,23 @@ def verify_manifest(
                 except ManifestError as error:
                     failures.append(f"capture:{label}:{error}")
 
-            replay_inputs = _mapping(
-                artifact_values["replay_audit"].get("inputs") or {},
-                "replay.inputs",
-            )
-            for label, capture_bag in capture_bags.items():
-                if (
-                    Path(str(replay_inputs.get(label, ""))).resolve()
-                    != capture_bag
-                ):
-                    failures.append(f"replay:{label}:bag_path")
-            evaluation_input = _mapping(
-                artifact_values["evaluation"].get("input_evidence") or {},
-                "evaluation.input_evidence",
-            )
-            if (
-                "formal" in capture_bags
-                and Path(
-                    str(evaluation_input.get("source_bag", ""))
-                ).resolve()
-                != capture_bags["formal"]
-            ):
-                failures.append("evaluation:formal:bag_path")
-            if (
-                evaluation_input.get("evidence_kind") != "rosbag"
-                or evaluation_input.get("track_topic") != OUTPUT_TOPICS[0]
-                or evaluation_input.get("all_tracks_topic") != OUTPUT_TOPICS[1]
-            ):
-                failures.append("evaluation:formal:topic_contract")
+            if set(capture_bags) == set(_capture_expectations(profile)):
+                try:
+                    _validate_replay_contract(
+                        artifact_values["replay_audit"],
+                        capture_bags=capture_bags,
+                        profile=profile,
+                    )
+                except (ManifestError, TypeError, ValueError) as error:
+                    failures.append(f"replay_contract:{error}")
+                try:
+                    _validate_evaluation_contract(
+                        artifact_values["evaluation"],
+                        formal_bag=capture_bags["formal"],
+                        profile=profile,
+                    )
+                except (ManifestError, TypeError, ValueError) as error:
+                    failures.append(f"evaluation_contract:{error}")
     return failures
 
 
@@ -1319,6 +1559,15 @@ def argument_parser() -> argparse.ArgumentParser:
     repository = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", type=Path, default=repository)
+    parser.add_argument(
+        "--contract",
+        choices=_stage_b_contract_names(),
+        default=DEFAULT_STAGE_B_CONTRACT,
+        help=(
+            "exact runner-owned Stage-B cohort; DEVELOPMENT_ONLY profiles "
+            "cannot generate formal tested-source evidence"
+        ),
+    )
     parser.add_argument("--installed-binary", type=Path, required=True)
     parser.add_argument("--installed-config", type=Path, required=True)
     parser.add_argument("--stage-b-acceptance", type=Path, required=True)
@@ -1346,6 +1595,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             loop_capture_path=arguments.loop_capture,
             evaluation_path=arguments.evaluation,
             replay_audit_path=arguments.replay_audit,
+            contract_name=arguments.contract,
         )
         failures = verify_manifest(manifest)
         if failures:

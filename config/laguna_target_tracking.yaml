@@ -28,9 +28,17 @@ laguna_target_tracking:
       # keep the unscaled paper R=[5,5]. Every positive count remains eligible;
       # this is uncertainty weighting, not a minimum-point classifier.
       point_count_measurement_noise:
+        # Laguna enables one-sided sparse-observation down-weighting. The
+        # paper R=diag(5,5) remains the association/bootstrap covariance and
+        # the minimum update covariance: dense observations never receive a
+        # smaller R. Only an already-associated box with fewer than 20 points
+        # gets a larger update R, preventing a short splash/partial return from
+        # pulling an established motion state. This is uncertainty weighting,
+        # not a point-count classifier; every positive Stage-B detection stays
+        # eligible for the paper Mahalanobis+Munkres association.
         enabled: true
         reference_count: 20
-        minimum_scale: 0.2
+        minimum_scale: 1.0
         maximum_scale: 4.0
 
       # The paper says Mahalanobis gating but does not give the threshold.
@@ -120,15 +128,35 @@ laguna_target_tracking:
       bootstrap_minimum_dt_s: 0.001
 
       # The paper omits birth initialization. In addition to its R=diag(5,5)
-      # NIS gate, Laguna requires every recent sample to stay within 1.25 m of
+      # NIS gate, Laguna requires every recent sample to stay within 2.0 m of
       # the robust constant-velocity fit. This rejects inconsistent hopping
       # clusters before they can acquire a reported speed; it does not inspect
       # target count, transponder identity, direction, or body heading.
-      bootstrap_maximum_model_residual_m: 1.25
+      bootstrap_maximum_model_residual_m: 2.0
 
       # AV-21's published 310 km/h maximum is used only as a
       # truth-independent physical sanity envelope.
       bootstrap_maximum_speed_mps: 86.11111111111111
+
+      # Guarded pre-bootstrap association experiment. When enabled, two
+      # consecutive robust fits over strong vehicle-scale observations may
+      # move only the next GNN scoring mean; fitted state is never serialized.
+      # Production Laguna keeps it disabled: the run1/run2 blind6 A/B selected
+      # zero rescue edges, while one-sided sparse-update down-weighting above
+      # removed the continuity gap without extending the association graph.
+      # Thresholds remain explicit for unit-tested experiments only.
+      provisional_association:
+        enabled: false
+        minimum_samples: 3
+        minimum_span_s: 0.2
+        maximum_sample_gap_s: 0.2
+        minimum_speed_mps: 2.0
+        maximum_model_residual_m: 2.0
+        required_consecutive_fits: 2
+        strong_geometry:
+          minimum_point_count: 20
+          minimum_observed_area_m2: 1.5
+          minimum_observed_span_m: 2.0
 
     timing:
       # Formal Stage B has disjoint replay windows. Reset across each window

@@ -89,8 +89,21 @@ def test_runtime_config_and_scan_end_profile_are_bound(
     runtime = addendum["runtime_binding"]
     binding = runtime["vehicle_detection_config"]
     path = ROOT / binding["path"]
-    assert path.stat().st_size == binding["size_bytes"]
-    assert _sha256(path) == binding["sha256"]
+    assert addendum["historical_snapshot"] is True
+    assert addendum["superseded_by"] == "docs/stage_b_acceptance.json"
+    assert re.fullmatch(r"[0-9a-f]{64}", binding["sha256"])
+    assert binding["size_bytes"] > 0
+    # This addendum seals the earlier 1.12L experiment.  The current shared
+    # run1/run2 Stage-B cycle has its own binding and must not rewrite the
+    # historical hash in place.
+    current = _load_json(ROOT / addendum["superseded_by"])
+    current_binding = current["runtime_binding"]
+    assert path.stat().st_size == current_binding[
+        "vehicle_detection_config_size_bytes"
+    ]
+    assert _sha256(path) == current_binding[
+        "vehicle_detection_config_sha256"
+    ]
 
     parameters = yaml.safe_load(path.read_text(encoding="utf-8"))[
         "laguna_vehicle_detection"
