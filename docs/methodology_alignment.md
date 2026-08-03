@@ -1,8 +1,9 @@
 # Paper methodology and Laguna contract
 
-Status: **the current run_2 + run_1 Stage A cycle is committed at `31b0019`,
-Stage B is committed at `7970654`, and the Stage C frozen-cohort-v2 engineering
-cycle has passed its dual-record gate.**
+Status: **the current run_2 + run_1 Stage A cycle is committed at `7103943`;
+the corrective Stage B cycle has passed its dual-record engineering gate with
+`commit_allowed=true`; the earlier Stage C frozen-cohort-v2 result is
+historical until it is revalidated against this detector contract.**
 Values marked
 “measured” below were read from the current local artifacts and must be
 re-audited if the bag, `perception-ws`, `race_common`, map, tested binary, or
@@ -445,8 +446,9 @@ adapters around that estimator:
 
 - a symmetric 100 m radial operating envelope, computed from the original
   all-return cluster XY centroid before track/MBR/REF/VAR fitting;
-- deterministic fixed-footprint oriented-IoU suppression removes overlapping
-  hypotheses caused by cross-sensor/cluster fragmentation; and
+- deterministic fixed-footprint oriented-IoU suppression at the frozen online
+  threshold `0.01` removes overlapping hypotheses caused by
+  cross-sensor/cluster fragmentation without imposing a target-count cap; and
 - a soft boundary-evidence center plus frozen radial/tangential correction
   reduces the geometric-center bias observed on development windows.
 
@@ -466,13 +468,21 @@ not available at Stage B. A Section V result of `NOT_OBSERVABLE` or
 `COMPARISON_SHORTFALL` remains exactly that; it is never renamed `PASS`, but it
 does not permanently block a Stage B engineering commit.
 
-For the current dual-record checkpoint, all-`S_ref` recall is 42.18% on run_1
-and 71.69% on run_2; near `abs(x)<=40 m` recall is 63.09% and 71.16%.
+For the current dual-record checkpoint, all-`S_ref` recall is 44.56% on run_1
+and 73.05% on run_2; near `abs(x)<=40 m` recall is 67.45% and 72.54%.
 Accordingly, Section V remains `COMPARISON_SHORTFALL`. The engineering
 observability gate is reported separately: among `S_ref` frames with at least
-three raw XYZ returns in the target-oriented ROI, recall is 85.17% and 90.45%,
+three raw XYZ returns in the target-oriented ROI, recall is 90.00% and 92.84%,
 above the project threshold of 80%. This conditional denominator never
 replaces `S_ref` in the paper comparison and is never an online GT feature.
+
+An independent exact-label lineage audit also starts from point-time-complete
+raw target visibility, joins the corresponding Stage A cluster label, and
+checks whether Stage B retains that same target-family label. Retention is
+249/258 = 96.51% on run_1 and 287/299 = 95.99% on run_2, above the frozen 95%
+engineering threshold. The acceptance assessor recomputes this lineage and
+the NMS selection witness directly from both result bags; neither denominator
+is an online detector input.
 
 Laguna is open-world for false-positive accounting. `/transponder/in` and its
 `/perception/tracked_objects` conversion provide the id=10 racer reference,

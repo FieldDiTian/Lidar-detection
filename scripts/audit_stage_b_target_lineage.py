@@ -35,6 +35,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import sys
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -57,7 +58,7 @@ from evaluate_stage_a_opponent_proxy import (
 )
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 ARTIFACT_KIND = "stage_b_target_lineage_audit"
 
 CLUSTER_TOPIC = "/lidar_detection/clustered_non_ground_points"
@@ -957,13 +958,46 @@ def signed_x_bin(value: float) -> str:
     return f"[{lower},{lower + 10})"
 
 
-def _load_json_object(path: Path, name: str) -> dict[str, Any]:
+def _read_regular_file_bytes(
+    path: Path, label: str
+) -> tuple[Path, bytes]:
+    """Read one regular file once and return the exact consumed bytes."""
+
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        resolved = path.resolve(strict=True)
+        with resolved.open("rb") as stream:
+            status = os.fstat(stream.fileno())
+            if not stat.S_ISREG(status.st_mode):
+                raise RuntimeError(
+                    f"{label} must be a regular file: {resolved}"
+                )
+            payload = stream.read()
+    except OSError as error:
+        raise RuntimeError(f"cannot read {label} {path}: {error}") from error
+    return resolved, payload
+
+
+def _load_json_artifact(
+    path: Path, name: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Parse and identify one JSON artifact from the same byte snapshot."""
+
+    resolved, payload = _read_regular_file_bytes(path, name)
+    try:
+        value = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise RuntimeError(f"cannot read {name} {path}: {error}") from error
     if not isinstance(value, dict):
         raise RuntimeError(f"{name} must contain a JSON object: {path}")
+    return value, {
+        "path": str(resolved),
+        "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+
+
+def _load_json_object(path: Path, name: str) -> dict[str, Any]:
+    value, _ = _load_json_artifact(path, name)
     return value
 
 
@@ -973,6 +1007,55 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _regular_file_identity(path: Path, label: str) -> dict[str, Any]:
+    """Return a live, full-file identity for one consumed JSON artifact."""
+
+    resolved, payload = _read_regular_file_bytes(path, label)
+    return {
+        "path": str(resolved),
+        "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+
+
+def _normalize_json_snapshot(
+    report: Mapping[str, Any],
+    identity: Mapping[str, Any],
+    label: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate an externally read-once JSON snapshot without re-reading it."""
+
+    if not isinstance(report, Mapping):
+        raise RuntimeError(f"{label} snapshot must contain a JSON object")
+    if not isinstance(identity, Mapping):
+        raise RuntimeError(f"{label} snapshot identity is absent")
+    path_value = identity.get("path")
+    size = identity.get("size_bytes")
+    digest = identity.get("sha256")
+    if not isinstance(path_value, str) or not path_value:
+        raise RuntimeError(f"{label} snapshot path is invalid")
+    if (
+        not isinstance(size, int)
+        or isinstance(size, bool)
+        or size < 0
+    ):
+        raise RuntimeError(f"{label} snapshot size is invalid")
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or any(character not in "0123456789abcdef" for character in digest)
+    ):
+        raise RuntimeError(f"{label} snapshot SHA-256 is invalid")
+    resolved = Path(path_value).expanduser().resolve()
+    if path_value != str(resolved):
+        raise RuntimeError(f"{label} snapshot path is not resolved")
+    return dict(report), {
+        "path": str(resolved),
+        "size_bytes": size,
+        "sha256": digest,
+    }
 
 
 def _input_artifact_path(value: Any, name: str) -> Path:
@@ -1306,10 +1389,16 @@ def recompute_canonical_result_binding(
     result_bag: Path,
     semantic_stamps: Sequence[int],
     upstream_reports: Sequence[tuple[str, Mapping[str, Any]]],
+    *,
+    preloaded_manifest: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """Rehash/re-read the current bag before accepting its stored manifest."""
+    """Rehash the current bag before accepting the consumed manifest."""
 
-    manifest = _load_json_object(manifest_path, "canonical result manifest")
+    manifest = (
+        _load_json_object(manifest_path, "canonical result manifest")
+        if preloaded_manifest is None
+        else preloaded_manifest
+    )
     contract = manifest.get("semantic_contract")
     if not isinstance(contract, Mapping):
         raise RuntimeError("canonical result manifest has no semantic contract")
@@ -1390,10 +1479,16 @@ def load_bound_runtime_config(
     capture_path: Path,
     result_bag: Path,
     raw_bag: Path,
+    *,
+    preloaded_report: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Validate replay capture and parse its content-bound Stage-B YAML."""
 
-    report = _load_json_object(capture_path, "Stage-B capture report")
+    report = (
+        _load_json_object(capture_path, "Stage-B capture report")
+        if preloaded_report is None
+        else preloaded_report
+    )
     expected_header = {
         "schema_version": 1,
         "artifact_kind": "stage_b_window_replay_capture_report",
@@ -1503,11 +1598,18 @@ def load_bound_runtime_config(
 
 
 def load_fp_evidence(
-    path: Path, result_bag: Path
+    path: Path,
+    result_bag: Path,
+    *,
+    preloaded_report: dict[str, Any] | None = None,
 ) -> tuple[dict[int, tuple[int, ...]], dict[str, Any]]:
     """Load exact emitted-label evidence and validate its source path."""
 
-    report = _load_json_object(path, "Stage-B FP evidence")
+    report = (
+        _load_json_object(path, "Stage-B FP evidence")
+        if preloaded_report is None
+        else preloaded_report
+    )
     expected_header = {
         "schema_version": 2,
         "artifact_kind": "stage_b_false_positive_proxy_audit",
@@ -1644,13 +1746,19 @@ def load_raw_observability(
     *,
     capture_path: Path,
     capture_report: Mapping[str, Any],
+    capture_artifact_identity: Mapping[str, Any] | None = None,
     result_bag: Path,
     raw_bag: Path,
     config: LineageConfig,
+    preloaded_report: dict[str, Any] | None = None,
 ) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
     """Load only schema-3 Stage-A-authentic visibility authority."""
 
-    report = _load_json_object(path, "raw-observability report")
+    report = (
+        _load_json_object(path, "raw-observability report")
+        if preloaded_report is None
+        else preloaded_report
+    )
     qualification = report.get("visibility_qualification")
     configuration = report.get("configuration")
     inputs = report.get("inputs")
@@ -1743,7 +1851,24 @@ def load_raw_observability(
         raise RuntimeError(
             "raw-observability Stage-A capture authority is not accepted"
         )
-    resolved_capture = capture_path.resolve(strict=True)
+    resolved_capture = capture_path.resolve(
+        strict=capture_artifact_identity is None
+    )
+    capture_identity = (
+        _regular_file_identity(capture_path, "Stage-B capture report")
+        if capture_artifact_identity is None
+        else capture_artifact_identity
+    )
+    captured_path = _input_artifact_path(
+        capture_identity, "consumed Stage-B capture report"
+    )
+    captured_sha = capture_identity.get("sha256")
+    if (
+        captured_path != resolved_capture
+        or not isinstance(captured_sha, str)
+        or len(captured_sha) != 64
+    ):
+        raise RuntimeError("consumed capture-report identity is invalid")
     if (
         _input_artifact_path(
             authority.get("capture_report_path"),
@@ -1751,7 +1876,7 @@ def load_raw_observability(
         )
         != resolved_capture
         or authority.get("capture_report_sha256")
-        != _sha256_file(resolved_capture)
+        != captured_sha
     ):
         raise RuntimeError(
             "raw-observability capture-report path/SHA differs from CLI"
@@ -2496,6 +2621,7 @@ def build_report(
     frames: Sequence[dict[str, Any]],
     config: LineageConfig,
     inputs: Mapping[str, str | None],
+    input_artifact_identities: Mapping[str, Mapping[str, Any]],
     result_binding: tuple[str, str],
     truth_source: str,
     bag_integrity: Mapping[str, Any],
@@ -2538,6 +2664,10 @@ def build_report(
             "target_count_or_direction_cap_added": False,
         },
         "inputs": dict(inputs),
+        "input_artifact_identities": {
+            name: dict(identity)
+            for name, identity in sorted(input_artifact_identities.items())
+        },
         "result_binding": {
             "aggregate_sha256": result_binding[0],
             "semantic_stamp_sha256": result_binding[1],
@@ -2881,6 +3011,205 @@ def _existing_input(path: Path | None, name: str) -> Path | None:
     return resolved
 
 
+def recompute_lineage_evidence(
+    *,
+    stage_b_result_bag: Path,
+    raw_reference_bag: Path,
+    stage_b_fp_evidence: Mapping[str, Any],
+    stage_b_fp_evidence_identity: Mapping[str, Any],
+    raw_observability_report: Mapping[str, Any],
+    raw_observability_report_identity: Mapping[str, Any],
+    result_manifest: Mapping[str, Any],
+    result_manifest_identity: Mapping[str, Any],
+    capture_report: Mapping[str, Any],
+    capture_report_identity: Mapping[str, Any],
+    config: LineageConfig | None = None,
+) -> dict[str, Any]:
+    """Recompute complete live lineage evidence without writing a file.
+
+    The four JSON reports and their identities must come from caller-owned
+    read-once byte snapshots.  This function never opens those JSON paths;
+    only the live result bag, raw truth bag, and capture-bound runtime files
+    are read during validation.
+    """
+
+    result_bag = _existing_input(stage_b_result_bag, "Stage-B result bag")
+    raw_bag = _existing_input(raw_reference_bag, "raw reference bag")
+    assert result_bag is not None
+    assert raw_bag is not None
+    fp_report, fp_identity = _normalize_json_snapshot(
+        stage_b_fp_evidence,
+        stage_b_fp_evidence_identity,
+        "Stage-B FP evidence",
+    )
+    raw_report, raw_report_identity = _normalize_json_snapshot(
+        raw_observability_report,
+        raw_observability_report_identity,
+        "raw-observability report",
+    )
+    manifest, manifest_identity = _normalize_json_snapshot(
+        result_manifest,
+        result_manifest_identity,
+        "canonical result manifest",
+    )
+    capture, capture_identity = _normalize_json_snapshot(
+        capture_report,
+        capture_report_identity,
+        "Stage-B capture report",
+    )
+    fp_path = Path(fp_identity["path"])
+    raw_report_path = Path(raw_report_identity["path"])
+    manifest_path = Path(manifest_identity["path"])
+    capture_path = Path(capture_identity["path"])
+
+    requested_config = config if config is not None else LineageConfig()
+    requested_config.validate()
+    capture, runtime_config_binding = load_bound_runtime_config(
+        capture_path,
+        result_bag,
+        raw_bag,
+        preloaded_report=capture,
+    )
+    estimator = runtime_config_binding["vehicle_detection_config"][
+        "estimator"
+    ]
+    requested_runtime = {
+        "ego_rear_to_cg_x_m": requested_config.ego_rear_to_cg_x_m,
+        "vehicle_length_m": requested_config.vehicle_length_m,
+        "vehicle_width_m": requested_config.vehicle_width_m,
+        "maximum_operating_range_m": (
+            requested_config.maximum_operating_range_m
+        ),
+        "robust_size_gate_enabled": (
+            requested_config.robust_size_gate_enabled
+        ),
+        "robust_size_trim_fraction": (
+            requested_config.robust_size_trim_fraction
+        ),
+        "robust_size_hard_cap_scale": (
+            requested_config.robust_size_hard_cap_scale
+        ),
+    }
+    runtime_mismatches = []
+    for name, expected in requested_runtime.items():
+        observed = estimator.get(name)
+        equal = (
+            observed is expected
+            if isinstance(expected, bool)
+            else isinstance(observed, (int, float))
+            and not isinstance(observed, bool)
+            and math.isclose(
+                float(observed),
+                float(expected),
+                rel_tol=0.0,
+                abs_tol=1.0e-12,
+            )
+        )
+        if not equal:
+            runtime_mismatches.append(
+                f"{name}: capture={observed!r}, requested={expected!r}"
+            )
+    if runtime_mismatches:
+        raise RuntimeError(
+            "capture-bound runtime differs from frozen lineage config: "
+            + "; ".join(runtime_mismatches)
+        )
+    bound_config = replace(
+        requested_config,
+        ego_rear_to_cg_x_m=estimator["ego_rear_to_cg_x_m"],
+        vehicle_length_m=estimator["vehicle_length_m"],
+        vehicle_width_m=estimator["vehicle_width_m"],
+        robust_size_trim_fraction=estimator["robust_size_trim_fraction"],
+        robust_size_hard_cap_scale=estimator["robust_size_hard_cap_scale"],
+        robust_size_gate_enabled=estimator["robust_size_gate_enabled"],
+        runtime_geometry_config_bound=True,
+        runtime_binary_identity_bound=True,
+        runtime_diagnostics_bound=False,
+        maximum_operating_range_m=estimator["maximum_operating_range_m"],
+    )
+    bound_config.validate()
+    fp_labels, fp_report = load_fp_evidence(
+        fp_path, result_bag, preloaded_report=fp_report
+    )
+    raw_frames, raw_report = load_raw_observability(
+        raw_report_path,
+        capture_path=capture_path,
+        capture_report=capture,
+        capture_artifact_identity=capture_identity,
+        result_bag=result_bag,
+        raw_bag=raw_bag,
+        config=bound_config,
+        preloaded_report=raw_report,
+    )
+    raw_truth_binding = validate_raw_truth_authority(
+        raw_bag,
+        result_bag,
+        fp_report,
+        raw_report,
+        capture,
+        bound_config.target_id,
+    )
+    truth = load_raw_truth(raw_bag, sorted(fp_labels), bound_config)
+
+    frames, bag_integrity, proof_config = audit_result_bag(
+        result_bag,
+        fp_labels,
+        raw_frames,
+        truth,
+        bound_config,
+    )
+    canonical, recomputed_result_binding = (
+        recompute_canonical_result_binding(
+            manifest_path,
+            result_bag,
+            [int(frame["stamp_ns"]) for frame in frames],
+            (
+                ("Stage-B FP evidence", fp_report),
+                ("raw-observability report", raw_report),
+            ),
+            preloaded_manifest=manifest,
+        )
+    )
+    capture_semantic_binding = validate_capture_semantic_cohort(
+        capture, [int(frame["stamp_ns"]) for frame in frames]
+    )
+    bag_integrity = {
+        **bag_integrity,
+        "canonical_result_manifest": str(manifest_path),
+        "canonical_binding_validated": True,
+        "independently_recomputed_result_binding": (
+            recomputed_result_binding
+        ),
+        "raw_truth_authority": raw_truth_binding,
+        "runtime_config_binding": runtime_config_binding,
+        "capture_semantic_cohort": capture_semantic_binding,
+    }
+    return build_report(
+        frames,
+        proof_config,
+        {
+            "stage_b_result_bag": str(result_bag),
+            "stage_b_fp_evidence": str(fp_path),
+            "raw_observability_report": str(raw_report_path),
+            "result_manifest": str(manifest_path),
+            "capture_report": str(capture_path),
+            "raw_reference_bag": str(raw_bag),
+        },
+        {
+            "stage_b_fp_evidence": fp_identity,
+            "raw_observability_report": raw_report_identity,
+            "result_manifest": manifest_identity,
+            "capture_report": capture_identity,
+        },
+        (
+            canonical["aggregate_sha256"],
+            canonical["semantic_stamp_sha256"],
+        ),
+        truth.source,
+        bag_integrity,
+    )
+
+
 def run(arguments: argparse.Namespace) -> dict[str, Any]:
     result_bag = _existing_input(
         arguments.stage_b_result_bag, "Stage-B result bag"
@@ -2910,20 +3239,20 @@ def run(arguments: argparse.Namespace) -> dict[str, Any]:
     assert capture_path is not None
     assert raw_bag is not None
 
-    capture_report, runtime_config_binding = load_bound_runtime_config(
-        capture_path, result_bag, raw_bag
+    capture_report, capture_identity = _load_json_artifact(
+        capture_path, "Stage-B capture report"
     )
-    estimator = runtime_config_binding["vehicle_detection_config"][
-        "estimator"
-    ]
-
-    config = LineageConfig(
+    fp_report, fp_identity = _load_json_artifact(
+        fp_path, "Stage-B FP evidence"
+    )
+    raw_report, raw_report_identity = _load_json_artifact(
+        raw_report_path, "raw-observability report"
+    )
+    manifest, manifest_identity = _load_json_artifact(
+        manifest_path, "canonical result manifest"
+    )
+    requested_config = LineageConfig(
         target_id=arguments.target_id,
-        ego_rear_to_cg_x_m=estimator["ego_rear_to_cg_x_m"],
-        vehicle_length_m=estimator["vehicle_length_m"],
-        vehicle_width_m=estimator["vehicle_width_m"],
-        longitudinal_padding_m=0.0,
-        lateral_padding_m=0.0,
         minimum_z_m=arguments.minimum_z_m,
         maximum_z_m=arguments.maximum_z_m,
         minimum_raw_visibility_points=(
@@ -2942,86 +3271,19 @@ def run(arguments: argparse.Namespace) -> dict[str, Any]:
         maximum_point_future_offset_s=(
             arguments.maximum_point_future_offset_s
         ),
-        robust_size_trim_fraction=estimator["robust_size_trim_fraction"],
-        robust_size_hard_cap_scale=estimator[
-            "robust_size_hard_cap_scale"
-        ],
-        robust_size_gate_enabled=estimator["robust_size_gate_enabled"],
-        runtime_geometry_config_bound=True,
-        runtime_binary_identity_bound=True,
-        maximum_operating_range_m=estimator[
-            "maximum_operating_range_m"
-        ],
     )
-    config.validate()
-    fp_labels, fp_report = load_fp_evidence(fp_path, result_bag)
-    raw_frames, raw_report = load_raw_observability(
-        raw_report_path,
-        capture_path=capture_path,
+    report = recompute_lineage_evidence(
+        stage_b_result_bag=result_bag,
+        raw_reference_bag=raw_bag,
+        stage_b_fp_evidence=fp_report,
+        stage_b_fp_evidence_identity=fp_identity,
+        raw_observability_report=raw_report,
+        raw_observability_report_identity=raw_report_identity,
+        result_manifest=manifest,
+        result_manifest_identity=manifest_identity,
         capture_report=capture_report,
-        result_bag=result_bag,
-        raw_bag=raw_bag,
-        config=config,
-    )
-    raw_truth_binding = validate_raw_truth_authority(
-        raw_bag,
-        result_bag,
-        fp_report,
-        raw_report,
-        capture_report,
-        config.target_id,
-    )
-    truth = load_raw_truth(raw_bag, sorted(fp_labels), config)
-
-    frames, bag_integrity, config = audit_result_bag(
-        result_bag,
-        fp_labels,
-        raw_frames,
-        truth,
-        config,
-    )
-    canonical, recomputed_result_binding = (
-        recompute_canonical_result_binding(
-            manifest_path,
-            result_bag,
-            [int(frame["stamp_ns"]) for frame in frames],
-            (
-                ("Stage-B FP evidence", fp_report),
-                ("raw-observability report", raw_report),
-            ),
-        )
-    )
-    capture_semantic_binding = validate_capture_semantic_cohort(
-        capture_report, [int(frame["stamp_ns"]) for frame in frames]
-    )
-    bag_integrity = {
-        **bag_integrity,
-        "canonical_result_manifest": str(manifest_path),
-        "canonical_binding_validated": True,
-        "independently_recomputed_result_binding": (
-            recomputed_result_binding
-        ),
-        "raw_truth_authority": raw_truth_binding,
-        "runtime_config_binding": runtime_config_binding,
-        "capture_semantic_cohort": capture_semantic_binding,
-    }
-    report = build_report(
-        frames,
-        config,
-        {
-            "stage_b_result_bag": str(result_bag),
-            "stage_b_fp_evidence": str(fp_path),
-            "raw_observability_report": str(raw_report_path),
-            "result_manifest": str(manifest_path),
-            "capture_report": str(capture_path),
-            "raw_reference_bag": str(raw_bag),
-        },
-        (
-            canonical["aggregate_sha256"],
-            canonical["semantic_stamp_sha256"],
-        ),
-        truth.source,
-        bag_integrity,
+        capture_report_identity=capture_identity,
+        config=requested_config,
     )
     temporary = output.with_name(output.name + f".tmp.{os.getpid()}")
     temporary.write_text(

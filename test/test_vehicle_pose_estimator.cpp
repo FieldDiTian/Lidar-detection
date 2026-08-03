@@ -753,23 +753,25 @@ TEST(DuplicateSuppression, DoesNotCapNonIntersectingDetectionCount) {
   }
 }
 
-TEST(DuplicateSuppression, PreservesLightlyOverlappingDistinctVehicles) {
+TEST(DuplicateSuppression, PreservesDistinctVehiclesWithPositiveClearance) {
   constexpr double length = 4.0;
   constexpr double width = 2.0;
-  constexpr double threshold = 0.10;
+  constexpr double threshold = 0.01;
   const auto ego_lane =
       detection(1, 0.0, 0.0, 0.0, 100U, 100U, 100U, -1.0);
   const auto close_follower =
-      detection(2, 3.8, 0.0, 0.0, 90U, 90U, 90U, -2.0);
+      detection(2, 4.01, 0.0, 0.0, 90U, 90U, 90U, -2.0);
   const auto side_by_side =
-      detection(3, 0.0, 1.9, 0.0, 80U, 80U, 80U, -3.0);
+      detection(3, 0.0, 2.01, 0.0, 80U, 80U, 80U, -3.0);
 
-  EXPECT_LT(oriented_vehicle_iou(ego_lane.pose_in_base,
-                                 close_follower.pose_in_base, length, width),
-            threshold);
-  EXPECT_LT(oriented_vehicle_iou(ego_lane.pose_in_base,
-                                 side_by_side.pose_in_base, length, width),
-            threshold);
+  EXPECT_DOUBLE_EQ(oriented_vehicle_iou(ego_lane.pose_in_base,
+                                        close_follower.pose_in_base, length,
+                                        width),
+                   0.0);
+  EXPECT_DOUBLE_EQ(oriented_vehicle_iou(ego_lane.pose_in_base,
+                                        side_by_side.pose_in_base, length,
+                                        width),
+                   0.0);
   const auto retained = suppress_duplicate_detections(
       {ego_lane, close_follower, side_by_side}, length, width, threshold);
   EXPECT_EQ(retained.size(), 3U);

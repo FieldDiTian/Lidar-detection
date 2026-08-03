@@ -214,7 +214,7 @@ def test_duplicate_suppression_is_planar_and_ground_truth_free(
 ):
     postprocess = parameters["postprocess"]
     assert postprocess["oriented_iou_nms_enabled"] is True
-    assert postprocess["oriented_iou_threshold"] == pytest.approx(0.10)
+    assert postprocess["oriented_iou_threshold"] == pytest.approx(0.01)
     assert 0.0 < postprocess["oriented_iou_threshold"] <= 1.0
     assert postprocess["final_pose_oriented_iou_nms_enabled"] is True
     assert postprocess["ego_footprint_filter_enabled"] is True

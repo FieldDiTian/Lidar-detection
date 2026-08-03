@@ -96,7 +96,19 @@ correlated to a real `120.662 ms` gap in the original information MCAP. No
 result bag was generated. See the
 [full online Stage A closure](docs/stage_a_full_online_replay_acceptance_20260803.md).
 Its broad full-run GT diagnostics do **not** accept B/C accuracy; Stage B is
-reopened for visibility-qualified cross-run evaluation and optimization.
+evaluated separately for visibility-qualified cross-run accuracy.
+
+The current Stage B corrective cycle is now engineering-accepted on the same
+five frozen 12-second windows from run_1 and run_2. Both replays used the same
+Release binary and `0.01` oriented-IoU NMS configuration, delivered 600/600
+Stage A-to-B frames, and passed raw-observable recall, exact target-lineage,
+pose, latency, replay-time, wire, provenance, and test gates. All-`S_ref`
+recall is `44.56%/73.05%`; raw-ROI-observable recall is `90.00%/92.84%`.
+The Stage B engineering verdict is `PASS`, while Section V remains
+`COMPARISON_SHORTFALL`. See the current
+[Stage B acceptance](docs/stage_b_acceptance.md). The Stage C checkpoint below
+predates this detector contract and must be revalidated before it can serve as
+the current A+B+C result.
 
 Historical cross-dataset checkpoint: **Stage A was committed at `31b0019`,
 Stage B at `7970654`, and the prior Stage C run_1 + run_2 windowed engineering
@@ -108,7 +120,7 @@ and speed-error medians of `0.667/0.155 m/s` on run_1/run_2. The all-`S_ref`
 paper comparison remains `COMPARISON_SHORTFALL`, mainly because the difficult
 rear windows have almost no raw target returns. See the
 [Stage A](docs/stage_a_acceptance.md),
-[Stage B](docs/stage_b_acceptance.md), and current
+[Stage B](docs/stage_b_acceptance.md), and historical
 [Stage C](docs/stage_c_acceptance.md) records.
 
 The earlier Stage C checkpoint adds separate truth-free low-latency Foxglove topics

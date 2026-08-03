@@ -443,6 +443,7 @@ install(
     scripts/evaluate_stage_a_opponent_proxy.py
     scripts/evaluate_stage_b_dimension_sensitivity.py
     scripts/evaluate_stage_b_center_calibration.py
+    scripts/evaluate_stage_b_nms_sensitivity.py
     scripts/evaluate_stage_b_pose.py
     scripts/evaluate_stage_c_tracking.py
     scripts/generate_stage_b_shared_evidence.py
@@ -685,6 +686,10 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_b_motion_distortion
     test/test_stage_b_motion_distortion.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_nms_sensitivity
+    test/test_stage_b_nms_sensitivity.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   ament_add_pytest_test(test_stage_b_test_evidence

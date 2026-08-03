@@ -2755,7 +2755,12 @@ def _capture_report(
         )
     repository = arguments.repository.resolve()
     visualization_topics = (
-        VISUALIZATION_TOPICS if pipeline == "stage-b" else ()
+        VISUALIZATION_TOPICS
+        if pipeline == "stage-b"
+        and not bool(
+            getattr(arguments, "exclude_stage_a_visualization", False)
+        )
+        else ()
     )
     raw_topics = list(RAW_TOPICS)
     if bool(getattr(arguments, "include_review_topics", False)):
@@ -2942,6 +2947,15 @@ def _capture_report(
                 _pipeline_output_topics(pipeline)
             ),
             "recorded_visualization_topics": list(visualization_topics),
+            "stage_a_visualization_recording": (
+                "excluded_by_explicit_cli"
+                if pipeline == "stage-b" and not visualization_topics
+                else (
+                    "recorded"
+                    if pipeline == "stage-b"
+                    else "not_applicable_to_stage_c_capture"
+                )
+            ),
         },
         "windows": [
             _window_provenance(window)
@@ -3230,6 +3244,16 @@ def argument_parser() -> argparse.ArgumentParser:
             "topics never enter Stage A/B/C"
         ),
     )
+    parser.add_argument(
+        "--exclude-stage-a-visualization",
+        action="store_true",
+        help=(
+            "do not subscribe the result recorder to segmented_points, "
+            "non_ground_points, or cluster_markers; the Stage-A compact "
+            "cluster cloud, all A/B/C algorithm outputs, and diagnostics "
+            "remain recorded"
+        ),
+    )
     return parser
 
 
@@ -3320,7 +3344,12 @@ def run(
     if bool(getattr(arguments, "include_review_topics", False)):
         raw_topics = RAW_TOPICS + REVIEW_RAW_TOPICS
     visualization_topics = (
-        VISUALIZATION_TOPICS if pipeline == "stage-b" else ()
+        VISUALIZATION_TOPICS
+        if pipeline == "stage-b"
+        and not bool(
+            getattr(arguments, "exclude_stage_a_visualization", False)
+        )
+        else ()
     )
     recorder_node_name = (
         "stage_b_formal_recorder"

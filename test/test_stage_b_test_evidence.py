@@ -23,6 +23,7 @@ def write_junit(
     declared_tests: int | None = None,
     disabled: int = 0,
     skip_message: str = "set LIDAR_DETECTION_REAL_MAP",
+    skip_messages: dict[str, str] | None = None,
 ) -> None:
     failures = sum(status == "failed" for _, status in cases)
     errors = sum(status == "error" for _, status in cases)
@@ -49,10 +50,15 @@ def write_junit(
                 'status="run" result="completed" />'
             )
         elif status == "skipped":
+            case_skip_message = (
+                skip_messages.get(fully_qualified_name, skip_message)
+                if skip_messages is not None
+                else skip_message
+            )
             rows.append(
                 f'<testcase classname="{classname}" name="{name}" '
                 'status="run" result="skipped">'
-                f'<skipped message="{skip_message}" />'
+                f'<skipped message="{case_skip_message}" />'
                 "</testcase>"
             )
         else:
@@ -199,6 +205,35 @@ def fixture(tmp_path: Path) -> dict:
     }
 
 
+def add_default_suite(
+    arguments: dict,
+    suite_name: str,
+    cases: list[tuple[str, str]],
+    *,
+    skip_message: str = "set LIDAR_DETECTION_REAL_MAP",
+    skip_messages: dict[str, str] | None = None,
+) -> Path:
+    junit = arguments["junit_dir"] / f"{suite_name}.xunit.xml"
+    write_junit(
+        junit,
+        cases,
+        skip_message=skip_message,
+        skip_messages=skip_messages,
+    )
+    set_mtime(junit, datetime.now(timezone.utc) - timedelta(minutes=4))
+    ctest_mtime_ns = arguments["ctest_file"].stat().st_mtime_ns
+    with arguments["ctest_file"].open("a", encoding="utf-8") as stream:
+        stream.write(
+            f'add_test({suite_name} "/usr/bin/python3" '
+            f'"{junit}" "--junit-xml={junit}")\n'
+        )
+    os.utime(
+        arguments["ctest_file"],
+        ns=(ctest_mtime_ns, ctest_mtime_ns),
+    )
+    return junit
+
+
 def test_accepts_exact_full_suite_and_dedicated_real_map_pass(
     tmp_path: Path,
 ) -> None:
@@ -271,36 +306,102 @@ def test_fails_closed_for_any_failure_or_additional_skip(
     assert "default_unexpected_skip_set_nonempty" in report["failures"]
 
 
-def test_allows_only_explicit_optional_stage_c_recording_skips(
+def test_allows_mixed_pass_and_exact_optional_stage_c_case_skips(
     tmp_path: Path,
 ) -> None:
     arguments = fixture(tmp_path)
-    stage_c = arguments["junit_dir"] / "test_stage_c_runner.xunit.xml"
-    write_junit(
-        stage_c,
+    runner_prefix = "lidar_detection.test.test_stage_c_runner."
+    evaluator_prefix = "lidar_detection.test.test_stage_c_evaluator."
+    runner_recorded = (
+        "optional recorded Stage-B replay artifacts are absent; "
+        "provenance/contract tests remain covered by self-contained fixtures"
+    )
+    evaluator_recorded = (
+        "optional recorded Stage-B evaluator artifacts are absent; "
+        "recorded-data regression tests are opt-in"
+    )
+    runner_frozen = runner_prefix + "test_frozen_stage_b_contract_is_exact"
+    runner_safe = (
+        runner_prefix
+        + "test_safe_sealed_stage_b_contract_is_formal_and_exact"
+    )
+    runner_development = (
+        runner_prefix
+        + "test_allowlisted_development_contracts_are_exact_and_never_formal"
+        + "[development-formal8-v2]"
+    )
+    evaluator_recorded_case = (
+        evaluator_prefix
+        + "test_ideal_real_capture_passes_engineering_but_carries_shortfall"
+    )
+    evaluator_development = (
+        evaluator_prefix
+        + "test_development_evaluation_is_marked_and_never_formally_accepted"
+        + "[development-fresh5-v3]"
+    )
+    evaluator_development_cli = (
+        evaluator_prefix
+        + "test_development_cli_emits_only_development_evidence"
+        + "[development-formal8-v2]"
+    )
+    motion_optional = (
+        "lidar_detection.test.test_stage_c_motion_guard_acceptance."
+        "test_optional_live_artifacts_match_every_bound_hash_and_metric"
+    )
+    add_default_suite(
+        arguments,
+        "test_stage_c_runner",
+        [
+            (runner_prefix + "test_profiles_explicitly_bind_their_temporal_wire", "passed"),
+            (runner_frozen, "skipped"),
+            (runner_safe, "skipped"),
+            (runner_development, "skipped"),
+        ],
+        skip_messages={
+            runner_frozen: runner_recorded,
+            runner_safe: "optional safe-sealed Stage-B artifacts are absent",
+            runner_development: (
+                "optional development-formal8-v2 Stage-B artifacts are absent"
+            ),
+        },
+    )
+    add_default_suite(
+        arguments,
+        "test_stage_c_evaluator",
         [
             (
-                "lidar_detection.test.test_stage_c_runner."
-                "test_optional_recorded_contract",
-                "skipped",
-            )
+                evaluator_prefix
+                + "test_direct_speed_alignment_is_linear_and_never_extrapolates",
+                "passed",
+            ),
+            (evaluator_recorded_case, "skipped"),
+            (evaluator_development, "skipped"),
+            (evaluator_development_cli, "skipped"),
         ],
-        skip_message=(
-            "optional recorded Stage-B replay artifacts are absent; "
-            "provenance/contract tests remain covered by self-contained "
-            "fixtures"
-        ),
+        skip_messages={
+            evaluator_recorded_case: evaluator_recorded,
+            evaluator_development: (
+                "optional development-fresh5-v3 evaluator artifact is absent"
+            ),
+            evaluator_development_cli: (
+                "optional development-formal8-v2 evaluator artifacts are absent"
+            ),
+        },
     )
-    set_mtime(stage_c, datetime.now(timezone.utc) - timedelta(minutes=4))
-    ctest_mtime_ns = arguments["ctest_file"].stat().st_mtime_ns
-    with arguments["ctest_file"].open("a", encoding="utf-8") as stream:
-        stream.write(
-            'add_test(test_stage_c_runner "/usr/bin/python3" '
-            f'"{stage_c}" "--junit-xml={stage_c}")\n'
-        )
-    os.utime(
-        arguments["ctest_file"],
-        ns=(ctest_mtime_ns, ctest_mtime_ns),
+    add_default_suite(
+        arguments,
+        "test_stage_c_motion_guard_acceptance",
+        [
+            (
+                "lidar_detection.test.test_stage_c_motion_guard_acceptance."
+                "test_self_contained_contract",
+                "passed",
+            ),
+            (motion_optional, "skipped"),
+        ],
+        skip_messages={
+            motion_optional: "optional ignored live replay artifacts are absent"
+        },
     )
 
     report = assess(**arguments)
@@ -309,84 +410,96 @@ def test_allows_only_explicit_optional_stage_c_recording_skips(
     default_suite = report["default_suite"]
     assert default_suite["stage_b_skip_contract_passed"] is True
     assert default_suite["unexpected_skipped_test_names"] == []
-    assert default_suite[
-        "allowed_out_of_scope_stage_c_optional_skips"
-    ] == [
-        "lidar_detection.test.test_stage_c_runner."
-        "test_optional_recorded_contract"
-    ]
+    assert default_suite["invalid_stage_c_optional_skip_suites"] == []
+    assert set(
+        default_suite["allowed_out_of_scope_stage_c_optional_skips"]
+    ) == {
+        runner_frozen,
+        runner_safe,
+        runner_development,
+        evaluator_recorded_case,
+        evaluator_development,
+        evaluator_development_cli,
+        motion_optional,
+    }
     assert default_suite["only_expected_real_map_skip"] is False
 
 
-def test_rejects_stage_c_skip_without_explicit_optional_contract(
-    tmp_path: Path,
-) -> None:
-    arguments = fixture(tmp_path)
-    stage_c = arguments["junit_dir"] / "test_stage_c_runner.xunit.xml"
-    write_junit(
-        stage_c,
-        [
+@pytest.mark.parametrize(
+    ("suite_name", "case_name", "skip_reason"),
+    (
+        (
+            "test_stage_c_runner",
+            "lidar_detection.test.test_stage_c_runner.test_unknown_case",
+            (
+                "optional recorded Stage-B replay artifacts are absent; "
+                "provenance/contract tests remain covered by self-contained "
+                "fixtures"
+            ),
+        ),
+        (
+            "test_stage_c_runner",
             (
                 "lidar_detection.test.test_stage_c_runner."
-                "test_unexplained_skip",
-                "skipped",
-            )
+                "test_frozen_stage_b_contract_is_exact"
+            ),
+            "temporary skip",
+        ),
+        (
+            "test_unknown_stage_c_suite",
+            "lidar_detection.test.test_unknown_stage_c_suite.test_optional",
+            "optional recorded Stage-B replay artifacts are absent",
+        ),
+    ),
+)
+def test_rejects_unknown_optional_case_reason_or_suite(
+    tmp_path: Path,
+    suite_name: str,
+    case_name: str,
+    skip_reason: str,
+) -> None:
+    arguments = fixture(tmp_path)
+    add_default_suite(
+        arguments,
+        suite_name,
+        [
+            (
+                f"lidar_detection.test.{suite_name}.test_nonoptional_pass",
+                "passed",
+            ),
+            (case_name, "skipped"),
         ],
-        skip_message="temporary skip",
-    )
-    set_mtime(stage_c, datetime.now(timezone.utc) - timedelta(minutes=4))
-    ctest_mtime_ns = arguments["ctest_file"].stat().st_mtime_ns
-    with arguments["ctest_file"].open("a", encoding="utf-8") as stream:
-        stream.write(
-            'add_test(test_stage_c_runner "/usr/bin/python3" '
-            f'"{stage_c}" "--junit-xml={stage_c}")\n'
-        )
-    os.utime(
-        arguments["ctest_file"],
-        ns=(ctest_mtime_ns, ctest_mtime_ns),
+        skip_message=skip_reason,
     )
 
     report = assess(**arguments)
 
     assert report["accepted"] is False
     assert "default_unexpected_skip_set_nonempty" in report["failures"]
+    assert case_name in report["default_suite"][
+        "unexpected_skipped_test_names"
+    ]
 
 
-def test_rejects_partial_stage_c_optional_suite_skip(
+def test_rejects_entire_optional_suite_hidden_behind_legal_skips(
     tmp_path: Path,
 ) -> None:
     arguments = fixture(tmp_path)
-    stage_c = arguments["junit_dir"] / "test_stage_c_runner.xunit.xml"
-    write_junit(
-        stage_c,
-        [
-            (
-                "lidar_detection.test.test_stage_c_runner."
-                "test_optional_recorded_contract",
-                "skipped",
+    prefix = "lidar_detection.test.test_stage_c_runner."
+    frozen = prefix + "test_frozen_stage_b_contract_is_exact"
+    safe = prefix + "test_safe_sealed_stage_b_contract_is_formal_and_exact"
+    add_default_suite(
+        arguments,
+        "test_stage_c_runner",
+        [(frozen, "skipped"), (safe, "skipped")],
+        skip_messages={
+            frozen: (
+                "optional recorded Stage-B replay artifacts are absent; "
+                "provenance/contract tests remain covered by self-contained "
+                "fixtures"
             ),
-            (
-                "lidar_detection.test.test_stage_c_runner."
-                "test_unexpected_partial_pass",
-                "passed",
-            ),
-        ],
-        skip_message=(
-            "optional recorded Stage-B replay artifacts are absent; "
-            "provenance/contract tests remain covered by self-contained "
-            "fixtures"
-        ),
-    )
-    set_mtime(stage_c, datetime.now(timezone.utc) - timedelta(minutes=4))
-    ctest_mtime_ns = arguments["ctest_file"].stat().st_mtime_ns
-    with arguments["ctest_file"].open("a", encoding="utf-8") as stream:
-        stream.write(
-            'add_test(test_stage_c_runner "/usr/bin/python3" '
-            f'"{stage_c}" "--junit-xml={stage_c}")\n'
-        )
-    os.utime(
-        arguments["ctest_file"],
-        ns=(ctest_mtime_ns, ctest_mtime_ns),
+            safe: "optional safe-sealed Stage-B artifacts are absent",
+        },
     )
 
     report = assess(**arguments)
@@ -396,6 +509,9 @@ def test_rejects_partial_stage_c_optional_suite_skip(
         "default_stage_c_optional_skip_suite_contract_mismatch"
         in report["failures"]
     )
+    assert report["default_suite"][
+        "invalid_stage_c_optional_skip_suites"
+    ] == ["test_stage_c_runner"]
 
 
 def test_fails_closed_for_declared_count_mismatch_and_disabled_test(

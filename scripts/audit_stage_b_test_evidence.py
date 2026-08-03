@@ -43,27 +43,118 @@ REAL_MAP_TEST = (
     "lidar_detection.MapSurfaceIndexTest."
     "OptInExactLagunaMasterRuntimeAudit"
 )
-STAGE_C_FULL_OPTIONAL_SKIP_SUITES = {
-    "test_stage_c_runner": (
-        "optional recorded Stage-B replay artifacts are absent; "
-        "provenance/contract tests remain covered by self-contained fixtures"
-    ),
-    "test_stage_c_evaluator": (
-        "optional recorded Stage-B evaluator artifacts are absent; "
-        "recorded-data regression tests are opt-in"
-    ),
-    "test_stage_c_replay_time": (
-        "optional recorded Stage-B replay-time artifact is absent; "
-        "recorded-data regression tests are opt-in"
-    ),
-}
-STAGE_C_SINGLE_OPTIONAL_SKIP_CASES = {
+_STAGE_C_RUNNER_PREFIX = "lidar_detection.test.test_stage_c_runner."
+_STAGE_C_EVALUATOR_PREFIX = "lidar_detection.test.test_stage_c_evaluator."
+_STAGE_C_RUNNER_RECORDED_REASON = (
+    "optional recorded Stage-B replay artifacts are absent; "
+    "provenance/contract tests remain covered by self-contained fixtures"
+)
+_STAGE_C_EVALUATOR_RECORDED_REASON = (
+    "optional recorded Stage-B evaluator artifacts are absent; "
+    "recorded-data regression tests are opt-in"
+)
+_STAGE_C_DEVELOPMENT_PROFILES = (
+    "development-formal8-v2",
+    "development-fresh5-v3",
+)
+
+# Stage C is not yet the accepted stage, so a default Stage B test run may
+# legitimately lack a small number of optional recorded-data artifacts.  The
+# exception is deliberately case-specific: a registered suite name, complete
+# pytest case id (including parameter id), and exact skip reason must all
+# match.  A new/renamed case or reason therefore fails closed until reviewed.
+STAGE_C_OPTIONAL_SKIP_CASES = {
+    **{
+        ("test_stage_c_runner", _STAGE_C_RUNNER_PREFIX + case):
+        _STAGE_C_RUNNER_RECORDED_REASON
+        for case in (
+            "test_frozen_stage_b_contract_is_exact",
+            "test_contract_tampering_fails_closed[<lambda>-binding differs]",
+            (
+                "test_contract_tampering_fails_closed"
+                "[<lambda>-frozen Stage-B sets differ]"
+            ),
+            (
+                "test_contract_tampering_fails_closed"
+                "[<lambda>-semantic stamps are stale]"
+            ),
+            "test_plan_is_explicitly_not_acceptance",
+            "test_plan_only_cli_writes_not_run_artifact",
+            "test_execution_requires_explicit_tracker_and_output",
+        )
+    },
+    (
+        "test_stage_c_runner",
+        _STAGE_C_RUNNER_PREFIX
+        + "test_safe_sealed_stage_b_contract_is_formal_and_exact",
+    ): "optional safe-sealed Stage-B artifacts are absent",
+    **{
+        (
+            "test_stage_c_runner",
+            _STAGE_C_RUNNER_PREFIX
+            + "test_allowlisted_development_contracts_are_exact_and_never_formal"
+            + f"[{profile}]",
+        ): f"optional {profile} Stage-B artifacts are absent"
+        for profile in _STAGE_C_DEVELOPMENT_PROFILES
+    },
+    **{
+        (
+            "test_stage_c_runner",
+            _STAGE_C_RUNNER_PREFIX
+            + "test_development_plan_cli_is_permanently_non_formal"
+            + f"[{profile}]",
+        ): f"optional {profile} Stage-B artifacts are absent"
+        for profile in _STAGE_C_DEVELOPMENT_PROFILES
+    },
+    **{
+        ("test_stage_c_evaluator", _STAGE_C_EVALUATOR_PREFIX + case):
+        _STAGE_C_EVALUATOR_RECORDED_REASON
+        for case in (
+            "test_ideal_real_capture_passes_engineering_but_carries_shortfall",
+            "test_update_state_diagnostics_stratify_coasting_miss_age",
+            "test_moving_speed_diagnostics_use_direct_offline_gt_thresholds",
+            "test_confirmation_age_reports_null_for_unconfirmed_window",
+            "test_missing_direct_truth_fails_closed",
+            "test_reference_fixture_cannot_produce_accepted_evaluation",
+            "test_fixture_can_never_be_accepted",
+            "test_unpublished_tail_targets_are_comparison_not_engineering_gates",
+            "test_open_world_extra_track_is_unresolved_not_false_positive",
+            "test_track_association_is_independent_fixed_5m_gate",
+            "test_lost_previous_id_is_fragmentation_not_unexpected_switch",
+            "test_nearer_newcomer_does_not_steal_feasible_previous_id",
+            "test_capture_stamp_or_duplicate_id_tamper_fails_closed",
+            "test_validate_capture_preserves_track_management_fields",
+            "test_json_loader_forces_fixture_even_if_claimed_rosbag",
+            "test_cli_fixture_emits_report_but_returns_not_accepted",
+        )
+    },
+    **{
+        (
+            "test_stage_c_evaluator",
+            _STAGE_C_EVALUATOR_PREFIX
+            + "test_development_evaluation_is_marked_and_never_formally_accepted"
+            + f"[{profile}]",
+        ): f"optional {profile} evaluator artifact is absent"
+        for profile in _STAGE_C_DEVELOPMENT_PROFILES
+    },
+    **{
+        (
+            "test_stage_c_evaluator",
+            _STAGE_C_EVALUATOR_PREFIX
+            + "test_development_cli_emits_only_development_evidence"
+            + f"[{profile}]",
+        ): f"optional {profile} evaluator artifacts are absent"
+        for profile in _STAGE_C_DEVELOPMENT_PROFILES
+    },
     (
         "test_stage_c_motion_guard_acceptance",
         "lidar_detection.test.test_stage_c_motion_guard_acceptance."
         "test_optional_live_artifacts_match_every_bound_hash_and_metric",
     ): "optional ignored live replay artifacts are absent",
 }
+STAGE_C_OPTIONAL_SKIP_SUITES = frozenset(
+    suite for suite, _case in STAGE_C_OPTIONAL_SKIP_CASES
+)
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -591,32 +682,10 @@ def assess(
             case.fully_qualified_name for case in skipped_cases
         )
 
-        full_suite_reason = STAGE_C_FULL_OPTIONAL_SKIP_SUITES.get(
-            registered_test.name
-        )
-        if full_suite_reason is not None and skipped_cases:
-            full_suite_contract_holds = bool(result.cases) and all(
-                case.status == "skipped"
-                and case.skip_message == full_suite_reason
-                for case in result.cases
-            )
-            if full_suite_contract_holds:
-                allowed_stage_c_optional_skips.extend(
-                    case.fully_qualified_name for case in skipped_cases
-                )
-            else:
-                invalid_stage_c_optional_skip_suites.append(
-                    registered_test.name
-                )
-                unexpected_skipped_names.extend(
-                    case.fully_qualified_name for case in skipped_cases
-                )
-            continue
-
         for case in skipped_cases:
             if case.fully_qualified_name == REAL_MAP_TEST:
                 continue
-            expected_reason = STAGE_C_SINGLE_OPTIONAL_SKIP_CASES.get(
+            expected_reason = STAGE_C_OPTIONAL_SKIP_CASES.get(
                 (registered_test.name, case.fully_qualified_name)
             )
             if expected_reason is not None and (
@@ -629,6 +698,17 @@ def assess(
                 unexpected_skipped_names.append(
                     case.fully_qualified_name
                 )
+        if (
+            skipped_cases
+            and registered_test.name in STAGE_C_OPTIONAL_SKIP_SUITES
+            and not any(case.status == "passed" for case in result.cases)
+        ):
+            # A case-specific artifact exception may coexist with passing
+            # self-contained tests.  It must never turn into permission for
+            # an entire Stage C suite to disappear behind skips.
+            invalid_stage_c_optional_skip_suites.append(
+                registered_test.name
+            )
     skipped_names.sort()
     allowed_stage_c_optional_skips.sort()
     unexpected_skipped_names.sort()

@@ -1,8 +1,8 @@
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "report_kind": "stage_b_dual_dataset_compact_acceptance_summary",
   "stage": "B - Vehicle Detection and Pose Estimation",
-  "cycle": "Laguna jul_26(chasing) run_1 + run_2 range100 v1",
+  "cycle": "Laguna jul_26(chasing) run_1 + run_2 nms001 v1",
   "engineering_verdict": "PASS",
   "engineering_checkpoint_passed": true,
   "engineering_accepted": true,
@@ -14,7 +14,6 @@
   "comparison_shortfalls": {
     "laguna_jul26_run1": [
       "near_abs_x_le_40_recall",
-      "near_recall_wilson_lower",
       "overall_recall",
       "overall_recall_wilson_lower"
     ],
@@ -23,17 +22,19 @@
     ]
   },
   "claim_boundary": {
-    "stage_b_engineering_gate": "Recall among S_ref frames with at least three raw XYZ returns in the target-oriented ROI is at least 0.80 on both datasets; pose, latency, runtime, provenance, wire, replay-time, and test gates also pass.",
-    "section_v_denominator": "The paper comparison remains on all S_ref frames and is never replaced by the raw-observable engineering denominator.",
+    "stage_b_engineering_gate": "Recall among S_ref frames with at least three raw XYZ returns in the target-oriented ROI is at least 0.80 on both datasets; exact Stage-A-to-Stage-B target lineage retention is at least 0.95; pose, latency, runtime, provenance, wire, replay-time, and test gates also pass.",
+    "section_v_denominator": "The paper comparison remains on all S_ref frames and is never replaced by either engineering observability denominator.",
+    "candidate_count_cap": false,
+    "scene_vehicle_count_used_as_algorithm_limit": false,
+    "online_ground_truth_used": false,
+    "cybertruck_has_ground_truth": false,
+    "semantic_false_positive_probability_established": false,
     "stage_c_obligations": [
       "reject short-lived candidates using motion consistency and M/N lifecycle",
       "coast confirmed tracks through short raw-return gaps",
       "estimate stable planar position and velocity without online ground truth",
       "recompute the final Section V detection-versus-tracking comparison"
-    ],
-    "candidate_count_cap": false,
-    "online_ground_truth_used": false,
-    "cybertruck_has_ground_truth": false
+    ]
   },
   "paper_dimensional_contract": {
     "stage_a": "3D points represented through reversible 2D range, elevation, and label images",
@@ -76,15 +77,17 @@
     }
   },
   "runtime_binding": {
-    "required_stage_a_commit": "31b0019cbbb79d45a8c537d541f0698b7feb7db8",
-    "segmentation_config_sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
-    "vehicle_detection_config_sha256": "01ec0f2cf3aa16053300109a41dd074d1a83cc293b53827b5836380fe3deafc3",
-    "vehicle_detection_config_size_bytes": 7737,
-    "segmentation_node_sha256": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930",
-    "vehicle_detection_node_sha256": "5979f9421431e25e5ebbdbaa6c728e9c2890b8aee362297214afee613c7ee403",
+    "required_stage_a_commit": "7103943143562dc3948acdd3ee33bd92849936da",
+    "tested_repository_head": "7103943143562dc3948acdd3ee33bd92849936da",
+    "segmentation_config_sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
+    "vehicle_detection_config_sha256": "b4ef159876f032603d287a43cafb46ed39fd44c7da4174915e2e655060d481e0",
+    "vehicle_detection_config_size_bytes": 8050,
+    "segmentation_node_sha256": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6",
+    "vehicle_detection_node_sha256": "ab5b615921cb17f96a2f80b35d442640372ee5c9ea6a34c88f30221c4d51e1d0",
     "build_type": "Release",
     "maximum_operating_range_m": 100.0,
     "range_gate": "symmetric radial XY gate on the original all-return cluster centroid before track/MBR/REF/VAR fitting",
+    "oriented_iou_nms_threshold": 0.01,
     "target_count_cap": false,
     "temporal_contract": "scan-end-offset-v1",
     "point_step_bytes": 84
@@ -102,56 +105,76 @@
     "runtime_failures": 0,
     "pending_clouds_at_end": 0,
     "laguna_jul26_run1": {
-      "result_aggregate_sha256": "06009f5ea691c0b3e28c1ff168d7477565beb149201c577ab90aaa8ea4c1ab9a",
+      "result_aggregate_sha256": "e8ab59c35aad941c6fb79583eb61d78e6d53bac1ebc42eb2c4443e398d47e76e",
       "semantic_stamp_sha256": "aacdded3af68f6185af3dbff479625bb9b284d1e743787e6479c3c9c03896cfd"
     },
     "laguna_jul26_run2": {
-      "result_aggregate_sha256": "27351e0a30bf37e394b89bf5059c4863e0a884874390642e62806b5725a11149",
+      "result_aggregate_sha256": "c19502b0b15d7c587a09067c9a1365fab6aeaa44d040568fafa7d94b90c0e5d1",
       "semantic_stamp_sha256": "3cd685d44feaff25d5cf7aa343fd17017eddc73829711e4fc1c6637828b27839"
     }
   },
   "datasets": {
     "laguna_jul26_run1": {
       "engineering_passed": true,
+      "S_all": 600,
       "S_ref": 588,
-      "S_pose": 248,
-      "section_v_recall": 0.4217687074829932,
+      "S_pose": 262,
+      "section_v_recall": 0.445578231292517,
+      "section_v_recall_wilson_95": [
+        0.4058868240672985,
+        0.48597610806400793
+      ],
       "near_abs_x_le_40_m": {
         "eligible": 298,
-        "matched": 188,
-        "recall": 0.6308724832214765
+        "matched": 201,
+        "recall": 0.674496644295302,
+        "wilson_95": [
+          0.6193693480453092,
+          0.7251823924820918
+        ]
       },
       "raw_roi_points_ge_3_engineering_gate": {
         "eligible": 290,
-        "matched": 247,
-        "recall": 0.8517241379310345,
+        "matched": 261,
+        "recall": 0.9,
         "threshold": 0.8,
+        "passed": true,
+        "online_classifier_gate": false
+      },
+      "exact_target_lineage": {
+        "point_time_complete_visible_frames": 280,
+        "stage_a_label_frames": 258,
+        "stage_b_target_family_frames": 249,
+        "stage_b_drop_frames": 9,
+        "retention_given_stage_a_label": 0.9651162790697675,
+        "threshold": 0.95,
         "passed": true
       },
       "position_error_m": {
-        "median": 0.356803576139065,
-        "p95": 1.1785841638503454
+        "median": 0.3751257139754131,
+        "p95": 1.1929936004649804
       },
       "directed_yaw_error_deg": {
-        "median": 1.0259932147096944,
-        "p95": 6.985589241908659,
+        "median": 1.0762225375507783,
+        "p95": 6.781130496791662,
         "flip_count": 0
       },
       "processing_latency_ms": {
-        "p95": 4.65420105,
-        "maximum": 6.718985
+        "p95": 4.9537479,
+        "maximum": 6.602954
       },
       "total_latency_ms": {
-        "p95": 4.65731625,
-        "maximum": 6.721169
+        "p95": 5.0422405999999995,
+        "maximum": 6.678177
       },
-      "detections": 1662,
-      "empty_detection_frames": 58,
+      "detections": 1768,
+      "target_family_multiple_frames": 2,
       "candidate_partition": {
-        "target_fragments": 60,
-        "ambiguous": 187,
-        "unresolved": 1401,
-        "unresolved_reference": 14,
+        "target_fragments": 73,
+        "ambiguous": 185,
+        "unresolved": 1495,
+        "unresolved_reference": 15,
+        "definite_false_positive": 0,
         "semantic_false_positive_rate_available": false
       },
       "motion_distortion": {
@@ -162,45 +185,65 @@
     },
     "laguna_jul26_run2": {
       "engineering_passed": true,
+      "S_all": 600,
       "S_ref": 590,
-      "S_pose": 423,
-      "section_v_recall": 0.7169491525423729,
+      "S_pose": 431,
+      "section_v_recall": 0.7305084745762712,
+      "section_v_recall_wilson_95": [
+        0.6933002032842368,
+        0.7647345060810593
+      ],
       "near_abs_x_le_40_m": {
         "eligible": 579,
-        "matched": 412,
-        "recall": 0.7115716753022453
+        "matched": 420,
+        "recall": 0.7253886010362695,
+        "wilson_95": [
+          0.6876385419937906,
+          0.7601676256184112
+        ]
       },
       "raw_roi_points_ge_3_engineering_gate": {
         "eligible": 335,
-        "matched": 303,
-        "recall": 0.9044776119402985,
+        "matched": 311,
+        "recall": 0.9283582089552239,
         "threshold": 0.8,
+        "passed": true,
+        "online_classifier_gate": false
+      },
+      "exact_target_lineage": {
+        "point_time_complete_visible_frames": 314,
+        "stage_a_label_frames": 299,
+        "stage_b_target_family_frames": 287,
+        "stage_b_drop_frames": 12,
+        "retention_given_stage_a_label": 0.959866220735786,
+        "threshold": 0.95,
         "passed": true
       },
       "position_error_m": {
-        "median": 0.8435204106064245,
-        "p95": 2.0280021498000558
+        "median": 0.8909503569796886,
+        "p95": 2.043025379933699
       },
       "directed_yaw_error_deg": {
-        "median": 1.3278991443430737,
-        "p95": 3.2409102005255916,
+        "median": 1.3295796507737596,
+        "p95": 3.6230082124063747,
         "flip_count": 0
       },
       "processing_latency_ms": {
-        "p95": 6.3595406,
-        "maximum": 8.488825
+        "p95": 6.6120277,
+        "maximum": 9.382935
       },
       "total_latency_ms": {
-        "p95": 6.3611329,
-        "maximum": 8.490874
+        "p95": 6.735342549999999,
+        "maximum": 9.53265
       },
-      "detections": 1014,
-      "empty_detection_frames": 49,
+      "detections": 1072,
+      "target_family_multiple_frames": 13,
       "candidate_partition": {
-        "target_fragments": 365,
-        "ambiguous": 66,
-        "unresolved": 563,
+        "target_fragments": 370,
+        "ambiguous": 65,
+        "unresolved": 617,
         "unresolved_reference": 20,
+        "definite_false_positive": 0,
         "semantic_false_positive_rate_available": false
       },
       "motion_distortion": {
@@ -210,16 +253,43 @@
       }
     }
   },
+  "nms_evidence": {
+    "online_threshold": 0.01,
+    "online_uses_ground_truth": false,
+    "post_final_formal_sensitivity_is_a_second_pass_over_published_survivors": true,
+    "post_final_formal_sensitivity_can_recover_online_suppressed_candidates": false,
+    "post_final_formal_sensitivity_known_target_matches_lost": {
+      "laguna_jul26_run1": 0,
+      "laguna_jul26_run2": 0
+    },
+    "historical_online_0_10_survivor_advisory": {
+      "claim": "Applying 0.01 to already-published 0.10 survivors is advisory only, not an online counterfactual.",
+      "laguna_jul26_run1": {
+        "total_candidates": 1860,
+        "retained_candidates": 1801,
+        "suppressed_candidates": 59,
+        "known_target_matches_lost": 0
+      },
+      "laguna_jul26_run2": {
+        "total_candidates": 1159,
+        "retained_candidates": 1099,
+        "suppressed_candidates": 60,
+        "known_target_matches_lost": 0
+      }
+    }
+  },
   "replay_time": {
     "accepted": true,
     "slow_replay_complete_bundles": 10,
-    "slow_replay_record_to_ros_elapsed_ratio": 22.471618430426414,
-    "slow_replay_odometry_wait_maximum_ms": 1673.445908,
+    "slow_replay_record_to_ros_elapsed_ratio": 22.354501761639636,
+    "slow_replay_odometry_wait_mean_ms": 1275.3362943,
+    "slow_replay_odometry_wait_maximum_ms": 1455.771278,
     "loop_epochs": 4,
     "loop_internal_backward_jumps": 3,
     "loop_ros_time_epoch_reset_delta": 3,
     "loop_cluster_detection_exact_pairs": 40,
     "loop_cleanup_pairs": 3,
+    "final_pending_cloud_depth": 0,
     "safety_counters_all_zero": true
   },
   "wire_contract": {
@@ -234,31 +304,40 @@
   },
   "tests": {
     "default_full_suite": {
-      "registered_suites": 52,
-      "tests": 1008,
-      "passed": 946,
+      "registered_suites": 59,
+      "tests": 1381,
+      "passed": 1347,
       "failures": 0,
       "errors": 0,
-      "skipped": 62,
-      "skip_contract": "one default fixed-map skip plus 61 exact optional Stage C recording skips"
+      "skipped": 34,
+      "skip_contract": "one default fixed-map skip plus 33 exact optional Stage C recording skips"
     },
     "exact_laguna_map": {
       "tests": 1,
       "passed": 1,
       "failures": 0,
-      "runtime_ms": 2673
+      "dedicated_execution_completed": true
     }
   },
   "evidence": {
-    "full_combined_acceptance_path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/run1_run2_range100_v1/combined_acceptance.json",
-    "full_combined_acceptance_sha256": "9975ea5d896e6280f33bdc941779c223f51402e9425ff5dc43772a1fa4c0a128",
-    "external_provenance_sha256": "381a6a3e2fc65540040c54a0cbfd6500ed89ad2c61af1aa681f7a63c1167b0c3",
-    "tested_source_sha256": "9f4fdc331a52478d08a1c4a236a6c39313b46389e5be0fe2f86d7fb92433894e",
-    "tested_source_manifest_sha256": "a547e4574442fde0b5457a0946d216371966ff8e3de383c15982e9d03bcb37ae",
-    "test_evidence_sha256": "333aaf59002157b23d717fe2171556d238909ce3dd6cd612389e82203b79bf54",
-    "replay_time_sha256": "cb335e46148b421d7b10333009141eee53534fa5a8fa3815b56894e6b4079916",
-    "run1_pose_sha256": "03ca4a41cd5cc3b3607e9d290c89ea4b77f592cd6ff3c6b2d892a6ba2ec23971",
-    "run2_pose_sha256": "260ca5923df66471b95366bbc21ff0c9778510151866737d5f2bf4299b7a6d2c"
+    "artifact_root": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_b_nms001_v1",
+    "full_combined_acceptance": {
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_b_nms001_v1/combined_acceptance.json",
+      "sha256": "bce1ae73d86ac7fb4bfe9f425412f42d641d14ea22317b513d3da48519d57dc9"
+    },
+    "external_provenance_sha256": "9f48d1122eb9efe430d9975d6a5d6a997c16d88de49040fa8d4469730947781e",
+    "tested_source_artifact_sha256": "612f0bedaf60115022bbb07e50564ba5d724258b6381b0b42276fe2b1cfca79a",
+    "tested_source_manifest_sha256": "e0397da7f5851f2f0e76b77acd22c32a92e2187c0e0939970d6093b8b3f9b261",
+    "test_evidence_sha256": "33240e0b64030c2fe70fb6590768eb32a22606ca97c073cf50cc4a836f8d8f34",
+    "replay_time_sha256": "7556f4fd5f4e03b7173b64967d3bbd7fb6831feaa4475df150d4b7bc893d61dd",
+    "run1_pose_sha256": "4f546b93398304868c8416f4ac6cb4f9de509b2789d798673ea21ec027913656",
+    "run2_pose_sha256": "51f7704f78b67021b9183833f27ff418b13086befb03b0b98fee5ace5a990f74",
+    "run1_target_lineage_sha256": "cad1a03b65102a0ce4bba6c268ca2d8279b1e67f40f498b4ca3761730e53d34a",
+    "run2_target_lineage_sha256": "f985396088171249ca8059923d18acfa273574877fa33be4474e583512a5f38d",
+    "run1_nms_sensitivity_sha256": "3e9e59e9adc757e86c32877a28928f6e6afa4f024c2d23baf4b5868de370083d",
+    "run2_nms_sensitivity_sha256": "9ecfedbd482eb7725b858e5cd689c7ab7ad744c1d717f9dd152cd9239086e2dc",
+    "run1_historical_online_0_10_advisory_sha256": "b673f6ac3f830758406963644ad919fb642000571cc48778c6932bbd23a703eb",
+    "run2_historical_online_0_10_advisory_sha256": "abc2017a9c12e68a17aa182cdb48238277489567b208bad3d26409374e3b9e39"
   },
   "historical_record": "stage_b_acceptance_historical_v1.json"
 }

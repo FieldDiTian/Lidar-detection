@@ -37,6 +37,234 @@ from audit_stage_b_target_lineage import (
 from evaluate_stage_a_opponent_proxy import Pose2, PoseSample
 
 
+def test_consumed_json_identity_comes_from_parsed_bytes(tmp_path: Path) -> None:
+    artifact = tmp_path / "evidence.json"
+    artifact.write_text('{"accepted":true}\n', encoding="utf-8")
+
+    report, identity = lineage._load_json_artifact(
+        artifact, "test evidence"
+    )
+
+    assert report == {"accepted": True}
+    assert identity == {
+        "path": str(artifact.resolve()),
+        "size_bytes": artifact.stat().st_size,
+        "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+    }
+    assert lineage.SCHEMA_VERSION == 2
+
+    artifact.write_text('{"accepted":false}\n', encoding="utf-8")
+    assert lineage._regular_file_identity(
+        artifact, "test evidence"
+    )["sha256"] != identity["sha256"]
+
+
+def test_run_binds_four_preloaded_json_snapshots_across_replacement(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    result_bag = tmp_path / "result_bag"
+    result_bag.mkdir()
+    raw_bag = tmp_path / "raw.mcap"
+    raw_bag.write_bytes(b"raw truth")
+    output = tmp_path / "target_lineage.json"
+    json_paths = {
+        "capture_report": tmp_path / "capture.json",
+        "stage_b_fp_evidence": tmp_path / "fp.json",
+        "raw_observability_report": tmp_path / "raw.json",
+        "result_manifest": tmp_path / "manifest.json",
+    }
+    initial_payloads: dict[str, bytes] = {}
+    for name, path in json_paths.items():
+        payload = json.dumps(
+            {"name": name, "version": 1}, sort_keys=True
+        ).encode("utf-8")
+        path.write_bytes(payload)
+        initial_payloads[name] = payload
+
+    estimator = {
+        "ego_rear_to_cg_x_m": 1.248,
+        "vehicle_length_m": 4.8666334,
+        "vehicle_width_m": 2.0241857,
+        "maximum_operating_range_m": 100.0,
+        "robust_size_gate_enabled": True,
+        "robust_size_trim_fraction": 0.02,
+        "robust_size_hard_cap_scale": 1.12,
+    }
+
+    def fake_capture_loader(
+        _path: Path,
+        _result_bag: Path,
+        _raw_bag: Path,
+        *,
+        preloaded_report=None,
+    ):
+        assert preloaded_report == {
+            "name": "capture_report",
+            "version": 1,
+        }
+        return dict(preloaded_report), {
+            "vehicle_detection_config": {"estimator": estimator}
+        }
+
+    def fake_fp_loader(
+        _path: Path,
+        _result_bag: Path,
+        *,
+        preloaded_report=None,
+    ):
+        assert preloaded_report == {
+            "name": "stage_b_fp_evidence",
+            "version": 1,
+        }
+        return {}, dict(preloaded_report)
+
+    def fake_raw_loader(
+        _path: Path,
+        *,
+        capture_path: Path,
+        capture_report,
+        capture_artifact_identity,
+        result_bag: Path,
+        raw_bag: Path,
+        config: LineageConfig,
+        preloaded_report=None,
+    ):
+        del result_bag, raw_bag, config
+        assert capture_path == json_paths["capture_report"]
+        assert capture_report["version"] == 1
+        assert capture_artifact_identity["sha256"] == hashlib.sha256(
+            initial_payloads["capture_report"]
+        ).hexdigest()
+        assert preloaded_report == {
+            "name": "raw_observability_report",
+            "version": 1,
+        }
+        return {}, dict(preloaded_report)
+
+    def fake_audit(
+        _result_bag: Path,
+        _fp_labels,
+        _raw_frames,
+        _truth,
+        config: LineageConfig,
+    ):
+        json_paths["stage_b_fp_evidence"].write_text(
+            json.dumps(
+                {"name": "stage_b_fp_evidence", "version": 2},
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        return [], {}, config
+
+    def fake_manifest_binding(
+        _manifest_path: Path,
+        _result_bag: Path,
+        _semantic_stamps,
+        _upstream_reports,
+        *,
+        preloaded_manifest=None,
+    ):
+        assert preloaded_manifest == {
+            "name": "result_manifest",
+            "version": 1,
+        }
+        return {
+            "aggregate_sha256": "a" * 64,
+            "semantic_stamp_sha256": "b" * 64,
+        }, {}
+
+    monkeypatch.setattr(
+        lineage, "load_bound_runtime_config", fake_capture_loader
+    )
+    monkeypatch.setattr(lineage, "load_fp_evidence", fake_fp_loader)
+    monkeypatch.setattr(lineage, "load_raw_observability", fake_raw_loader)
+    monkeypatch.setattr(
+        lineage,
+        "validate_raw_truth_authority",
+        lambda *_args: {},
+    )
+    monkeypatch.setattr(
+        lineage,
+        "load_raw_truth",
+        lambda *_args: SimpleNamespace(source="synthetic"),
+    )
+    monkeypatch.setattr(lineage, "audit_result_bag", fake_audit)
+    monkeypatch.setattr(
+        lineage,
+        "recompute_canonical_result_binding",
+        fake_manifest_binding,
+    )
+    monkeypatch.setattr(
+        lineage,
+        "validate_capture_semantic_cohort",
+        lambda *_args: {},
+    )
+
+    snapshots = {
+        name: lineage._load_json_artifact(path, name)
+        for name, path in json_paths.items()
+    }
+    helper_report = lineage.recompute_lineage_evidence(
+        stage_b_result_bag=result_bag,
+        raw_reference_bag=raw_bag,
+        stage_b_fp_evidence=snapshots["stage_b_fp_evidence"][0],
+        stage_b_fp_evidence_identity=(
+            snapshots["stage_b_fp_evidence"][1]
+        ),
+        raw_observability_report=(
+            snapshots["raw_observability_report"][0]
+        ),
+        raw_observability_report_identity=(
+            snapshots["raw_observability_report"][1]
+        ),
+        result_manifest=snapshots["result_manifest"][0],
+        result_manifest_identity=snapshots["result_manifest"][1],
+        capture_report=snapshots["capture_report"][0],
+        capture_report_identity=snapshots["capture_report"][1],
+    )
+    assert not output.exists()
+    json_paths["stage_b_fp_evidence"].write_bytes(
+        initial_payloads["stage_b_fp_evidence"]
+    )
+
+    arguments = argument_parser().parse_args(
+        [
+            "--stage-b-result-bag",
+            str(result_bag),
+            "--stage-b-fp-evidence",
+            str(json_paths["stage_b_fp_evidence"]),
+            "--raw-observability-report",
+            str(json_paths["raw_observability_report"]),
+            "--result-manifest",
+            str(json_paths["result_manifest"]),
+            "--capture-report",
+            str(json_paths["capture_report"]),
+            "--raw-reference-bag",
+            str(raw_bag),
+            "--output",
+            str(output),
+        ]
+    )
+    report = lineage.run(arguments)
+
+    assert report == helper_report
+    assert report["schema_version"] == 2
+    identities = report["input_artifact_identities"]
+    assert set(identities) == set(json_paths)
+    for name, path in json_paths.items():
+        payload = initial_payloads[name]
+        assert identities[name] == {
+            "path": str(path.resolve()),
+            "size_bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+    assert identities["stage_b_fp_evidence"]["sha256"] != hashlib.sha256(
+        json_paths["stage_b_fp_evidence"].read_bytes()
+    ).hexdigest()
+    assert json.loads(output.read_text(encoding="utf-8")) == report
+
+
 def compact_cloud(
     rows: list[tuple[float, float, float, int, float]],
     *,

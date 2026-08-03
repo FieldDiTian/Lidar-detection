@@ -2728,6 +2728,38 @@ def test_review_topics_are_explicit_opt_in_and_never_replace_core_inputs(
     )
 
 
+def test_stage_a_visualization_recording_can_be_explicitly_excluded(
+    tmp_path: Path,
+) -> None:
+    arguments = argument_parser().parse_args(
+        [
+            "--raw-bag",
+            "raw",
+            "--decoded-bag",
+            "decoded",
+            "--output",
+            "output",
+            "--window",
+            "214:12",
+            "--exclude-stage-a-visualization",
+        ]
+    )
+    arguments.repository = tmp_path / "repo"
+    report = _capture_report(
+        arguments,
+        _segmentation_config_provenance(None),
+        runtime_package=_runtime_package_fixture(tmp_path),
+    )
+
+    assert report["runtime_binding"]["recorded_visualization_topics"] == []
+    assert report["runtime_binding"]["stage_a_visualization_recording"] == (
+        "excluded_by_explicit_cli"
+    )
+    assert report["runtime_binding"]["recorded_output_topics"] == list(
+        OUTPUT_TOPICS
+    )
+
+
 def test_stage_c_capture_report_binds_online_abc_runtime(
     tmp_path: Path,
 ) -> None:

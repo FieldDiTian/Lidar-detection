@@ -2616,7 +2616,7 @@ def test_motion_evidence_tampering_fails_closed(
 def test_stage_a_prerequisite_is_latest_accepted_commit() -> None:
     assert (
         REQUIRED_STAGE_A_COMMIT
-        == "31b0019cbbb79d45a8c537d541f0698b7feb7db8"
+        == "7103943143562dc3948acdd3ee33bd92849936da"
     )
 
 
@@ -3067,19 +3067,29 @@ def test_cli_exit_codes_and_evidence_hashes(
 CURRENT_BASELINES = {
     "laguna_jul26_run1": {
         "S_ref": 588,
-        "matched": 248,
+        "matched": 262,
+        "total_candidates": 1768,
         "raw_ge3_eligible": 290,
-        "raw_ge3_matched": 247,
+        "raw_ge3_matched": 261,
         "near_eligible": 298,
-        "near_matched": 188,
+        "near_matched": 201,
+        "authentic_complete": 576,
+        "visible": 280,
+        "a_label": 258,
+        "b_family": 249,
     },
     "laguna_jul26_run2": {
         "S_ref": 590,
-        "matched": 423,
+        "matched": 431,
+        "total_candidates": 1072,
         "raw_ge3_eligible": 335,
-        "raw_ge3_matched": 303,
+        "raw_ge3_matched": 311,
         "near_eligible": 579,
-        "near_matched": 412,
+        "near_matched": 420,
+        "authentic_complete": 579,
+        "visible": 314,
+        "a_label": 299,
+        "b_family": 287,
     },
 }
 
@@ -3089,32 +3099,38 @@ def _current_evaluator_checks(baseline):
         name: evaluator_check(1, 1, True)
         for name in acceptance_module.CURRENT_REQUIRED_EVALUATOR_ENGINEERING_CHECKS
     }
+    overall_recall = baseline["matched"] / baseline["S_ref"]
+    overall_wilson_lower = wilson_95(
+        baseline["matched"], baseline["S_ref"]
+    )[0]
+    near_recall = baseline["near_matched"] / baseline["near_eligible"]
+    near_wilson_lower = wilson_95(
+        baseline["near_matched"], baseline["near_eligible"]
+    )[0]
     checks.update(
         {
             "overall_recall": evaluator_check(
-                baseline["matched"] / baseline["S_ref"],
-                0.80,
-                False,
+                overall_recall,
+                0.70,
+                overall_recall >= 0.70,
                 ">=",
             ),
             "overall_recall_wilson_lower": evaluator_check(
-                wilson_95(baseline["matched"], baseline["S_ref"])[0],
+                overall_wilson_lower,
                 0.55,
-                False,
+                overall_wilson_lower >= 0.55,
                 ">=",
             ),
             "near_abs_x_le_40_recall": evaluator_check(
-                baseline["near_matched"] / baseline["near_eligible"],
-                0.80,
-                False,
+                near_recall,
+                0.75,
+                near_recall >= 0.75,
                 ">=",
             ),
             "near_recall_wilson_lower": evaluator_check(
-                wilson_95(
-                    baseline["near_matched"], baseline["near_eligible"]
-                )[0],
+                near_wilson_lower,
                 0.60,
-                False,
+                near_wilson_lower >= 0.60,
                 ">=",
             ),
         }
@@ -3124,6 +3140,7 @@ def _current_evaluator_checks(baseline):
 
 def _current_result_manifest(dataset_id):
     result_path = f"/evidence/current/{dataset_id}/result"
+    manifest_path = f"/evidence/current/{dataset_id}/manifest.json"
     topics = {
         f"/lidar_detection/current_topic_{index}": 600
         for index in range(9)
@@ -3143,6 +3160,12 @@ def _current_result_manifest(dataset_id):
         "failures": [],
         "_live_recomputed_match": True,
         "_requested_result_bag_path": result_path,
+        "_evidence_file_identity": {
+            "path": manifest_path,
+            "size_bytes": 100,
+            "mtime_ns": 1,
+            "sha256": "5" * 64,
+        },
         "result_bag": {"path": result_path},
         "semantic_contract": {
             "expected_frame_count": 600,
@@ -3170,26 +3193,61 @@ def _current_dataset_bundle(dataset_id, external_dataset):
     )
     evaluation_frames = []
     raw_frames = []
+    candidates_per_frame, candidate_remainder = divmod(
+        baseline["total_candidates"], 600
+    )
     for index in range(600):
         stamp_ns = 1_000_000_000 + index
         is_reference = index < baseline["S_ref"]
         is_matched = is_reference and index in matched_indices
+        candidate_count = candidates_per_frame + int(
+            index < candidate_remainder
+        )
         evaluation_frames.append(
             {
                 "stamp_ns": stamp_ns,
                 "reference_resolved": is_reference,
+                "detection_count": candidate_count,
+                "detection_references": (
+                    [
+                        {
+                            "detection_index": candidate_index,
+                            "distance_m": (
+                                1.0
+                                if is_matched and candidate_index == 0
+                                else 10.0
+                            ),
+                        }
+                        for candidate_index in range(candidate_count)
+                    ]
+                    if is_reference
+                    else []
+                ),
                 "association": {"matched": is_matched},
             }
         )
         raw_points = 3 if is_reference and index < raw_eligible else 0
+        authentic_complete = index < baseline["authentic_complete"]
+        visible = index < baseline["visible"]
         raw_frames.append(
             {
                 "stamp_ns": stamp_ns,
+                "S_all": True,
                 "S_ref": is_reference,
                 "S_geom": is_reference,
                 "S_decoded_complete": is_reference,
                 "S_raw": raw_points >= 1,
+                "S_authentic_complete": authentic_complete,
+                "S_visible": visible,
                 "raw_roi_points": raw_points,
+                "stage_a_authentic_roi_points": (
+                    3 if visible else (0 if authentic_complete else None)
+                ),
+                "noncollinear_transverse_rms_m": (
+                    0.02
+                    if visible
+                    else None
+                ),
                 "target": {"signed_x_bin_m": "[10,20)"},
             }
         )
@@ -3206,6 +3264,18 @@ def _current_dataset_bundle(dataset_id, external_dataset):
             "eligible": baseline["S_ref"],
             "matched": baseline["matched"],
             "recall": baseline["matched"] / baseline["S_ref"],
+            "gate_m": 5.0,
+            "sensitivity": {
+                "5.0": {
+                    "eligible": baseline["S_ref"],
+                    "reference_resolved": baseline["S_ref"],
+                    "matched": baseline["matched"],
+                    "recall": baseline["matched"] / baseline["S_ref"],
+                    "target_family_hypotheses": baseline["matched"],
+                    "scans_with_multiple_target_family_hypotheses": 0,
+                    "fragmentation_proxy_count": 0,
+                }
+            },
             "wilson_95": wilson_95(
                 baseline["matched"], baseline["S_ref"]
             ),
@@ -3234,13 +3304,19 @@ def _current_dataset_bundle(dataset_id, external_dataset):
         "frames": evaluation_frames,
     }
     raw = {
-        "schema_version": 2,
+        "schema_version": 3,
+        "acceptance_gated": False,
+        "accepted": None,
         "aggregate": {
             "S_all": 600,
             "S_ref": baseline["S_ref"],
             "S_geom": baseline["S_ref"],
             "S_decoded_complete": baseline["S_ref"],
             "S_raw": raw_eligible,
+            "stage_a_authentic_visibility": {
+                "S_authentic_complete": baseline["authentic_complete"],
+                "S_visible": baseline["visible"],
+            },
         },
         "methodology_alignment": {
             "figure_11_primary_denominator": "S_ref",
@@ -3251,17 +3327,15 @@ def _current_dataset_bundle(dataset_id, external_dataset):
                 "planar target {x,y,yaw}; signed-x/FOV analysis is 2D"
             ),
         },
-        "configuration": {
-            "race_common_extrinsics": {
-                topic: {}
-                for topic in (
-                    "/luminar_front/points",
-                    "/luminar_left/points",
-                    "/luminar_right/points",
-                )
-            },
-            "roi": {"minimum_raw_return_points": 1},
-            "timestamp_alignment": {"stage_a_stamp_mode": "scan_end"},
+        "configuration": copy.deepcopy(
+            acceptance_module.CURRENT_RAW_AUTHENTIC_CONFIGURATION
+        ),
+        "visibility_qualification": {
+            "mode": "stage-a-authentic",
+            "conditional_denominator": "S_visible",
+            "figure_11_denominator_unchanged": "S_ref",
+            "offline_evaluation_only": True,
+            "online_detector_uses_ground_truth": False,
         },
         "inputs": {
             "raw_reference_bag": external_dataset["raw_bag"]["path"],
@@ -3474,6 +3548,355 @@ def _current_dataset_bundle(dataset_id, external_dataset):
             ]["capture_decoded_offsets_s"]
         ],
     }
+    identities = {
+        name: {
+            "path": f"/evidence/current/{dataset_id}/{name}.json",
+            "size_bytes": 100,
+            "mtime_ns": 1,
+            "sha256": digit * 64,
+        }
+        for name, digit in (
+            ("evaluation", "6"),
+            ("raw_observability", "7"),
+            ("false_positive_proxy", "8"),
+            ("capture_report", "9"),
+            ("target_lineage", "a"),
+            ("nms_sensitivity", "f"),
+        )
+    }
+    evaluation["_evidence_file_identity"] = identities["evaluation"]
+    raw["_evidence_file_identity"] = identities["raw_observability"]
+    proxy["_evidence_file_identity"] = identities[
+        "false_positive_proxy"
+    ]
+    capture["_evidence_file_identity"] = identities["capture_report"]
+
+    raw["stage_a_capture_authority"] = {
+        "schema_version": 1,
+        "artifact_kind": "stage_b_window_replay_capture_report",
+        "binding_kind": "accepted_stage_b_window_capture_report",
+        "accepted": True,
+        "execution_status": "CAPTURE_COMPLETE",
+        "capture_report_path": identities["capture_report"]["path"],
+        "capture_report_sha256": identities["capture_report"]["sha256"],
+        "output_bag": manifest["result_bag"]["path"],
+        "raw_bag": external_dataset["raw_bag"]["path"],
+        "decoded_bag": external_dataset["decoded_bag"]["path"],
+        "stage_a_runtime_authority": {
+            "authoritative": True,
+            "configured_reconstruction": {
+                "stage_a_stamp_mode": "scan_end",
+                "motion_compensation_enabled": True,
+            },
+            "segmentation_config": {"sha256": stage_a_config_sha256},
+            "segmentation_executable": {"sha256": "c" * 64},
+            "stage_a_parameter_overrides": {
+                "raw_authentic_boundary_affected": False,
+            },
+        },
+    }
+
+    lineage_frames = []
+    for index, raw_frame in enumerate(raw_frames):
+        visible = raw_frame["S_visible"]
+        a_label = visible and index < baseline["a_label"]
+        b_family = visible and index < baseline["b_family"]
+        lineage_frames.append(
+            {
+                "stamp_ns": raw_frame["stamp_ns"],
+                "source_stage_a_authentic_visibility": {
+                    "available": True,
+                    "complete": raw_frame["S_authentic_complete"],
+                    "visible": visible,
+                },
+                "lineage_visibility": {
+                    "denominator_source": "stage_a_authentic_S_visible",
+                    "resolved": raw_frame["S_authentic_complete"],
+                    "visible": visible,
+                },
+                "stage_a_clustered_visibility": {
+                    "point_time_truth_complete": visible,
+                },
+                "stage_a_label_present": a_label,
+                "target_family_any_label_emitted": b_family,
+                "broad_association_substituted_exact_label_miss": False,
+                "broad_cartesian_association_matched": None,
+            }
+        )
+    visible = baseline["visible"]
+    a_label = baseline["a_label"]
+    b_family = baseline["b_family"]
+    lineage = {
+        "schema_version": 2,
+        "artifact_kind": "stage_b_target_lineage_audit",
+        "contract": {
+            "scope": "OFFLINE_TARGET_LINEAGE_AUDIT",
+            "runtime_or_configuration_changed": False,
+            "gt_used_online": False,
+            "broad_cartesian_association_is_semantic_truth": False,
+            "target_count_or_direction_cap_added": False,
+            "stage_a_to_stage_b_identity": "exact_cluster_label",
+        },
+        "truth_source": "raw_reference_bag",
+        "limitations": [
+            (
+                "The Cybertruck has no truth and is never classified as a "
+                "false positive by this audit."
+            )
+        ],
+        "configuration": copy.deepcopy(
+            acceptance_module.CURRENT_TARGET_LINEAGE_CONFIGURATION
+        ),
+        "inputs": {
+            "capture_report": identities["capture_report"]["path"],
+            "raw_observability_report": identities["raw_observability"][
+                "path"
+            ],
+            "raw_reference_bag": external_dataset["raw_bag"]["path"],
+            "result_manifest": manifest["_evidence_file_identity"]["path"],
+            "stage_b_fp_evidence": identities["false_positive_proxy"][
+                "path"
+            ],
+            "stage_b_result_bag": manifest["result_bag"]["path"],
+        },
+        "input_artifact_identities": {
+            "stage_b_fp_evidence": {
+                key: identities["false_positive_proxy"][key]
+                for key in ("path", "size_bytes", "sha256")
+            },
+            "raw_observability_report": {
+                key: identities["raw_observability"][key]
+                for key in ("path", "size_bytes", "sha256")
+            },
+            "result_manifest": {
+                key: manifest["_evidence_file_identity"][key]
+                for key in ("path", "size_bytes", "sha256")
+            },
+            "capture_report": {
+                key: identities["capture_report"][key]
+                for key in ("path", "size_bytes", "sha256")
+            },
+        },
+        "integrity": {
+            "canonical_binding_validated": True,
+            "canonical_result_manifest": manifest[
+                "_evidence_file_identity"
+            ]["path"],
+            "capture_semantic_cohort": {
+                "frame_count": 600,
+                "raw_decoded_timing_inputs_equal": True,
+                "required_topic_counts_equal": True,
+                "window_count": 5,
+                "window_expected_frame_total": 600,
+            },
+            "clustered_cloud_frames": 600,
+            "detection_cloud_frames": 600,
+            "detection_fixed_geometry_config_equal": True,
+            "detection_fp_label_multiset_equal": True,
+            "exact_stamp_join": True,
+            "fp_evidence_frames": 600,
+            "independently_recomputed_result_binding": {
+                "actual_result_bag_identity": {
+                    "path": manifest["result_bag"]["path"],
+                    "aggregate_sha256": binding["aggregate_sha256"],
+                },
+                "lineage_topic_semantic_digests_equal": True,
+                "recomputed_semantic_contract_equal": True,
+            },
+            "primary_lineage_point_time_truth_complete": True,
+            "raw_observability_frames": 600,
+            "raw_truth_authority": {
+                "path": external_dataset["raw_bag"]["path"],
+                "sha256": external_dataset["raw_bag"]["sha256"],
+                "decoded_source_path": external_dataset["decoded_bag"][
+                    "path"
+                ],
+                "all_upstream_paths_equal": True,
+                "decoded_source_paths_equal": True,
+                "result_stamp_source_equal": True,
+                "target_id_equal": True,
+            },
+            "runtime_diagnostics_config_equal": True,
+            "vehicle_detection_diagnostic_frames": 600,
+        },
+        "aggregate": {
+            "frames": 600,
+            "lineage_visible_frames": visible,
+            "a_label_absent_given_lineage_visible": visible - a_label,
+            "a_label_present_given_lineage_visible": a_label,
+            "target_family_any_label_given_lineage_visible": b_family,
+            "target_family_any_label_rate_given_a_label": (
+                b_family / a_label
+            ),
+            "target_family_b_drop_given_a_label": a_label - b_family,
+            "point_time_truth_complete_given_lineage_visible": visible,
+            "point_time_truth_complete_primary_denominator_frames": visible,
+            "broad_cartesian_substitution_of_exact_label_miss": 0,
+            "broad_cartesian_match_while_raw_not_visible": 0,
+            "lineage_denominator_source_counts": {
+                "stage_a_authentic_S_visible": 600,
+            },
+            "source_stage_a_authentic_visibility": {
+                "available_frames": 600,
+                "visible_frames": visible,
+            },
+        },
+        "frames": lineage_frames,
+        "result_binding": copy.deepcopy(binding),
+        "_evidence_file_identity": identities["target_lineage"],
+    }
+
+    baseline_nms = {
+        "definition": (
+            "already-published post-final Stage-B survivor set without this "
+            "additional offline NMS reapplication; not a pre-NMS baseline"
+        ),
+        "total_candidates": baseline["total_candidates"],
+        "retained_candidates": baseline["total_candidates"],
+        "suppressed_candidates": 0,
+        "reference_resolved_frames": baseline["S_ref"],
+        "known_target_5m_matched_frames": baseline["matched"],
+        "known_target_5m_recall": baseline["matched"] / baseline["S_ref"],
+        "target_family_hypotheses": baseline["matched"],
+        "target_family_multiple_frames": 0,
+        "target_family_fragmentation_proxy_count": 0,
+        "target_family_multiplicity_histogram": {
+            "0": baseline["S_ref"] - baseline["matched"],
+            "1": baseline["matched"],
+        },
+    }
+    nms_thresholds = [0.1, 0.05, 0.02, 0.01, 0.001]
+    nms_witness_frames = []
+    for frame in evaluation_frames:
+        candidate_count = frame["detection_count"]
+        reference_resolved = frame["reference_resolved"]
+        known_indices = (
+            [
+                reference["detection_index"]
+                for reference in frame["detection_references"]
+                if reference["distance_m"] <= 5.0
+            ]
+            if reference_resolved
+            else None
+        )
+        nms_witness_frames.append(
+            {
+                "stamp_ns": frame["stamp_ns"],
+                "candidate_count": candidate_count,
+                "reference_resolved": reference_resolved,
+                "known_target_5m_candidate_indices": known_indices,
+                "baseline_retained_indices": list(
+                    range(candidate_count)
+                ),
+                "threshold_selections": [
+                    {
+                        "threshold": threshold,
+                        "retained_indices": list(range(candidate_count)),
+                    }
+                    for threshold in nms_thresholds
+                ],
+            }
+        )
+    nms_scans = []
+    for threshold in nms_thresholds:
+        scan = copy.deepcopy(baseline_nms)
+        scan.pop("definition")
+        scan.update(
+            {
+                "threshold": threshold,
+                "lost_matched_frames_vs_baseline": 0,
+                "lost_any_matched_frame_vs_baseline": False,
+                "lost_matched_frame_stamps_ns": [],
+                "gained_matched_frames_vs_baseline": 0,
+                "gained_matched_frame_stamps_ns": [],
+            }
+        )
+        nms_scans.append(scan)
+    nms = {
+        "schema_version": 3,
+        "artifact_kind": (
+            "stage_b_post_final_fixed_footprint_nms_sensitivity"
+        ),
+        "online_not_gt": True,
+        "scope": {
+            "offline_only": True,
+            "online_runtime_changed": False,
+            "input_stage": "published_post_final_stage_b_detections",
+            "sensitivity_population": (
+                "already-published post-final survivor set"
+            ),
+            "second_nms_pass_over_published_survivors": True,
+            "pre_nms_threshold_sweep": False,
+            "online_threshold_counterfactual": False,
+            "can_recover_online_suppressed_candidates": False,
+            "counterfactual_limitation": (
+                "threshold rows cannot recover online-suppressed candidates "
+                "or predict a different online threshold"
+            ),
+            "online_nms_uses_ground_truth": False,
+            "known_target_is_exhaustive_semantic_ground_truth": False,
+            "unmatched_semantic_false_positive_rate_available": False,
+        },
+        "configuration": {
+            "temporal_contract": "scan-end-offset-v1",
+            "fixed_footprint_length_m": 4.8666334,
+            "fixed_footprint_width_m": 2.0241857,
+            "known_target_association_gate_m": 5.0,
+            "thresholds": nms_thresholds,
+            "nms_implementation": (
+                "evaluate_stage_b_center_calibration."
+                "deterministic_nms_indices"
+            ),
+        },
+        "input_online_nms": {
+            "diagnostic_samples": 600,
+            "detection_frames": 600,
+            "all_diagnostic_header_stamps_match_detection_frames": True,
+            "duplicate_oriented_iou_threshold": 0.01,
+            "final_pose_duplicate_suppression_enabled_available": True,
+            "final_pose_duplicate_suppression_enabled": True,
+        },
+        "selection_witness": {
+            "schema_version": 1,
+            "frame_count": 600,
+            "frames_sorted_by_stamp": True,
+            "candidate_index_contract": (
+                "zero-based index in the published post-final detection "
+                "array"
+            ),
+            "known_target_index_contract": (
+                "indices whose frozen evaluation distance_m is <= 5.0; "
+                "null when the reference is unresolved"
+            ),
+            "baseline_selection_contract": (
+                "all published post-final candidate indices"
+            ),
+            "threshold_selection_contract": (
+                "one threshold/retained_indices row per canonical threshold "
+                "in exact threshold_order"
+            ),
+            "threshold_order": nms_thresholds,
+            "frames": nms_witness_frames,
+        },
+        "baseline_post_final": baseline_nms,
+        "threshold_scans": nms_scans,
+        "inputs": {
+            "bag": manifest["result_bag"]["path"],
+            "evaluation": identities["evaluation"]["path"],
+            "evaluation_sha256": identities["evaluation"]["sha256"],
+            "manifest": manifest["_evidence_file_identity"]["path"],
+            "manifest_sha256": manifest["_evidence_file_identity"][
+                "sha256"
+            ],
+            "detection_frames": 600,
+            "stage_b_latency_samples": 600,
+            "stage_b_total_latency_samples": 600,
+            "stage_b_diagnostic_samples": 600,
+            "stage_a_diagnostic_samples": 600,
+        },
+        "result_binding": copy.deepcopy(binding),
+        "_evidence_file_identity": identities["nms_sensitivity"],
+    }
     return {
         "evaluation": evaluation,
         "raw_observability": raw,
@@ -3482,6 +3905,8 @@ def _current_dataset_bundle(dataset_id, external_dataset):
         "wire_audit": wire_report,
         "motion_distortion": motion_report,
         "track_reference": track,
+        "target_lineage": lineage,
+        "nms_sensitivity": nms,
         "result_manifest": manifest,
         "capture_report": capture,
     }
@@ -3531,9 +3956,22 @@ def current_dual_dataset_inputs():
             "forbidden_online_parameters": [],
             "forbidden_online_source_tokens": [],
         },
+        "_live_vehicle_nms_config": {
+            "identity": {
+                "path": str(
+                    ROOT / "config/laguna_vehicle_detection.yaml"
+                ),
+                "size_bytes": 1,
+                "mtime_ns": 1,
+                "sha256": "b" * 64,
+            },
+            "oriented_iou_nms_enabled": True,
+            "oriented_iou_threshold": 0.01,
+            "final_pose_oriented_iou_nms_enabled": True,
+        },
     }
     stage_a = {
-        "schema_version": 3,
+        "schema_version": 4,
         "stage": "A - Point Cloud Segmentation",
         "accepted": True,
         "failures": [],
@@ -3637,6 +4075,62 @@ def current_dual_dataset_inputs():
     }
     return {
         "datasets": datasets,
+        "live_nms_bag_audits": {
+            dataset_id: {
+                "result_bag_path": datasets[dataset_id][
+                    "result_manifest"
+                ]["result_bag"]["path"],
+                "selection_witness": copy.deepcopy(
+                    datasets[dataset_id]["nms_sensitivity"][
+                        "selection_witness"
+                    ]
+                ),
+                "baseline_post_final": copy.deepcopy(
+                    datasets[dataset_id]["nms_sensitivity"][
+                        "baseline_post_final"
+                    ]
+                ),
+                "threshold_scans": copy.deepcopy(
+                    datasets[dataset_id]["nms_sensitivity"][
+                        "threshold_scans"
+                    ]
+                ),
+                "input_online_nms": copy.deepcopy(
+                    datasets[dataset_id]["nms_sensitivity"][
+                        "input_online_nms"
+                    ]
+                ),
+                "input_counts": {
+                    key: datasets[dataset_id]["nms_sensitivity"][
+                        "inputs"
+                    ][key]
+                    for key in (
+                        "detection_frames",
+                        "stage_b_latency_samples",
+                        "stage_b_total_latency_samples",
+                        "stage_b_diagnostic_samples",
+                        "stage_a_diagnostic_samples",
+                    )
+                },
+            }
+            for dataset_id in CURRENT_BASELINES
+        },
+        "live_lineage_audits": {
+            dataset_id: copy.deepcopy(
+                acceptance_module._report_payload_without_assessor_fields(
+                    datasets[dataset_id]["target_lineage"]
+                )
+            )
+            for dataset_id in CURRENT_BASELINES
+        },
+        "post_read_manifests": {
+            dataset_id: copy.deepcopy(
+                acceptance_module._report_payload_without_assessor_fields(
+                    datasets[dataset_id]["result_manifest"]
+                )
+            )
+            for dataset_id in CURRENT_BASELINES
+        },
         "replay_time": replay,
         "test_evidence": test_evidence,
         "external_provenance": external,
@@ -3646,15 +4140,53 @@ def current_dual_dataset_inputs():
     }
 
 
-def _assess_current(inputs):
+def _assess_current(inputs, *, live_lineage_auditor=None):
+    result_bag_paths = {
+        dataset_id: Path(
+            bundle["result_manifest"]["_requested_result_bag_path"]
+        )
+        for dataset_id, bundle in inputs["datasets"].items()
+    }
+    dataset_by_result_bag = {
+        path.resolve(): dataset_id
+        for dataset_id, path in result_bag_paths.items()
+    }
+
+    def live_nms_bag_auditor(path, *_reports):
+        return copy.deepcopy(
+            inputs["live_nms_bag_audits"][
+                dataset_by_result_bag[path.resolve()]
+            ]
+        )
+
+    def post_read_manifest_builder(path, **_kwargs):
+        return copy.deepcopy(
+            inputs["post_read_manifests"][
+                dataset_by_result_bag[path.resolve()]
+            ]
+        )
+
+    def fixture_live_lineage_auditor(*, stage_b_result_bag, **_kwargs):
+        return copy.deepcopy(
+            inputs["live_lineage_audits"][
+                dataset_by_result_bag[Path(stage_b_result_bag).resolve()]
+            ]
+        )
+
     return assess_current_dual_dataset(
         inputs["datasets"],
+        result_bag_paths=result_bag_paths,
         replay_time=inputs["replay_time"],
         test_evidence=inputs["test_evidence"],
         external_provenance=inputs["external_provenance"],
         tested_source=inputs["tested_source"],
         stage_a_acceptance=inputs["stage_a_acceptance"],
         center_calibration=inputs["center_calibration"],
+        live_nms_bag_auditor=live_nms_bag_auditor,
+        live_lineage_auditor=(
+            live_lineage_auditor or fixture_live_lineage_auditor
+        ),
+        post_read_manifest_builder=post_read_manifest_builder,
     )
 
 
@@ -3670,11 +4202,22 @@ def test_current_dual_dataset_baseline_passes_engineering_only() -> None:
     assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
     assert report["section_v_reproduced"] is False
     assert report["final_pipeline_acceptance_passed"] is False
-    expected_gates = {
-        "laguna_jul26_run1": (247, 290),
-        "laguna_jul26_run2": (303, 335),
+    expected_results = {
+        "laguna_jul26_run1": {
+            "gate": (261, 290),
+            "shortfalls": {
+                "overall_recall",
+                "overall_recall_wilson_lower",
+                "near_abs_x_le_40_recall",
+            },
+        },
+        "laguna_jul26_run2": {
+            "gate": (311, 335),
+            "shortfalls": {"near_abs_x_le_40_recall"},
+        },
     }
-    for dataset_id, (matched, eligible) in expected_gates.items():
+    for dataset_id, expected in expected_results.items():
+        matched, eligible = expected["gate"]
         dataset = report["datasets"][dataset_id]
         gate = dataset["conditional_recall_engineering_gate"]
         assert gate["matched"] == matched
@@ -3685,11 +4228,18 @@ def test_current_dual_dataset_baseline_passes_engineering_only() -> None:
         assert gate["may_replace_S_ref_section_v_denominator"] is False
         assert dataset["section_v"]["status"] == "COMPARISON_SHORTFALL"
         assert dataset["section_v"]["primary"]["denominator"] == "S_ref"
-        assert dataset["section_v"]["comparison_shortfalls"]
-        assert all(
-            check["status"] == "COMPARISON_SHORTFALL"
-            for check in dataset["section_v"]["comparison_checks"].values()
+        assert set(dataset["section_v"]["comparison_shortfalls"]) == (
+            expected["shortfalls"]
         )
+        for name, check in dataset["section_v"][
+            "comparison_checks"
+        ].items():
+            expected_status = (
+                "COMPARISON_SHORTFALL"
+                if name in expected["shortfalls"]
+                else "PASS"
+            )
+            assert check["status"] == expected_status
 
 
 def test_current_missing_figure_11_check_fails_evidence_but_keeps_shortfall() -> None:
@@ -3777,7 +4327,7 @@ def test_current_motion_contract_fails_closed(
 def test_current_raw_ge3_threshold_regression_blocks_engineering() -> None:
     inputs = current_dual_dataset_inputs()
     run1 = inputs["datasets"]["laguna_jul26_run1"]["evaluation"]
-    for frame in run1["frames"][:16]:
+    for frame in run1["frames"][:30]:
         frame["association"]["matched"] = False
     run1["association"]["matched"] = 232
     run1["association"]["recall"] = 232 / 588
@@ -3884,11 +4434,11 @@ def test_current_wire_contract_fails_closed(
 @pytest.mark.parametrize(
     ("field", "value", "blocking_check"),
     (
-        ("schema_version", 2, "stage_a_schema"),
+        ("schema_version", 3, "stage_a_schema"),
         ("_required_commit_is_ancestor", False, "stage_a_commit_is_ancestor"),
     ),
 )
-def test_current_stage_a_schema3_and_ancestor_are_required(
+def test_current_stage_a_schema4_and_ancestor_are_required(
     field, value, blocking_check
 ) -> None:
     inputs = current_dual_dataset_inputs()
@@ -3898,6 +4448,554 @@ def test_current_stage_a_schema3_and_ancestor_are_required(
 
     assert report["engineering_verdict"] == "FAIL"
     assert f"shared:{blocking_check}" in report["blocking_failures"]
+
+
+@pytest.mark.parametrize("dataset_id", CURRENT_BASELINES)
+def test_current_authentic_raw_schema3_is_required(dataset_id) -> None:
+    inputs = current_dual_dataset_inputs()
+    inputs["datasets"][dataset_id]["raw_observability"][
+        "schema_version"
+    ] = 2
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"{dataset_id}:raw_observability_schema" in report[
+        "blocking_failures"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            lambda raw: raw["visibility_qualification"].update(
+                mode="legacy-raw"
+            ),
+            "raw_authentic_visibility_mode",
+        ),
+        (
+            lambda raw: raw["visibility_qualification"].update(
+                offline_evaluation_only=False
+            ),
+            "raw_authentic_offline_only",
+        ),
+        (
+            lambda raw: raw["visibility_qualification"].update(
+                online_detector_uses_ground_truth=True
+            ),
+            "raw_authentic_online_detector_uses_no_ground_truth",
+        ),
+        (
+            lambda raw: raw["configuration"]["roi"].update(
+                minimum_visibility_points=2
+            ),
+            "raw_authentic_configuration_frozen",
+        ),
+        (
+            lambda raw: raw["configuration"]["roi"].update(
+                minimum_noncollinear_transverse_rms_m=0.02
+            ),
+            "raw_authentic_configuration_frozen",
+        ),
+        (
+            lambda raw: raw["stage_a_capture_authority"][
+                "stage_a_runtime_authority"
+            ].update(authoritative=False),
+            "raw_stage_a_runtime_authoritative",
+        ),
+        (
+            lambda raw: raw["stage_a_capture_authority"].update(
+                capture_report_sha256="0" * 64
+            ),
+            "raw_authority_capture_sha256",
+        ),
+        (
+            lambda raw: raw["aggregate"][
+                "stage_a_authentic_visibility"
+            ].update(S_visible=0),
+            "raw_authentic_visible_count",
+        ),
+        (
+            lambda raw: raw["frames"][0].update(S_visible=1),
+            "raw_authentic_frame_boolean_fields",
+        ),
+        (
+            lambda raw: raw["frames"][0].update(S_visible=False),
+            "raw_authentic_visibility_definition",
+        ),
+    ),
+)
+def test_current_authentic_raw_contract_fails_closed(
+    mutation, blocking_check
+) -> None:
+    inputs = current_dual_dataset_inputs()
+    raw = inputs["datasets"]["laguna_jul26_run1"]["raw_observability"]
+    mutation(raw)
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"laguna_jul26_run1:{blocking_check}" in report[
+        "blocking_failures"
+    ]
+
+
+def _lower_current_lineage_retention(lineage) -> None:
+    changed = 0
+    for frame in lineage["frames"]:
+        if frame["target_family_any_label_emitted"] is True:
+            frame["target_family_any_label_emitted"] = False
+            changed += 1
+            if changed == 4:
+                break
+    aggregate = lineage["aggregate"]
+    aggregate["target_family_any_label_given_lineage_visible"] -= changed
+    aggregate["target_family_b_drop_given_a_label"] += changed
+    aggregate["target_family_any_label_rate_given_a_label"] = (
+        aggregate["target_family_any_label_given_lineage_visible"]
+        / aggregate["a_label_present_given_lineage_visible"]
+    )
+
+
+def _add_broad_cartesian_substitution(lineage) -> None:
+    lineage["frames"][0][
+        "broad_association_substituted_exact_label_miss"
+    ] = True
+    lineage["aggregate"][
+        "broad_cartesian_substitution_of_exact_label_miss"
+    ] = 1
+
+
+def _conceal_incomplete_visible_point_time(lineage) -> None:
+    frame = next(
+        item
+        for item in lineage["frames"]
+        if item["source_stage_a_authentic_visibility"]["visible"] is True
+    )
+    frame["stage_a_clustered_visibility"][
+        "point_time_truth_complete"
+    ] = False
+    lineage["aggregate"][
+        "point_time_truth_complete_given_lineage_visible"
+    ] -= 1
+
+
+def _coordinated_forge_lineage_bit_and_aggregate(lineage) -> None:
+    frame = next(
+        item
+        for item in lineage["frames"]
+        if item["source_stage_a_authentic_visibility"]["visible"] is True
+        and item["stage_a_label_present"] is True
+        and item["target_family_any_label_emitted"] is True
+    )
+    frame["stage_a_label_present"] = False
+    frame["target_family_any_label_emitted"] = False
+    aggregate = lineage["aggregate"]
+    aggregate["a_label_present_given_lineage_visible"] -= 1
+    aggregate["a_label_absent_given_lineage_visible"] += 1
+    aggregate["target_family_any_label_given_lineage_visible"] -= 1
+    aggregate["target_family_any_label_rate_given_a_label"] = (
+        aggregate["target_family_any_label_given_lineage_visible"]
+        / aggregate["a_label_present_given_lineage_visible"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            lambda lineage: lineage.update(schema_version=1),
+            "lineage_schema",
+        ),
+        (
+            lambda lineage: lineage["contract"].update(
+                runtime_or_configuration_changed=True
+            ),
+            "lineage_runtime_unchanged",
+        ),
+        (
+            lambda lineage: lineage["contract"].update(
+                gt_used_online=True
+            ),
+            "lineage_gt_not_used_online",
+        ),
+        (
+            lambda lineage: lineage["contract"].update(
+                broad_cartesian_association_is_semantic_truth=True
+            ),
+            "lineage_broad_cartesian_not_semantic_truth",
+        ),
+        (
+            lambda lineage: lineage["contract"].update(
+                target_count_or_direction_cap_added=True
+            ),
+            "lineage_no_target_count_or_direction_cap",
+        ),
+        (
+            lambda lineage: lineage.update(limitations=[]),
+            "lineage_cybertruck_not_truth",
+        ),
+        (
+            lambda lineage: lineage["configuration"].update(
+                minimum_same_label_points=2
+            ),
+            "lineage_configuration_frozen",
+        ),
+        (
+            lambda lineage: lineage["configuration"].update(
+                target_maximum_side_gap_s=0.5
+            ),
+            "lineage_configuration_frozen",
+        ),
+        (
+            lambda lineage: lineage["configuration"].update(
+                robust_size_gate_enabled=False
+            ),
+            "lineage_configuration_frozen",
+        ),
+        (
+            lambda lineage: lineage["inputs"].update(
+                stage_b_result_bag="/wrong/result"
+            ),
+            "lineage_input_result_bag",
+        ),
+        (
+            lambda lineage: lineage["input_artifact_identities"][
+                "stage_b_fp_evidence"
+            ].update(sha256="0" * 64),
+            "lineage_stage_b_fp_evidence_identity_sha256_live",
+        ),
+        (
+            lambda lineage: lineage["input_artifact_identities"][
+                "raw_observability_report"
+            ].update(size_bytes=0),
+            "lineage_raw_observability_report_identity_size_live",
+        ),
+        (
+            lambda lineage: lineage["input_artifact_identities"][
+                "capture_report"
+            ].update(path="/wrong/capture.json"),
+            "lineage_capture_report_identity_path_matches_input",
+        ),
+        (
+            lambda lineage: lineage["integrity"].update(
+                exact_stamp_join=False
+            ),
+            "lineage_integrity_exact_stamp_join",
+        ),
+        (
+            lambda lineage: lineage["integrity"][
+                "raw_truth_authority"
+            ].update(sha256="0" * 64),
+            "lineage_raw_authority_sha256",
+        ),
+        (
+            lambda lineage: lineage["frames"][0].update(
+                stage_a_label_present=False
+            ),
+            "lineage_frame_contract",
+        ),
+        (
+            _add_broad_cartesian_substitution,
+            "lineage_broad_cartesian_substitution_forbidden",
+        ),
+        (
+            _conceal_incomplete_visible_point_time,
+            "lineage_all_visible_frames_point_time_complete",
+        ),
+        (
+            _lower_current_lineage_retention,
+            "lineage_conditional_retention",
+        ),
+    ),
+)
+def test_current_target_lineage_contract_fails_closed(
+    mutation, blocking_check
+) -> None:
+    inputs = current_dual_dataset_inputs()
+    lineage = inputs["datasets"]["laguna_jul26_run1"][
+        "target_lineage"
+    ]
+    mutation(lineage)
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"laguna_jul26_run1:{blocking_check}" in report[
+        "blocking_failures"
+    ]
+
+
+def test_current_lineage_coordinated_bit_and_aggregate_forgery_fails_live_bag() -> None:
+    inputs = current_dual_dataset_inputs()
+    lineage = inputs["datasets"]["laguna_jul26_run1"][
+        "target_lineage"
+    ]
+    _coordinated_forge_lineage_bit_and_aggregate(lineage)
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    failure = (
+        "laguna_jul26_run1:lineage_live_result_bag_exact_report"
+    )
+    assert failure in report["blocking_failures"]
+    assert "laguna_jul26_run1:lineage_frame_contract" not in report[
+        "blocking_failures"
+    ]
+    assert "laguna_jul26_run1:lineage_conditional_retention" not in report[
+        "blocking_failures"
+    ]
+
+
+def test_current_lineage_live_auditor_error_fails_closed() -> None:
+    inputs = current_dual_dataset_inputs()
+
+    def fail_live_lineage(**_kwargs):
+        raise RuntimeError("injected live lineage failure")
+
+    report = _assess_current(
+        inputs, live_lineage_auditor=fail_live_lineage
+    )
+
+    assert report["engineering_verdict"] == "FAIL"
+    failures = report["blocking_failures"]
+    assert (
+        "laguna_jul26_run1:lineage_live_result_bag_recompute_error"
+        in failures
+    )
+    assert (
+        "laguna_jul26_run2:lineage_live_result_bag_recompute_error"
+        in failures
+    )
+
+
+def _mutate_online_nms_scan(nms, **updates) -> None:
+    scan = next(
+        item for item in nms["threshold_scans"]
+        if item["threshold"] == 0.01
+    )
+    scan.update(updates)
+
+
+def _shift_nms_witness_stamp(nms) -> None:
+    nms["selection_witness"]["frames"][0]["stamp_ns"] -= 1
+
+
+def _mutate_nms_witness_candidate_count(nms) -> None:
+    frame = nms["selection_witness"]["frames"][0]
+    new_index = frame["candidate_count"]
+    frame["candidate_count"] += 1
+    frame["baseline_retained_indices"].append(new_index)
+    for selection in frame["threshold_selections"]:
+        selection["retained_indices"].append(new_index)
+
+
+def _swap_nms_witness_known_target_index(nms) -> None:
+    frame = next(
+        item
+        for item in nms["selection_witness"]["frames"]
+        if item["known_target_5m_candidate_indices"] == [0]
+        and item["candidate_count"] > 1
+    )
+    frame["known_target_5m_candidate_indices"] = [1]
+
+
+def _mutate_nms_witness_retained_indices(nms) -> None:
+    frame = next(
+        item
+        for item in nms["selection_witness"]["frames"]
+        if item["candidate_count"] > 0
+    )
+    frame["threshold_selections"][0]["retained_indices"].pop()
+
+
+@pytest.mark.parametrize(
+    ("mutation", "blocking_check"),
+    (
+        (
+            lambda nms: nms.update(schema_version=2),
+            "nms_schema",
+        ),
+        (
+            _shift_nms_witness_stamp,
+            "nms_witness_evaluation_stamp_order",
+        ),
+        (
+            _mutate_nms_witness_candidate_count,
+            "nms_witness_evaluation_candidate_counts",
+        ),
+        (
+            _swap_nms_witness_known_target_index,
+            "nms_witness_evaluation_known_target_indices",
+        ),
+        (
+            _mutate_nms_witness_retained_indices,
+            "nms_threshold_scans_match_selection_witness",
+        ),
+        (
+            lambda nms: nms["scope"].update(
+                online_threshold_counterfactual=True
+            ),
+            "nms_scope_online_threshold_counterfactual",
+        ),
+        (
+            lambda nms: nms["scope"].update(
+                pre_nms_threshold_sweep=True
+            ),
+            "nms_scope_pre_nms_threshold_sweep",
+        ),
+        (
+            lambda nms: nms["scope"].update(
+                counterfactual_limitation="counterfactual proven"
+            ),
+            "nms_counterfactual_limitation",
+        ),
+        (
+            lambda nms: nms["input_online_nms"].update(
+                duplicate_oriented_iou_threshold=0.1
+            ),
+            "nms_input_online_threshold_matches_live_config",
+        ),
+        (
+            lambda nms: nms["input_online_nms"].update(
+                final_pose_duplicate_suppression_enabled_available=False
+            ),
+            "nms_input_final_pose_field_available",
+        ),
+        (
+            lambda nms: nms["inputs"].update(
+                evaluation_sha256="0" * 64
+            ),
+            "nms_input_evaluation_sha256",
+        ),
+        (
+            lambda nms: nms["baseline_post_final"].update(
+                total_candidates=0
+            ),
+            "nms_baseline_total_matches_evaluation",
+        ),
+        (
+            lambda nms: nms["baseline_post_final"].update(
+                known_target_5m_matched_frames=0
+            ),
+            "nms_baseline_known_target_matches",
+        ),
+        (
+            lambda nms: _mutate_online_nms_scan(
+                nms,
+                lost_matched_frames_vs_baseline=1,
+                lost_any_matched_frame_vs_baseline=True,
+                lost_matched_frame_stamps_ns=[1_000_000_000],
+                known_target_5m_matched_frames=(
+                    nms["baseline_post_final"][
+                        "known_target_5m_matched_frames"
+                    ]
+                    - 1
+                ),
+            ),
+            "nms_online_threshold_zero_known_match_loss",
+        ),
+    ),
+)
+def test_current_nms_advisory_contract_fails_closed(
+    mutation, blocking_check
+) -> None:
+    inputs = current_dual_dataset_inputs()
+    nms = inputs["datasets"]["laguna_jul26_run2"]["nms_sensitivity"]
+    mutation(nms)
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert f"laguna_jul26_run2:{blocking_check}" in report[
+        "blocking_failures"
+    ]
+
+
+def test_current_nms_evaluation_detection_reference_partition_is_exact() -> None:
+    inputs = current_dual_dataset_inputs()
+    evaluation = inputs["datasets"]["laguna_jul26_run2"]["evaluation"]
+    frame = next(
+        item
+        for item in evaluation["frames"]
+        if item["reference_resolved"] is True
+        and item["detection_count"] > 1
+    )
+    frame["detection_references"][1]["detection_index"] = 0
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "laguna_jul26_run2:"
+        "nms_witness_evaluation_detection_reference_partition"
+    ) in report["blocking_failures"]
+
+
+def test_current_nms_coordinated_witness_and_summary_forgery_fails_live_bag() -> None:
+    inputs = current_dual_dataset_inputs()
+    nms = inputs["datasets"]["laguna_jul26_run1"]["nms_sensitivity"]
+    _mutate_nms_witness_retained_indices(nms)
+    recomputed = acceptance_module.recompute_nms_sensitivity_from_witness(
+        nms["selection_witness"], nms["configuration"]["thresholds"]
+    )
+    nms["baseline_post_final"] = recomputed["baseline_post_final"]
+    nms["threshold_scans"] = recomputed["threshold_scans"]
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    failures = report["blocking_failures"]
+    assert (
+        "laguna_jul26_run1:nms_live_result_bag_selection_witness"
+        in failures
+    )
+    assert (
+        "laguna_jul26_run1:nms_live_result_bag_threshold_scans"
+        in failures
+    )
+
+
+def test_current_nms_post_read_result_manifest_must_remain_stable() -> None:
+    inputs = current_dual_dataset_inputs()
+    inputs["post_read_manifests"]["laguna_jul26_run2"][
+        "result_binding"
+    ]["aggregate_sha256"] = "0" * 64
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        "laguna_jul26_run2:"
+        "nms_live_result_bag_post_read_manifest_stable"
+    ) in report["blocking_failures"]
+
+
+@pytest.mark.parametrize("report_name", ("target_lineage", "nms_sensitivity"))
+def test_current_required_new_report_set_is_exact(report_name) -> None:
+    inputs = current_dual_dataset_inputs()
+    inputs["datasets"]["laguna_jul26_run1"].pop(report_name)
+
+    with pytest.raises(ValueError, match="report set differs"):
+        _assess_current(inputs)
+
+
+@pytest.mark.parametrize("report_name", ("target_lineage", "nms_sensitivity"))
+def test_current_new_report_binding_is_canonical(report_name) -> None:
+    inputs = current_dual_dataset_inputs()
+    inputs["datasets"]["laguna_jul26_run2"][report_name][
+        "result_binding"
+    ]["aggregate_sha256"] = "0" * 64
+
+    report = _assess_current(inputs)
+
+    assert report["engineering_verdict"] == "FAIL"
+    assert (
+        f"laguna_jul26_run2:{report_name}_result_binding"
+        in report["blocking_failures"]
+    )
 
 
 def test_current_online_target_count_cap_fails_closed() -> None:
@@ -3971,7 +5069,7 @@ def test_current_cli_requires_complete_explicit_dataset_sets() -> None:
     ]
     dataset_options = []
     for prefix in ("run1", "run2"):
-        for field in acceptance_module._DATASET_CLI_FIELDS:
+        for field in acceptance_module._CURRENT_DATASET_CLI_FIELDS:
             dataset_options.extend(
                 [
                     f"--{prefix}-{field.replace('_', '-')}",
@@ -3980,15 +5078,32 @@ def test_current_cli_requires_complete_explicit_dataset_sets() -> None:
             )
     arguments = argument_parser().parse_args([*shared, *dataset_options])
     paths = list(acceptance_module._input_paths(arguments))
-    assert len(paths) == 24
+    assert len(paths) == 28
     assert Path("run1_result_bag.json") not in paths
     assert Path("run2_result_bag.json") not in paths
 
     incomplete = argument_parser().parse_args(
         [*shared, *dataset_options[:-2]]
     )
-    with pytest.raises(ValueError, match="missing=.*result_manifest"):
+    with pytest.raises(ValueError, match="missing=.*nms_sensitivity"):
         list(acceptance_module._input_paths(incomplete))
+
+
+def test_cli_json_snapshot_cannot_mix_parsed_a_with_identity_b(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "evidence.json"
+    payload_a = b'{"artifact":"A","accepted":true}\n'
+    payload_b = b'{"artifact":"B","accepted":false}\n'
+    path.write_bytes(payload_a)
+
+    report, identity = acceptance_module.load_report_snapshot(path)
+    path.write_bytes(payload_b)
+
+    assert report == {"artifact": "A", "accepted": True}
+    assert identity["size_bytes"] == len(payload_a)
+    assert identity["sha256"] == hashlib.sha256(payload_a).hexdigest()
+    assert identity["sha256"] != hashlib.sha256(payload_b).hexdigest()
 
 
 def test_current_dual_dataset_cli_runs_fail_closed_path(
@@ -3998,6 +5113,7 @@ def test_current_dual_dataset_cli_runs_fail_closed_path(
     source_on_disk = copy.deepcopy(inputs["tested_source"])
     source_on_disk.pop("_live_recomputed_match")
     cap_audit = source_on_disk.pop("_online_target_count_cap")
+    live_nms_config = source_on_disk.pop("_live_vehicle_nms_config")
     stage_a_on_disk = copy.deepcopy(inputs["stage_a_acceptance"])
     stage_a_on_disk.pop("_required_commit")
     stage_a_on_disk.pop("_required_commit_is_ancestor")
@@ -4027,6 +5143,9 @@ def test_current_dual_dataset_cli_runs_fail_closed_path(
         "tested-source": write_report("source", source_on_disk),
     }
     manifests_by_bag = {}
+    nms_audits_by_bag = {}
+    lineage_audits_by_bag = {}
+    identities_by_path = {}
     arguments = ["--current-dual-dataset-contract"]
     for dataset_id, prefix in zip(
         acceptance_module.CURRENT_DATASET_IDS,
@@ -4034,19 +5153,29 @@ def test_current_dual_dataset_cli_runs_fail_closed_path(
         strict=True,
     ):
         bundle = inputs["datasets"][dataset_id]
-        for field in acceptance_module._DATASET_CLI_FIELDS:
+        for field in acceptance_module._CURRENT_DATASET_CLI_FIELDS:
             option = f"--{prefix}-{field.replace('_', '-')}"
             if field == "result_bag":
                 bag = Path(bundle["result_manifest"]["result_bag"]["path"])
+                nms_audits_by_bag[bag] = copy.deepcopy(
+                    inputs["live_nms_bag_audits"][dataset_id]
+                )
+                lineage_audits_by_bag[bag] = copy.deepcopy(
+                    inputs["live_lineage_audits"][dataset_id]
+                )
                 arguments.extend([option, str(bag)])
                 continue
             report = copy.deepcopy(bundle[field])
+            identity = report.get("_evidence_file_identity")
             if field == "result_manifest":
                 report.pop("_live_recomputed_match")
                 report.pop("_requested_result_bag_path")
+                report.pop("_evidence_file_identity")
                 bag = Path(report["result_bag"]["path"])
                 manifests_by_bag[bag] = copy.deepcopy(report)
             path = write_report(f"{prefix}_{field}", report)
+            if isinstance(identity, dict):
+                identities_by_path[path.resolve()] = copy.deepcopy(identity)
             arguments.extend([option, str(path)])
     for option, path in shared_paths.items():
         arguments.extend([f"--{option}", str(path)])
@@ -4064,6 +5193,18 @@ def test_current_dual_dataset_cli_runs_fail_closed_path(
     )
     monkeypatch.setattr(
         acceptance_module,
+        "_audit_current_nms_live_result_bag",
+        lambda path, *_reports: copy.deepcopy(nms_audits_by_bag[path]),
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "recompute_lineage_evidence",
+        lambda **kwargs: copy.deepcopy(
+            lineage_audits_by_bag[kwargs["stage_b_result_bag"]]
+        ),
+    )
+    monkeypatch.setattr(
+        acceptance_module,
         "audit_tested_source",
         lambda repository: copy.deepcopy(source_on_disk),
     )
@@ -4071,6 +5212,36 @@ def test_current_dual_dataset_cli_runs_fail_closed_path(
         acceptance_module,
         "audit_online_target_count_cap",
         lambda repository: copy.deepcopy(cap_audit),
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "_current_vehicle_nms_config_evidence",
+        lambda repository: copy.deepcopy(live_nms_config),
+    )
+    original_load_report_snapshot = (
+        acceptance_module.load_report_snapshot
+    )
+    snapshot_calls = []
+
+    def fake_load_report_snapshot(path):
+        resolved = Path(path).resolve()
+        snapshot_calls.append(resolved)
+        report, identity = original_load_report_snapshot(resolved)
+        return report, copy.deepcopy(
+            identities_by_path.get(resolved, identity)
+        )
+
+    monkeypatch.setattr(
+        acceptance_module,
+        "load_report_snapshot",
+        fake_load_report_snapshot,
+    )
+    monkeypatch.setattr(
+        acceptance_module,
+        "evidence_file_identity",
+        lambda path: (_ for _ in ()).throw(
+            AssertionError(f"CLI JSON was re-read for identity: {path}")
+        ),
     )
     monkeypatch.setattr(
         acceptance_module,
@@ -4090,8 +5261,10 @@ def test_current_dual_dataset_cli_runs_fail_closed_path(
     )
     assert rendered["engineering_verdict"] == "PASS"
     assert rendered["section_v_verdict"] == "COMPARISON_SHORTFALL"
-    assert len(rendered["evidence_files"]) == 24
-    assert len(build_calls) == 2
+    assert len(rendered["evidence_files"]) == 28
+    assert len(snapshot_calls) == 28
+    assert len(set(snapshot_calls)) == 28
+    assert len(build_calls) == 4
     assert all(
         kwargs
         == {
