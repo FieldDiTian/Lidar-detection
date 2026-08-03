@@ -3,6 +3,13 @@
 Date: 2026-08-02
 Verdict: **PASS**
 
+> **2026-08-03 full-run closure addendum:** the `600/600` figures below are the
+> frozen multi-window segmentation-quality cohort, not a claim that the whole
+> recording had already been replayed continuously. Full online `1.0x`
+> continuity is now separately accepted for run_1 (`16,383/16,383`, strict)
+> and run_2 (`15,344/15,349`, exact source-limited completion). See
+> [`stage_a_full_online_replay_acceptance_20260803.md`](stage_a_full_online_replay_acceptance_20260803.md).
+
 本记录验收论文的 A. Point Cloud Segmentation。最终机器可读记录为
 [`stage_a_acceptance.json`](stage_a_acceptance.json)：`accepted=true`，
 `821/821` 项 hash-bound report consistency checks 通过，`failures=[]`。

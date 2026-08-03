@@ -88,9 +88,19 @@ The final 2026-07-31 backend results, phased commit record, known limits, and
 workspace cleanup manifest are in the
 [final project outcome](docs/final_outcome_and_cleanup_20260731.md).
 
-Current cross-dataset cycle status: **Stage A is committed at `31b0019`, Stage
-B is committed at `7970654`, and Stage C run_1 + run_2 engineering acceptance
-has passed.** The final Stage C cohort contains six frozen 12-second windows
+The 2026-08-03 corrective cycle has now closed Stage A whole-record online
+continuity: run_1 is strict `16,383/16,383`, while run_2 is exact
+source-limited `15,344/15,349` because the decoded source contains five
+greater-than-1-ms timestamp excursions. The sole run_2 odometry failure is
+correlated to a real `120.662 ms` gap in the original information MCAP. No
+result bag was generated. See the
+[full online Stage A closure](docs/stage_a_full_online_replay_acceptance_20260803.md).
+Its broad full-run GT diagnostics do **not** accept B/C accuracy; Stage B is
+reopened for visibility-qualified cross-run evaluation and optimization.
+
+Historical cross-dataset checkpoint: **Stage A was committed at `31b0019`,
+Stage B at `7970654`, and the prior Stage C run_1 + run_2 windowed engineering
+acceptance passed.** The final Stage C cohort contains six frozen 12-second windows
 and 720/720 complete outputs per recording, plus exact slow-rate and four-epoch
 loop replays. Both datasets have zero feasible consecutive ID switches and zero
 fragmentations. The shared tracker yields position medians of `0.712/0.663 m`

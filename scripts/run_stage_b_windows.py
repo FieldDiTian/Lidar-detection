@@ -28,10 +28,11 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any, Mapping, Sequence
+from typing import IO, Any, Callable, Mapping, Sequence
 
 import rclpy
 import yaml
+from diagnostic_msgs.msg import DiagnosticArray
 from rclpy.node import Node
 from rclpy.qos import (
     QoSDurabilityPolicy,
@@ -41,6 +42,7 @@ from rclpy.qos import (
 )
 from rosbag2_interfaces.srv import IsPaused, Pause, Resume, SetRate
 from rosgraph_msgs.msg import Clock
+from std_srvs.srv import Trigger
 
 
 # The online nodes need one complete boundary update and an odometry history
@@ -64,6 +66,17 @@ RAW_POSTROLL_S = 2.199588
 # expected publisher/subscriber graph to remain complete for this wall-time
 # interval while both players are paused.
 DECODED_ENDPOINT_STABILITY_S = 2.5
+# rosbag2 prefetches serialized messages into this bounded queue.  A three-
+# LiDAR MCAP can contain unusually large PointCloud2 records, so the former
+# 60-message default left too little scheduling headroom during long windows.
+DEFAULT_DECODED_READ_AHEAD_QUEUE_SIZE = 1000
+# A decoded player can finish after DDS has acknowledged its final reliable
+# samples but before the component executor and Stage-A worker have drained
+# their callback/processing queues.  Do not guess at that drain with a sleep:
+# require diagnostic accounting to close and remain unchanged before SIGINT.
+PIPELINE_CLOSURE_STABILITY_S = 1.0
+PIPELINE_CLOSURE_TIMEOUT_S = 30.0
+PIPELINE_CLOSURE_SPIN_S = 0.05
 # The formal result contains the full clustered cloud in addition to compact
 # diagnostics and tracks.  A 512 MiB rosbag2 cache fills about 45 s into this
 # Laguna window; flushing it stalls the recorder callback and makes the MCAP
@@ -130,6 +143,13 @@ STAGE_C_OUTPUT_TOPICS = (
     "/lidar_detection/primary_track_speed_mps",
     "/lidar_detection/target_tracking_diagnostics",
     "/lidar_detection/target_tracking_latency_ms",
+)
+STAGE_A_DIAGNOSTIC_TOPIC = "/lidar_detection/segmentation_diagnostics"
+STAGE_B_DIAGNOSTIC_TOPIC = "/lidar_detection/vehicle_detection_diagnostics"
+STAGE_C_DIAGNOSTIC_TOPIC = "/lidar_detection/target_tracking_diagnostics"
+STAGE_A_FINALIZE_SERVICE = "/laguna_segmentation/finalize_replay_window"
+STAGE_B_FINALIZE_SERVICE = (
+    "/laguna_vehicle_detection/finalize_replay_window"
 )
 VISUALIZATION_TOPICS = (
     "/lidar_detection/segmented_points",
@@ -214,6 +234,87 @@ class ReplayPlan:
         return sum(window.expected_frames for window in self.windows)
 
 
+@dataclass(frozen=True)
+class PipelineDiagnosticSnapshot:
+    """One latest diagnostic sample used for deterministic tail closure."""
+
+    header_stamp_ns: int
+    values: Mapping[str, str]
+    status_names: tuple[str, ...]
+    status_levels: tuple[int, ...]
+    status_messages: tuple[str, ...]
+    generation: int = 0
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "generation": self.generation,
+            "header_stamp_ns": self.header_stamp_ns,
+            "status_names": list(self.status_names),
+            "status_levels": list(self.status_levels),
+            "status_messages": list(self.status_messages),
+            "values": dict(sorted(self.values.items())),
+        }
+
+
+@dataclass(frozen=True)
+class StageAFinalizationResult:
+    """One poll of the authoritative Stage A end-of-window service."""
+
+    success: bool
+    snapshot: Mapping[str, Any] | None
+    error: str | None = None
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "success": self.success,
+            "snapshot": self.snapshot,
+            "error": self.error,
+        }
+
+
+@dataclass(frozen=True)
+class StageBFinalizationResult:
+    """One poll of the authoritative Stage B end-of-window service."""
+
+    success: bool
+    snapshot: Mapping[str, Any] | None
+    error: str | None = None
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "success": self.success,
+            "snapshot": self.snapshot,
+            "error": self.error,
+        }
+
+
+@dataclass(frozen=True)
+class PipelineDiagnosticBaseline:
+    """Per-topic snapshots captured immediately before one window release."""
+
+    snapshots: Mapping[str, PipelineDiagnosticSnapshot | None]
+    stage_a_finalization: StageAFinalizationResult | None = None
+    stage_b_finalization: StageBFinalizationResult | None = None
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "diagnostics": {
+                topic: snapshot.document() if snapshot is not None else None
+                for topic, snapshot in self.snapshots.items()
+            },
+            "stage_a_finalization": (
+                self.stage_a_finalization.document()
+                if self.stage_a_finalization is not None
+                else None
+            ),
+            "stage_b_finalization": (
+                self.stage_b_finalization.document()
+                if self.stage_b_finalization is not None
+                else None
+            ),
+        }
+
+
 def parse_window(value: str) -> Window:
     """Parse OFFSET:DURATION; bag-relative range checks happen in preflight."""
 
@@ -271,6 +372,28 @@ def parse_non_negative_int(value: str) -> int:
             "value must be a non-negative integer"
         )
     return parsed
+
+
+def parse_positive_int(value: str) -> int:
+    """Parse one canonical base-10 integer that is strictly positive."""
+
+    try:
+        parsed = int(value, 10)
+    except (TypeError, ValueError) as error:
+        raise argparse.ArgumentTypeError(
+            "value must be a positive integer"
+        ) from error
+    if str(parsed) != str(value).strip() or parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be a positive integer")
+    return parsed
+
+
+def _validated_decoded_read_ahead_queue_size(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(
+            "decoded read-ahead queue size must be a positive integer"
+        )
+    return value
 
 
 def _bag_summary_from_metadata(uri: Path, metadata: object) -> BagSummary:
@@ -555,23 +678,122 @@ class ManagedProcess:
             self._log.close()
 
 
+def _pipeline_diagnostic_qos() -> QoSProfile:
+    """Keep only the latest tail evidence without backpressuring publishers."""
+
+    # The controller intentionally does not spin while the rosbag players are
+    # running.  A RELIABLE subscription can therefore fill its history and
+    # backpressure the pipeline.  Closure needs only each topic's latest
+    # snapshot after playback, so BEST_EFFORT KEEP_LAST(1) is sufficient.
+    return QoSProfile(
+        history=QoSHistoryPolicy.KEEP_LAST,
+        depth=1,
+        reliability=QoSReliabilityPolicy.BEST_EFFORT,
+        durability=QoSDurabilityPolicy.VOLATILE,
+    )
+
+
+def _diagnostic_level_value(value: object) -> int:
+    """Normalize Jazzy's uint8 diagnostic level without accepting ambiguity."""
+
+    # Depending on the active Python type-support path, a ROS uint8 field can
+    # surface either as an integer-like scalar or as one raw byte.  ``int``
+    # rejects the latter (for example ``b"\x01"``), even though it is the
+    # canonical wire value for WARN.  Accept exactly one byte and otherwise
+    # retain a strict uint8 range check.
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        if len(raw) != 1:
+            raise ValueError(
+                "diagnostic status level byte value must have length one"
+            )
+        return raw[0]
+    if isinstance(value, bool):
+        raise ValueError("diagnostic status level must not be boolean")
+    parsed = int(value)
+    if parsed < 0 or parsed > 255:
+        raise ValueError("diagnostic status level is outside uint8 range")
+    return parsed
+
+
 class ReplayController(Node):
     """ROS graph controller for deterministic player pause/resume."""
 
-    def __init__(self) -> None:
+    def __init__(self, pipeline: str = "stage-b") -> None:
+        if pipeline not in PIPELINES:
+            raise ValueError(f"unsupported pipeline: {pipeline}")
         super().__init__("stage_b_window_controller")
-        qos = QoSProfile(
+        clock_qos = QoSProfile(
             history=QoSHistoryPolicy.KEEP_LAST,
             depth=10,
             reliability=QoSReliabilityPolicy.BEST_EFFORT,
             durability=QoSDurabilityPolicy.VOLATILE,
         )
         self.latest_clock_ns: int | None = None
-        self.create_subscription(Clock, "/clock", self._on_clock, qos)
+        self.create_subscription(Clock, "/clock", self._on_clock, clock_qos)
+        diagnostic_qos = _pipeline_diagnostic_qos()
+        diagnostic_topics = [
+            STAGE_A_DIAGNOSTIC_TOPIC,
+            STAGE_B_DIAGNOSTIC_TOPIC,
+        ]
+        if pipeline == "stage-c":
+            diagnostic_topics.append(STAGE_C_DIAGNOSTIC_TOPIC)
+        self.pipeline_diagnostics: dict[
+            str, PipelineDiagnosticSnapshot
+        ] = {}
+        self.pipeline_diagnostic_generations = {
+            topic: 0 for topic in diagnostic_topics
+        }
+        self.latest_stage_a_finalization: StageAFinalizationResult | None = None
+        self.latest_stage_b_finalization: StageBFinalizationResult | None = None
+        self._stage_a_finalize_client = self.create_client(
+            Trigger, STAGE_A_FINALIZE_SERVICE
+        )
+        self._stage_b_finalize_client = self.create_client(
+            Trigger, STAGE_B_FINALIZE_SERVICE
+        )
+        self._diagnostic_subscriptions = [
+            self.create_subscription(
+                DiagnosticArray,
+                topic,
+                lambda message, diagnostic_topic=topic: (
+                    self._on_pipeline_diagnostic(diagnostic_topic, message)
+                ),
+                diagnostic_qos,
+            )
+            for topic in diagnostic_topics
+        ]
 
     def _on_clock(self, message: Clock) -> None:
         self.latest_clock_ns = (
             message.clock.sec * 1_000_000_000 + message.clock.nanosec
+        )
+
+    def _on_pipeline_diagnostic(
+        self, topic: str, message: DiagnosticArray
+    ) -> None:
+        generation = self.pipeline_diagnostic_generations.get(topic, 0) + 1
+        self.pipeline_diagnostic_generations[topic] = generation
+        values: dict[str, str] = {}
+        status_names = []
+        status_levels = []
+        status_messages = []
+        for status in message.status:
+            status_names.append(str(status.name))
+            status_levels.append(_diagnostic_level_value(status.level))
+            status_messages.append(str(status.message))
+            for pair in status.values:
+                values[str(pair.key)] = str(pair.value)
+        self.pipeline_diagnostics[topic] = PipelineDiagnosticSnapshot(
+            header_stamp_ns=(
+                int(message.header.stamp.sec) * 1_000_000_000
+                + int(message.header.stamp.nanosec)
+            ),
+            values=values,
+            status_names=tuple(status_names),
+            status_levels=tuple(status_levels),
+            status_messages=tuple(status_messages),
+            generation=generation,
         )
 
     def call(
@@ -647,6 +869,1218 @@ class ReplayController(Node):
             raise RuntimeError(
                 f"player rejected positive replay rate {rate}: {service_name}"
             )
+
+    def poll_stage_a_finalization(
+        self, timeout_s: float = 0.5
+    ) -> StageAFinalizationResult:
+        """Poll Stage A's idempotent EOF flush and exact counter snapshot."""
+
+        if not self._stage_a_finalize_client.wait_for_service(timeout_sec=0.05):
+            result = StageAFinalizationResult(
+                success=False,
+                snapshot=None,
+                error="finalize service unavailable",
+            )
+            self.latest_stage_a_finalization = result
+            return result
+        future = self._stage_a_finalize_client.call_async(Trigger.Request())
+        rclpy.spin_until_future_complete(self, future, timeout_sec=timeout_s)
+        if not future.done():
+            result = StageAFinalizationResult(
+                success=False,
+                snapshot=None,
+                error="finalize service response timed out",
+            )
+            self.latest_stage_a_finalization = result
+            return result
+        exception = future.exception()
+        if exception is not None:
+            result = StageAFinalizationResult(
+                success=False,
+                snapshot=None,
+                error=f"finalize service failed: {exception}",
+            )
+            self.latest_stage_a_finalization = result
+            return result
+        response = future.result()
+        try:
+            snapshot = json.loads(str(response.message))
+        except (TypeError, ValueError) as error:
+            result = StageAFinalizationResult(
+                success=False,
+                snapshot=None,
+                error=f"finalize service returned invalid JSON: {error}",
+            )
+            self.latest_stage_a_finalization = result
+            return result
+        if not isinstance(snapshot, dict):
+            result = StageAFinalizationResult(
+                success=False,
+                snapshot=None,
+                error="finalize service JSON root is not an object",
+            )
+            self.latest_stage_a_finalization = result
+            return result
+        result = StageAFinalizationResult(
+            success=bool(response.success),
+            snapshot=snapshot,
+        )
+        self.latest_stage_a_finalization = result
+        return result
+
+    def poll_stage_b_finalization(
+        self, timeout_s: float = 0.5
+    ) -> StageBFinalizationResult:
+        """Poll Stage B's idempotent pending-cloud drain snapshot."""
+
+        if not self._stage_b_finalize_client.wait_for_service(timeout_sec=0.05):
+            result = StageBFinalizationResult(
+                success=False,
+                snapshot=None,
+                error="finalize service unavailable",
+            )
+            self.latest_stage_b_finalization = result
+            return result
+        future = self._stage_b_finalize_client.call_async(Trigger.Request())
+        rclpy.spin_until_future_complete(self, future, timeout_sec=timeout_s)
+        if not future.done():
+            result = StageBFinalizationResult(
+                success=False,
+                snapshot=None,
+                error="finalize service response timed out",
+            )
+            self.latest_stage_b_finalization = result
+            return result
+        exception = future.exception()
+        if exception is not None:
+            result = StageBFinalizationResult(
+                success=False,
+                snapshot=None,
+                error=f"finalize service failed: {exception}",
+            )
+            self.latest_stage_b_finalization = result
+            return result
+        response = future.result()
+        try:
+            snapshot = json.loads(str(response.message))
+        except (TypeError, ValueError) as error:
+            result = StageBFinalizationResult(
+                success=False,
+                snapshot=None,
+                error=f"finalize service returned invalid JSON: {error}",
+            )
+            self.latest_stage_b_finalization = result
+            return result
+        if not isinstance(snapshot, dict):
+            result = StageBFinalizationResult(
+                success=False,
+                snapshot=None,
+                error="finalize service JSON root is not an object",
+            )
+            self.latest_stage_b_finalization = result
+            return result
+        result = StageBFinalizationResult(
+            success=bool(response.success),
+            snapshot=snapshot,
+        )
+        self.latest_stage_b_finalization = result
+        return result
+
+
+def _pipeline_diagnostic_topics(pipeline: str) -> tuple[str, ...]:
+    if pipeline not in PIPELINES:
+        raise ValueError(f"unsupported pipeline: {pipeline}")
+    topics = [STAGE_A_DIAGNOSTIC_TOPIC, STAGE_B_DIAGNOSTIC_TOPIC]
+    if pipeline == "stage-c":
+        topics.append(STAGE_C_DIAGNOSTIC_TOPIC)
+    return tuple(topics)
+
+
+def _capture_pipeline_diagnostic_baseline(
+    controller: ReplayController,
+    pipeline: str,
+) -> PipelineDiagnosticBaseline:
+    """Freeze latest counters/generations before releasing one replay window."""
+
+    return PipelineDiagnosticBaseline(
+        snapshots={
+            topic: controller.pipeline_diagnostics.get(topic)
+            for topic in _pipeline_diagnostic_topics(pipeline)
+        },
+        stage_a_finalization=getattr(
+            controller, "latest_stage_a_finalization", None
+        ),
+        stage_b_finalization=getattr(
+            controller, "latest_stage_b_finalization", None
+        ),
+    )
+
+
+def _diagnostic_integer(
+    snapshot: PipelineDiagnosticSnapshot,
+    key: str,
+    diagnostic_name: str,
+    reasons: list[str],
+) -> int | None:
+    value = snapshot.values.get(key)
+    if value is None:
+        reasons.append(f"{diagnostic_name} diagnostic is missing {key!r}")
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        reasons.append(
+            f"{diagnostic_name} diagnostic {key!r} is not an integer: "
+            f"{value!r}"
+        )
+        return None
+
+
+def _diagnostic_counter_deltas(
+    diagnostic_name: str,
+    current: PipelineDiagnosticSnapshot,
+    baseline: PipelineDiagnosticSnapshot | None,
+    keys: Sequence[str],
+    reasons: list[str],
+) -> dict[str, int | None]:
+    deltas: dict[str, int | None] = {}
+    for key in keys:
+        current_value = _diagnostic_integer(
+            current, key, diagnostic_name, reasons
+        )
+        if baseline is None:
+            baseline_value = 0
+        else:
+            baseline_value = _diagnostic_integer(
+                baseline, key, f"{diagnostic_name} baseline", reasons
+            )
+        if current_value is None or baseline_value is None:
+            deltas[key] = None
+            continue
+        if current_value < baseline_value:
+            reasons.append(
+                f"{diagnostic_name} counter {key!r} decreased across window: "
+                f"baseline={baseline_value}, current={current_value}"
+            )
+            deltas[key] = None
+            continue
+        deltas[key] = current_value - baseline_value
+    return deltas
+
+
+def _require_zero_deltas(
+    diagnostic_name: str,
+    deltas: Mapping[str, int | None],
+    keys: Sequence[str],
+    reasons: list[str],
+) -> None:
+    for key in keys:
+        value = deltas.get(key)
+        if value is not None and value != 0:
+            reasons.append(
+                f"{diagnostic_name} {key} delta must be zero, got {value}"
+            )
+
+
+def _reject_unattributed_diagnostic_levels(
+    topic: str,
+    snapshot: PipelineDiagnosticSnapshot,
+    allowed_non_ok: set[tuple[str, int, str]],
+    allowed_prefixes: tuple[tuple[str, int, str], ...],
+    reasons: list[str],
+) -> None:
+    """Reject WARN/ERROR/STALE states not explained by allowed input limits."""
+
+    if not snapshot.status_names:
+        reasons.append(f"{topic} diagnostic contains no status entries")
+        return
+    if not (
+        len(snapshot.status_names)
+        == len(snapshot.status_levels)
+        == len(snapshot.status_messages)
+    ):
+        reasons.append(f"{topic} diagnostic status metadata is inconsistent")
+        return
+    for name, level, message in zip(
+        snapshot.status_names,
+        snapshot.status_levels,
+        snapshot.status_messages,
+    ):
+        if level == 0:
+            continue
+        if (name, level, message) in allowed_non_ok:
+            continue
+        if any(
+            name == allowed_name
+            and level == allowed_level
+            and message.startswith(prefix)
+            for allowed_name, allowed_level, prefix in allowed_prefixes
+        ):
+            continue
+        reasons.append(
+            f"{topic} has unattributed non-OK diagnostic: "
+            f"name={name!r}, level={level}, message={message!r}"
+        )
+
+
+def _finalization_value(
+    snapshot: Mapping[str, Any],
+    path: Sequence[str],
+    diagnostic_name: str,
+    reasons: list[str],
+) -> Any:
+    value: Any = snapshot
+    for key in path:
+        if not isinstance(value, Mapping) or key not in value:
+            reasons.append(
+                f"{diagnostic_name} snapshot is missing "
+                + ".".join(path)
+            )
+            return None
+        value = value[key]
+    return value
+
+
+def _finalization_integer(
+    snapshot: Mapping[str, Any],
+    path: Sequence[str],
+    diagnostic_name: str,
+    reasons: list[str],
+) -> int | None:
+    value = _finalization_value(snapshot, path, diagnostic_name, reasons)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        reasons.append(
+            f"{diagnostic_name} snapshot {'.'.join(path)} is not an integer: "
+            f"{value!r}"
+        )
+        return None
+    if value < 0:
+        reasons.append(
+            f"{diagnostic_name} snapshot {'.'.join(path)} is negative: {value}"
+        )
+        return None
+    return value
+
+
+def _stage_a_finalization_counters(
+    finalization: StageAFinalizationResult,
+    diagnostic_name: str,
+    reasons: list[str],
+) -> dict[str, int | None]:
+    snapshot = finalization.snapshot
+    if snapshot is None:
+        reasons.append(
+            f"{diagnostic_name} has no JSON snapshot: {finalization.error}"
+        )
+        return {}
+    paths: dict[str, tuple[str, ...]] = {
+        "synchronized_sets": ("synchronized_sets",),
+        "processed_sets": ("processed_sets",),
+        "published_output_sets": ("published_output_sets",),
+        "processing_queue_drops": ("processing_queue", "drops"),
+        "processing_errors": ("processing_errors",),
+        "motion_compensation_dropped_sets": (
+            "motion_compensation_dropped_sets",
+        ),
+        "odometry_wait_timeouts": ("odometry_wait_timeouts",),
+        "receive_callbacks_started": ("receive_callbacks", "started"),
+        "receive_callbacks_completed": ("receive_callbacks", "completed"),
+        "eof_flush_events": ("eof_flush", "events"),
+    }
+    for sensor in ("front", "left", "right"):
+        paths.update(
+            {
+                f"{sensor}.received_messages": ("received", sensor),
+                f"{sensor}.frame_mismatches": ("frame_mismatches", sensor),
+                f"{sensor}.sync_queue_overflow_drops": (
+                    "sync_queue_overflow_drops",
+                    sensor,
+                ),
+                f"{sensor}.sync_skew_drops": ("sync_skew_drops", sensor),
+                f"{sensor}.eof_flushed_unmatched": (
+                    "eof_flush",
+                    "flushed_unmatched",
+                    sensor,
+                ),
+            }
+        )
+    return {
+        key: _finalization_integer(snapshot, path, diagnostic_name, reasons)
+        for key, path in paths.items()
+    }
+
+
+def _stage_a_finalization_counter_deltas(
+    current: StageAFinalizationResult,
+    baseline: StageAFinalizationResult | None,
+    reasons: list[str],
+) -> dict[str, int | None]:
+    current_values = _stage_a_finalization_counters(
+        current, "Stage A finalizer", reasons
+    )
+    if baseline is None:
+        baseline_values = {key: 0 for key in current_values}
+    else:
+        baseline_values = _stage_a_finalization_counters(
+            baseline, "Stage A finalizer baseline", reasons
+        )
+    deltas: dict[str, int | None] = {}
+    for key, current_value in current_values.items():
+        baseline_value = baseline_values.get(key)
+        if current_value is None or baseline_value is None:
+            deltas[key] = None
+            continue
+        if current_value < baseline_value:
+            reasons.append(
+                f"Stage A finalizer counter {key!r} decreased across window: "
+                f"baseline={baseline_value}, current={current_value}"
+            )
+            deltas[key] = None
+            continue
+        deltas[key] = current_value - baseline_value
+    return deltas
+
+
+def _stage_b_finalization_counter_deltas(
+    current: StageBFinalizationResult,
+    baseline: StageBFinalizationResult | None,
+    reasons: list[str],
+) -> dict[str, int | None]:
+    paths = {
+        "input_clouds": ("input_clouds",),
+        "processed_frames": ("processed_frames",),
+        "no_pose_frames": ("no_pose_frames",),
+        "output_frames": ("output_frames",),
+    }
+
+    def values(
+        result: StageBFinalizationResult,
+        diagnostic_name: str,
+    ) -> dict[str, int | None]:
+        if result.snapshot is None:
+            reasons.append(
+                f"{diagnostic_name} has no JSON snapshot: {result.error}"
+            )
+            return {key: None for key in paths}
+        return {
+            key: _finalization_integer(
+                result.snapshot, path, diagnostic_name, reasons
+            )
+            for key, path in paths.items()
+        }
+
+    current_values = values(current, "Stage B finalizer")
+    baseline_values = (
+        {key: 0 for key in paths}
+        if baseline is None
+        else values(baseline, "Stage B finalizer baseline")
+    )
+    deltas: dict[str, int | None] = {}
+    for key in paths:
+        current_value = current_values[key]
+        baseline_value = baseline_values[key]
+        if current_value is None or baseline_value is None:
+            deltas[key] = None
+        elif current_value < baseline_value:
+            reasons.append(
+                f"Stage B finalizer counter {key!r} decreased across window: "
+                f"baseline={baseline_value}, current={current_value}"
+            )
+            deltas[key] = None
+        else:
+            deltas[key] = current_value - baseline_value
+    return deltas
+
+
+def _pipeline_closure_evaluation(
+    controller: ReplayController,
+    pipeline: str,
+    expected_frames_lower_bound: int,
+    baseline: PipelineDiagnosticBaseline,
+    stage_a_finalization: StageAFinalizationResult,
+    stage_b_finalization: StageBFinalizationResult,
+) -> dict[str, Any]:
+    """Evaluate one window's fresh A/B[/C] counter deltas and tail state."""
+
+    if pipeline not in PIPELINES:
+        raise ValueError(f"unsupported pipeline: {pipeline}")
+    if (
+        isinstance(expected_frames_lower_bound, bool)
+        or not isinstance(expected_frames_lower_bound, int)
+        or expected_frames_lower_bound <= 0
+    ):
+        raise ValueError("expected frame lower bound must be a positive integer")
+
+    required_topics = _pipeline_diagnostic_topics(pipeline)
+    if set(baseline.snapshots) != set(required_topics):
+        raise ValueError("pipeline diagnostic baseline topics do not match pipeline")
+    snapshots = controller.pipeline_diagnostics
+    document = {
+        topic: (
+            snapshots[topic].document() if topic in snapshots else None
+        )
+        for topic in required_topics
+    }
+    # ``reasons`` block both completion paths. ``strict_reasons`` are fully
+    # accounted input limitations: they forbid PASS, but may yield the
+    # explicitly weaker SOURCE_LIMITED_COMPLETE classification.
+    reasons = [
+        f"no diagnostic received on {topic}"
+        for topic in required_topics
+        if topic not in snapshots
+    ]
+    strict_reasons: list[str] = []
+    input_limited_details: dict[str, Any] = {
+        "stage_a_sync_skew_drops_by_sensor": {},
+        "stage_a_motion_compensation_dropped_sets": 0,
+        "stage_a_odometry_wait_timeouts": 0,
+        "stage_b_no_pose_frames": 0,
+        "stage_b_odometry_wait_timeouts": 0,
+        "stage_b_forced_without_pose": 0,
+    }
+    counter_deltas: dict[str, dict[str, int | None]] = {}
+    for topic in required_topics:
+        current = snapshots.get(topic)
+        before = baseline.snapshots[topic]
+        if current is None:
+            continue
+        baseline_generation = before.generation if before is not None else 0
+        if current.generation <= baseline_generation:
+            reasons.append(
+                f"{topic} diagnostic generation did not advance: "
+                f"baseline={baseline_generation}, current={current.generation}"
+            )
+
+    observed_synchronized_frames: int | None = None
+    source_skew_drops_by_sensor: dict[str, int | None] = {}
+    if not stage_a_finalization.success:
+        reasons.append(
+            "Stage A finalizer has not closed the replay window: "
+            f"{stage_a_finalization.error}"
+        )
+    finalizer_snapshot = stage_a_finalization.snapshot
+    stage_a_header_stamp_ns: int | None = None
+    if finalizer_snapshot is not None:
+        if finalizer_snapshot.get("schema_version") != 1:
+            reasons.append(
+                "Stage A finalizer schema_version must be 1, got "
+                f"{finalizer_snapshot.get('schema_version')!r}"
+            )
+        if finalizer_snapshot.get("service") != STAGE_A_FINALIZE_SERVICE:
+            reasons.append(
+                "Stage A finalizer snapshot service identity is invalid: "
+                f"{finalizer_snapshot.get('service')!r}"
+            )
+        if finalizer_snapshot.get("quiet") is not True:
+            reasons.append("Stage A finalizer is not quiet")
+        if finalizer_snapshot.get("closed") is not True:
+            reasons.append("Stage A finalizer snapshot is not closed")
+        output_stamp = _finalization_value(
+            finalizer_snapshot,
+            ("last_output_header_stamp_ns",),
+            "Stage A finalizer",
+            reasons,
+        )
+        if (
+            isinstance(output_stamp, bool)
+            or not isinstance(output_stamp, int)
+            or output_stamp < 0
+        ):
+            reasons.append(
+                "Stage A finalizer last_output_header_stamp_ns is not a "
+                f"non-negative integer: {output_stamp!r}"
+            )
+        else:
+            stage_a_header_stamp_ns = output_stamp
+
+        stage_a_deltas = _stage_a_finalization_counter_deltas(
+            stage_a_finalization,
+            baseline.stage_a_finalization,
+            reasons,
+        )
+        counter_deltas[STAGE_A_DIAGNOSTIC_TOPIC] = stage_a_deltas
+        observed_synchronized_frames = stage_a_deltas.get("synchronized_sets")
+
+        callbacks_active = _finalization_integer(
+            finalizer_snapshot,
+            ("receive_callbacks", "active"),
+            "Stage A finalizer",
+            reasons,
+        )
+        callbacks_started = _finalization_integer(
+            finalizer_snapshot,
+            ("receive_callbacks", "started"),
+            "Stage A finalizer",
+            reasons,
+        )
+        callbacks_completed = _finalization_integer(
+            finalizer_snapshot,
+            ("receive_callbacks", "completed"),
+            "Stage A finalizer",
+            reasons,
+        )
+        if callbacks_active is not None and callbacks_active != 0:
+            reasons.append(
+                f"Stage A receive callbacks are still active: {callbacks_active}"
+            )
+        if (
+            callbacks_started is not None
+            and callbacks_completed is not None
+            and callbacks_started != callbacks_completed
+        ):
+            reasons.append(
+                "Stage A receive callback accounting is open: "
+                f"started={callbacks_started}, completed={callbacks_completed}"
+            )
+
+        for sensor in ("front", "left", "right"):
+            received_delta = stage_a_deltas.get(
+                f"{sensor}.received_messages"
+            )
+            overflow_delta = stage_a_deltas.get(
+                f"{sensor}.sync_queue_overflow_drops"
+            )
+            skew_delta = stage_a_deltas.get(f"{sensor}.sync_skew_drops")
+            source_skew_drops_by_sensor[sensor] = skew_delta
+            if skew_delta is not None and skew_delta > 0:
+                input_limited_details[
+                    "stage_a_sync_skew_drops_by_sensor"
+                ][sensor] = skew_delta
+            if (
+                received_delta is not None
+                and received_delta < expected_frames_lower_bound
+            ):
+                reasons.append(
+                    f"Stage A {sensor} received delta has not reached window "
+                    f"lower bound {expected_frames_lower_bound}: "
+                    f"{received_delta}"
+                )
+            if None not in (
+                received_delta,
+                observed_synchronized_frames,
+                skew_delta,
+                overflow_delta,
+            ):
+                assert received_delta is not None
+                assert observed_synchronized_frames is not None
+                assert skew_delta is not None
+                assert overflow_delta is not None
+                accounted = (
+                    observed_synchronized_frames + skew_delta + overflow_delta
+                )
+                if received_delta != accounted:
+                    reasons.append(
+                        f"Stage A {sensor} input accounting is open: "
+                        f"received_delta={received_delta}, "
+                        f"synchronized_delta={observed_synchronized_frames}, "
+                        f"skew_drop_delta={skew_delta}, "
+                        f"overflow_drop_delta={overflow_delta}"
+                    )
+
+            depth = _finalization_integer(
+                finalizer_snapshot,
+                ("sync_queue_depths", sensor),
+                "Stage A finalizer",
+                reasons,
+            )
+            if depth is not None and depth != 0:
+                reasons.append(
+                    f"Stage A {sensor}.sync_queue_depth is not empty: {depth}"
+                )
+
+        processing_depth = _finalization_integer(
+            finalizer_snapshot,
+            ("processing_queue", "depth"),
+            "Stage A finalizer",
+            reasons,
+        )
+        processing_active = _finalization_integer(
+            finalizer_snapshot,
+            ("processing_queue", "active_sets"),
+            "Stage A finalizer",
+            reasons,
+        )
+        if processing_depth is not None and processing_depth != 0:
+            reasons.append(
+                "Stage A processing_queue_depth is not empty: "
+                f"{processing_depth}"
+            )
+        if processing_active is not None and processing_active != 0:
+            reasons.append(
+                "Stage A processing_active_sets is not empty: "
+                f"{processing_active}"
+            )
+        processed_delta = stage_a_deltas["processed_sets"]
+        published_output_delta = stage_a_deltas["published_output_sets"]
+        processing_drop_delta = stage_a_deltas["processing_queue_drops"]
+        if None not in (observed_synchronized_frames, processed_delta):
+            assert observed_synchronized_frames is not None
+            assert processed_delta is not None
+            if observed_synchronized_frames != processed_delta:
+                reasons.append(
+                    "Stage A processed accounting is not exact: "
+                    f"synchronized_delta={observed_synchronized_frames}, "
+                    f"processed_delta={processed_delta}"
+                )
+        if (
+            observed_synchronized_frames is not None
+            and published_output_delta is not None
+            and observed_synchronized_frames != published_output_delta
+        ):
+            reasons.append(
+                "Stage A published output accounting is not exact: "
+                f"synchronized_delta={observed_synchronized_frames}, "
+                f"published_output_delta={published_output_delta}"
+            )
+
+        forbidden_stage_a = [
+            "processing_queue_drops",
+            "processing_errors",
+        ]
+        forbidden_stage_a.extend(
+            f"{sensor}.{suffix}"
+            for sensor in ("front", "left", "right")
+            for suffix in (
+                "frame_mismatches",
+                "sync_queue_overflow_drops",
+            )
+        )
+        _require_zero_deltas(
+            "Stage A", stage_a_deltas, forbidden_stage_a, reasons
+        )
+        motion_drop_delta = stage_a_deltas.get(
+            "motion_compensation_dropped_sets"
+        )
+        stage_a_odom_timeout_delta = stage_a_deltas.get(
+            "odometry_wait_timeouts"
+        )
+        if motion_drop_delta is not None and motion_drop_delta > 0:
+            input_limited_details[
+                "stage_a_motion_compensation_dropped_sets"
+            ] = motion_drop_delta
+        if (
+            stage_a_odom_timeout_delta is not None
+            and stage_a_odom_timeout_delta > 0
+        ):
+            input_limited_details["stage_a_odometry_wait_timeouts"] = (
+                stage_a_odom_timeout_delta
+            )
+        if (
+            motion_drop_delta is not None
+            and stage_a_odom_timeout_delta is not None
+            and motion_drop_delta != stage_a_odom_timeout_delta
+        ):
+            reasons.append(
+                "Stage A odometry-limited accounting is not exact: "
+                f"motion_drop_delta={motion_drop_delta}, "
+                f"odometry_wait_timeout_delta={stage_a_odom_timeout_delta}"
+            )
+
+        skew_details = input_limited_details[
+            "stage_a_sync_skew_drops_by_sensor"
+        ]
+        if skew_details:
+            strict_reasons.append(
+                "strict PASS requires zero Stage A sync skew drops; got "
+                + json.dumps(skew_details, sort_keys=True)
+            )
+        if (
+            motion_drop_delta is not None
+            and stage_a_odom_timeout_delta is not None
+            and motion_drop_delta > 0
+            and motion_drop_delta == stage_a_odom_timeout_delta
+        ):
+            strict_reasons.append(
+                "strict PASS requires zero Stage A "
+                "motion_compensation_dropped_sets/odometry_wait_timeouts; "
+                f"got {motion_drop_delta}"
+            )
+
+    stage_b_finalizer_deltas: dict[str, int | None] = {}
+    stage_b_forced_without_pose: int | None = None
+    if not stage_b_finalization.success:
+        reasons.append(
+            "Stage B finalizer has not closed the replay window: "
+            f"{stage_b_finalization.error}"
+        )
+    stage_b_finalizer_snapshot = stage_b_finalization.snapshot
+    if stage_b_finalizer_snapshot is None:
+        reasons.append(
+            "Stage B finalizer has no JSON snapshot: "
+            f"{stage_b_finalization.error}"
+        )
+    else:
+        if stage_b_finalizer_snapshot.get("schema_version") != 1:
+            reasons.append(
+                "Stage B finalizer schema_version must be 1, got "
+                f"{stage_b_finalizer_snapshot.get('schema_version')!r}"
+            )
+        if stage_b_finalizer_snapshot.get("service") != STAGE_B_FINALIZE_SERVICE:
+            reasons.append(
+                "Stage B finalizer snapshot service identity is invalid: "
+                f"{stage_b_finalizer_snapshot.get('service')!r}"
+            )
+        for flag in ("success", "quiet", "closed"):
+            if stage_b_finalizer_snapshot.get(flag) is not True:
+                reasons.append(f"Stage B finalizer snapshot {flag} is not true")
+        pending_after = _finalization_integer(
+            stage_b_finalizer_snapshot,
+            ("pending_after",),
+            "Stage B finalizer",
+            reasons,
+        )
+        if pending_after is not None and pending_after != 0:
+            reasons.append(
+                f"Stage B finalizer pending_after is not zero: {pending_after}"
+            )
+        _finalization_integer(
+            stage_b_finalizer_snapshot,
+            ("pending_before",),
+            "Stage B finalizer",
+            reasons,
+        )
+        stage_b_forced_without_pose = _finalization_integer(
+            stage_b_finalizer_snapshot,
+            ("forced_without_pose",),
+            "Stage B finalizer",
+            reasons,
+        )
+        stage_b_finalizer_deltas = _stage_b_finalization_counter_deltas(
+            stage_b_finalization,
+            baseline.stage_b_finalization,
+            reasons,
+        )
+
+    stage_b = snapshots.get(STAGE_B_DIAGNOSTIC_TOPIC)
+    if stage_b is not None:
+        stage_b_keys = (
+            "input_clouds",
+            "processed_frames",
+            "output_frames",
+            "no_pose_frames",
+            "no_track_frames",
+            "stale_track_frames",
+            "ego_outside_track_frames",
+            "frame_errors",
+            "processing_errors",
+            "odometry_frame_errors",
+            "odometry_wait_timeouts",
+            "pending_cloud_overflows",
+            "pending_clouds_discarded_on_epoch_reset",
+            "pending_clouds_finalized_on_epoch_reset",
+        )
+        stage_b_deltas = _diagnostic_counter_deltas(
+            "Stage B",
+            stage_b,
+            baseline.snapshots[STAGE_B_DIAGNOSTIC_TOPIC],
+            stage_b_keys,
+            reasons,
+        )
+        counter_deltas[STAGE_B_DIAGNOSTIC_TOPIC] = stage_b_deltas
+        for key in (
+            "input_clouds",
+            "processed_frames",
+            "no_pose_frames",
+            "output_frames",
+        ):
+            diagnostic_value = stage_b_deltas[key]
+            finalizer_value = stage_b_finalizer_deltas.get(key)
+            if (
+                diagnostic_value is not None
+                and finalizer_value is not None
+                and diagnostic_value != finalizer_value
+            ):
+                reasons.append(
+                    f"Stage B {key} diagnostic/finalizer delta mismatch: "
+                    f"diagnostic={diagnostic_value}, "
+                    f"finalizer={finalizer_value}"
+                )
+        for key in ("input_clouds", "output_frames"):
+            value = stage_b_deltas[key]
+            if (
+                value is not None
+                and observed_synchronized_frames is not None
+                and value != observed_synchronized_frames
+            ):
+                reasons.append(
+                    f"Stage B {key} delta {value} does not equal Stage A "
+                    f"synchronized delta {observed_synchronized_frames}"
+                )
+        stage_b_input_delta = stage_b_deltas["input_clouds"]
+        stage_b_processed_delta = stage_b_deltas["processed_frames"]
+        stage_b_no_pose_delta = stage_b_deltas["no_pose_frames"]
+        stage_b_odom_timeout_delta = stage_b_deltas[
+            "odometry_wait_timeouts"
+        ]
+        if None not in (
+            stage_b_input_delta,
+            stage_b_processed_delta,
+            stage_b_no_pose_delta,
+        ):
+            assert stage_b_input_delta is not None
+            assert stage_b_processed_delta is not None
+            assert stage_b_no_pose_delta is not None
+            if stage_b_processed_delta + stage_b_no_pose_delta != (
+                stage_b_input_delta
+            ):
+                reasons.append(
+                    "Stage B processing accounting is not exact: "
+                    f"processed_delta={stage_b_processed_delta}, "
+                    f"no_pose_delta={stage_b_no_pose_delta}, "
+                    f"input_delta={stage_b_input_delta}"
+                )
+            if stage_b_no_pose_delta > 0:
+                input_limited_details["stage_b_no_pose_frames"] = (
+                    stage_b_no_pose_delta
+                )
+        if (
+            stage_b_odom_timeout_delta is not None
+            and stage_b_odom_timeout_delta > 0
+        ):
+            input_limited_details["stage_b_odometry_wait_timeouts"] = (
+                stage_b_odom_timeout_delta
+            )
+        if (
+            stage_b_forced_without_pose is not None
+            and stage_b_forced_without_pose > 0
+        ):
+            input_limited_details["stage_b_forced_without_pose"] = (
+                stage_b_forced_without_pose
+            )
+        if None not in (
+            stage_b_no_pose_delta,
+            stage_b_odom_timeout_delta,
+            stage_b_forced_without_pose,
+        ):
+            assert stage_b_no_pose_delta is not None
+            assert stage_b_odom_timeout_delta is not None
+            assert stage_b_forced_without_pose is not None
+            accounted_no_pose = (
+                stage_b_odom_timeout_delta + stage_b_forced_without_pose
+            )
+            if stage_b_no_pose_delta != accounted_no_pose:
+                reasons.append(
+                    "Stage B odometry-limited accounting is not exact: "
+                    f"no_pose_delta={stage_b_no_pose_delta}, "
+                    f"odometry_wait_timeout_delta={stage_b_odom_timeout_delta}, "
+                    f"forced_without_pose={stage_b_forced_without_pose}"
+                )
+            elif stage_b_no_pose_delta > 0:
+                strict_reasons.append(
+                    "strict PASS requires zero Stage B no_pose/odometry "
+                    f"limitations; got {stage_b_no_pose_delta}"
+                )
+        published_output_delta = (
+            counter_deltas.get(STAGE_A_DIAGNOSTIC_TOPIC, {}).get(
+                "published_output_sets"
+            )
+        )
+        for key in ("input_clouds", "output_frames"):
+            value = stage_b_deltas[key]
+            if (
+                value is not None
+                and published_output_delta is not None
+                and value != published_output_delta
+            ):
+                reasons.append(
+                    f"Stage B {key} delta {value} does not equal Stage A "
+                    f"published output delta {published_output_delta}"
+                )
+        pending = _diagnostic_integer(
+            stage_b, "pending_cloud_depth", "Stage B", reasons
+        )
+        if pending is not None and pending != 0:
+            reasons.append(f"Stage B pending_cloud_depth is not empty: {pending}")
+        _require_zero_deltas(
+            "Stage B",
+            stage_b_deltas,
+            (
+                "frame_errors",
+                "processing_errors",
+                "no_track_frames",
+                "stale_track_frames",
+                "ego_outside_track_frames",
+                "odometry_frame_errors",
+                "pending_cloud_overflows",
+                "pending_clouds_discarded_on_epoch_reset",
+                "pending_clouds_finalized_on_epoch_reset",
+            ),
+            reasons,
+        )
+
+    if pipeline == "stage-c":
+        stage_c = snapshots.get(STAGE_C_DIAGNOSTIC_TOPIC)
+        if stage_c is not None:
+            stage_c_keys = (
+                "input_frames",
+                "valid_frames",
+                "output_frames",
+                "adapter_errors",
+                "processing_errors",
+                "ui_selection_errors",
+            )
+            stage_c_deltas = _diagnostic_counter_deltas(
+                "Stage C",
+                stage_c,
+                baseline.snapshots[STAGE_C_DIAGNOSTIC_TOPIC],
+                stage_c_keys,
+                reasons,
+            )
+            counter_deltas[STAGE_C_DIAGNOSTIC_TOPIC] = stage_c_deltas
+            for key in ("input_frames", "valid_frames", "output_frames"):
+                value = stage_c_deltas[key]
+                if (
+                    value is not None
+                    and observed_synchronized_frames is not None
+                    and value != observed_synchronized_frames
+                ):
+                    reasons.append(
+                        f"Stage C {key} delta {value} does not equal Stage A "
+                        f"synchronized delta {observed_synchronized_frames}"
+                    )
+            published_output_delta = (
+                counter_deltas.get(STAGE_A_DIAGNOSTIC_TOPIC, {}).get(
+                    "published_output_sets"
+                )
+            )
+            for key in ("input_frames", "valid_frames", "output_frames"):
+                value = stage_c_deltas[key]
+                if (
+                    value is not None
+                    and published_output_delta is not None
+                    and value != published_output_delta
+                ):
+                    reasons.append(
+                        f"Stage C {key} delta {value} does not equal Stage A "
+                        f"published output delta {published_output_delta}"
+                    )
+            _require_zero_deltas(
+                "Stage C",
+                stage_c_deltas,
+                ("adapter_errors", "processing_errors", "ui_selection_errors"),
+                reasons,
+            )
+
+    stage_a = snapshots.get(STAGE_A_DIAGNOSTIC_TOPIC)
+    if stage_a is not None:
+        stage_a_allowed: set[tuple[str, int, str]] = set()
+        stage_a_prefixes: tuple[tuple[str, int, str], ...] = ()
+        if input_limited_details["stage_a_sync_skew_drops_by_sensor"]:
+            stage_a_allowed.add(
+                (
+                    "lidar_detection/point_cloud_segmentation",
+                    1,
+                    "three-LiDAR synchronization dropped input clouds",
+                )
+            )
+        if (
+            input_limited_details[
+                "stage_a_motion_compensation_dropped_sets"
+            ]
+            > 0
+        ):
+            stage_a_prefixes = (
+                (
+                    "lidar_detection/point_cloud_segmentation",
+                    2,
+                    "motion compensation dropped synchronized set:",
+                ),
+            )
+        _reject_unattributed_diagnostic_levels(
+            STAGE_A_DIAGNOSTIC_TOPIC,
+            stage_a,
+            stage_a_allowed,
+            stage_a_prefixes,
+            reasons,
+        )
+
+    if stage_b is not None:
+        stage_b_allowed: set[tuple[str, int, str]] = set()
+        if input_limited_details["stage_b_no_pose_frames"] > 0:
+            stage_b_allowed.add(
+                (
+                    "lidar_detection/vehicle_detection",
+                    1,
+                    "ego pose interpolation unavailable",
+                )
+            )
+        _reject_unattributed_diagnostic_levels(
+            STAGE_B_DIAGNOSTIC_TOPIC,
+            stage_b,
+            stage_b_allowed,
+            (),
+            reasons,
+        )
+
+    if pipeline == "stage-c":
+        stage_c = snapshots.get(STAGE_C_DIAGNOSTIC_TOPIC)
+        if stage_c is not None:
+            _reject_unattributed_diagnostic_levels(
+                STAGE_C_DIAGNOSTIC_TOPIC,
+                stage_c,
+                set(),
+                (),
+                reasons,
+            )
+
+    if stage_a_header_stamp_ns is not None:
+        for downstream_topic in required_topics[1:]:
+            downstream = snapshots.get(downstream_topic)
+            if (
+                downstream is not None
+                and downstream.header_stamp_ns != stage_a_header_stamp_ns
+            ):
+                reasons.append(
+                    f"{downstream_topic} header stamp "
+                    f"{downstream.header_stamp_ns} does not equal Stage A "
+                    f"{stage_a_header_stamp_ns}"
+                )
+
+    all_reasons = reasons + strict_reasons
+    strict_closed = not all_reasons
+    source_limited_complete = not reasons and bool(strict_reasons)
+    classification = (
+        "PASS"
+        if strict_closed
+        else (
+            "SOURCE_LIMITED_COMPLETE"
+            if source_limited_complete
+            else "INCOMPLETE"
+        )
+    )
+    source_audit_required = source_limited_complete
+    return {
+        "closed": strict_closed,
+        "source_limited_complete": source_limited_complete,
+        "completion_classification": classification,
+        "pipeline": pipeline,
+        "expected_frames_lower_bound": expected_frames_lower_bound,
+        "observed_synchronized_frames": observed_synchronized_frames,
+        "source_limited": source_limited_complete,
+        "input_limited": bool(strict_reasons),
+        "input_limited_details": input_limited_details,
+        "source_attribution_verified": False,
+        "source_audit_required": source_audit_required,
+        "source_audit_status": (
+            "EXTERNAL_RAW_MCAP_CORRELATION_REQUIRED"
+            if source_audit_required
+            else "NOT_REQUIRED"
+        ),
+        "source_skew_drops_by_sensor": source_skew_drops_by_sensor,
+        "reasons": all_reasons,
+        "blocking_reasons": reasons,
+        "strict_reasons": strict_reasons,
+        "baseline": baseline.document(),
+        "counter_deltas": counter_deltas,
+        "stage_a_finalization": stage_a_finalization.document(),
+        "stage_b_finalization": stage_b_finalization.document(),
+        "stage_b_finalizer_counter_deltas": stage_b_finalizer_deltas,
+        "diagnostics": document,
+    }
+
+
+def _wait_for_pipeline_closure(
+    controller: ReplayController,
+    pipeline: str,
+    expected_frames_lower_bound: int,
+    baseline: PipelineDiagnosticBaseline,
+    *,
+    timeout_s: float = PIPELINE_CLOSURE_TIMEOUT_S,
+    stability_s: float = PIPELINE_CLOSURE_STABILITY_S,
+    monotonic: Callable[[], float] = time.monotonic,
+    spin_once: Callable[..., None] = rclpy.spin_once,
+    finalize_once: Callable[
+        [ReplayController], StageAFinalizationResult
+    ] | None = None,
+    finalize_stage_b_once: Callable[
+        [ReplayController], StageBFinalizationResult
+    ] | None = None,
+) -> dict[str, Any]:
+    """Close Stage A, then Stage B, then verify fresh B/C diagnostics."""
+
+    if not math.isfinite(timeout_s) or timeout_s <= 0.0:
+        raise ValueError("pipeline closure timeout must be finite and positive")
+    if not math.isfinite(stability_s) or stability_s < 0.0:
+        raise ValueError(
+            "pipeline closure stability duration must be finite and non-negative"
+        )
+    deadline = monotonic() + timeout_s
+    stable_since: float | None = None
+    stable_signature: str | None = None
+    last: dict[str, Any] | None = None
+    while True:
+        stage_a_finalization = (
+            controller.poll_stage_a_finalization()
+            if finalize_once is None
+            else finalize_once(controller)
+        )
+        controller.latest_stage_a_finalization = stage_a_finalization
+        stage_a_snapshot = stage_a_finalization.snapshot
+        stage_a_closed = (
+            stage_a_finalization.success
+            and isinstance(stage_a_snapshot, Mapping)
+            and stage_a_snapshot.get("quiet") is True
+            and stage_a_snapshot.get("closed") is True
+        )
+        if stage_a_closed:
+            stage_b_finalization = (
+                controller.poll_stage_b_finalization()
+                if finalize_stage_b_once is None
+                else finalize_stage_b_once(controller)
+            )
+        else:
+            stage_b_finalization = StageBFinalizationResult(
+                success=False,
+                snapshot=None,
+                error="waiting for Stage A finalizer to close first",
+            )
+        controller.latest_stage_b_finalization = stage_b_finalization
+        now = monotonic()
+        last = _pipeline_closure_evaluation(
+            controller,
+            pipeline,
+            expected_frames_lower_bound,
+            baseline,
+            stage_a_finalization,
+            stage_b_finalization,
+        )
+        signature = json.dumps(
+            {
+                "diagnostics": last["diagnostics"],
+                "stage_a_finalization": last["stage_a_finalization"],
+                "stage_b_finalization": last["stage_b_finalization"],
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        if last["closed"] or last["source_limited_complete"]:
+            if signature != stable_signature:
+                stable_signature = signature
+                stable_since = now
+            elif (
+                stable_since is not None
+                and now - stable_since >= stability_s
+            ):
+                return last
+        else:
+            stable_signature = None
+            stable_since = None
+
+        if now >= deadline:
+            raise TimeoutError(
+                f"{pipeline} pipeline did not close within {timeout_s:.3f}s; "
+                "last_snapshot="
+                + json.dumps(last, sort_keys=True, separators=(",", ":"))
+            )
+        spin_once(
+            controller,
+            timeout_sec=min(
+                PIPELINE_CLOSURE_SPIN_S,
+                max(0.0, deadline - now),
+            ),
+        )
 
 
 def _endpoint_fqn(endpoint: object) -> str:
@@ -800,7 +2234,11 @@ def _start_decoded_player(
     log_path: Path,
     environment: dict[str, str],
     replay_rate: float = 1.0,
+    read_ahead_queue_size: int = DEFAULT_DECODED_READ_AHEAD_QUEUE_SIZE,
 ) -> ManagedProcess:
+    read_ahead_queue_size = _validated_decoded_read_ahead_queue_size(
+        read_ahead_queue_size
+    )
     command = [
         "ros2",
         "bag",
@@ -809,7 +2247,7 @@ def _start_decoded_player(
         str(decoded_bag),
         "mcap",
         "--read-ahead-queue-size",
-        "60",
+        str(read_ahead_queue_size),
         "--rate",
         f"{replay_rate:.12g}",
         "--start-offset",
@@ -1245,6 +2683,13 @@ def _capture_report(
     minimum_ground_pair_distance_m_override = getattr(
         arguments, "minimum_ground_pair_distance_m_override", None
     )
+    decoded_read_ahead_queue_size = _validated_decoded_read_ahead_queue_size(
+        getattr(
+            arguments,
+            "decoded_read_ahead_queue_size",
+            DEFAULT_DECODED_READ_AHEAD_QUEUE_SIZE,
+        )
+    )
     stage_a_parameter_overrides = (
         {}
         if minimum_ground_pair_distance_m_override is None
@@ -1282,6 +2727,11 @@ def _capture_report(
             "vehicle_detection_config": dict(vehicle_detection_config),
             "target_tracking_config": dict(target_tracking_config),
             "stage_a_parameter_overrides": stage_a_parameter_overrides,
+            "decoded_read_ahead_queue_size": decoded_read_ahead_queue_size,
+            "decoded_read_ahead_queue_contract": (
+                "exact ros2 bag play --read-ahead-queue-size used by every "
+                "clock-less decoded three-LiDAR player window"
+            ),
             "runtime_package": dict(runtime_package),
             "launch_command": list(
                 _pipeline_launch_command(
@@ -1354,6 +2804,20 @@ def _capture_report(
                 + " publisher/subscriber edge remain visible while both "
                 "players are paused before volatile PointCloud2 release"
             ),
+            "pipeline_closure_stability_s": PIPELINE_CLOSURE_STABILITY_S,
+            "pipeline_closure_timeout_s": PIPELINE_CLOSURE_TIMEOUT_S,
+            "stage_a_finalize_service": STAGE_A_FINALIZE_SERVICE,
+            "pipeline_closure_contract": (
+                "each window requires fresh A/B"
+                + ("/C" if pipeline == "stage-c" else "")
+                + " diagnostic generations; the idempotent Stage A finalizer "
+                "must report a quiet, flushed, drained JSON snapshot; its "
+                "per-window input, skew, synchronization, and processing "
+                "counters must close with no non-source drops/errors; "
+                "downstream frame deltas must equal the observed synchronized "
+                "delta and final header stamps must exactly match before "
+                "normal SIGINT"
+            ),
             "recorder_cache_size_bytes": RECORDER_CACHE_SIZE_BYTES,
             "recorder_cache_contract": (
                 "large enough to avoid a mid-window rosbag2 cache flush; "
@@ -1416,7 +2880,7 @@ def _write_json_atomic(path: Path, document: Mapping[str, Any]) -> None:
 
 def _verify_result_counts(
     output: Path,
-    expected_frames: int,
+    observed_frames: int,
     output_topics: Sequence[str] = OUTPUT_TOPICS,
     expected_epoch_resets: int = 0,
 ) -> dict[str, int]:
@@ -1440,7 +2904,7 @@ def _verify_result_counts(
         topic: counts.get(topic)
         for topic in output_topics
         if counts.get(topic)
-        != expected_frames
+        != observed_frames
         + (
             expected_epoch_resets
             if topic in EPOCH_CLEANUP_TOPICS
@@ -1589,6 +3053,15 @@ def argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--decoded-read-ahead-queue-size",
+        type=parse_positive_int,
+        default=DEFAULT_DECODED_READ_AHEAD_QUEUE_SIZE,
+        help=(
+            "serialized-message prefetch queue passed to each decoded rosbag2 "
+            "player; larger queues reduce giant-MCAP scheduling starvation"
+        ),
+    )
+    parser.add_argument(
         "--decoded-head-start-wall-s",
         type=parse_non_negative_finite_float,
         default=0.0,
@@ -1670,6 +3143,13 @@ def run(
     )
     if not math.isfinite(active_replay_rate) or active_replay_rate <= 0.0:
         raise ValueError("active replay rate must be finite and positive")
+    decoded_read_ahead_queue_size = _validated_decoded_read_ahead_queue_size(
+        getattr(
+            arguments,
+            "decoded_read_ahead_queue_size",
+            DEFAULT_DECODED_READ_AHEAD_QUEUE_SIZE,
+        )
+    )
     decoded_head_start_wall_s = float(
         getattr(arguments, "decoded_head_start_wall_s", 0.0)
     )
@@ -1745,7 +3225,7 @@ def run(
     launch: ManagedProcess | None = None
 
     rclpy.init(args=[])
-    controller = ReplayController()
+    controller = ReplayController(pipeline)
     try:
         critical_names = {
             "/stage_b_raw_player",
@@ -1796,7 +3276,10 @@ def run(
             )
 
         recorder_log = log_directory / "record.log"
-        expected_frames = 0
+        metadata_frame_lower_bound = 0
+        observed_frames = 0
+        source_limited_windows: list[dict[str, Any]] = []
+        window_closure_summaries: list[dict[str, Any]] = []
         for index, window in enumerate(replay_plan.windows):
             accepted_before = _text_count(
                 launch_log, "Accepted paired track model stamp"
@@ -1876,7 +3359,8 @@ def run(
                 qos_path,
                 log_directory / f"decoded_{index:02d}.log",
                 environment,
-                active_replay_rate,
+                replay_rate=active_replay_rate,
+                read_ahead_queue_size=decoded_read_ahead_queue_size,
             )
             children.append(decoded)
             # Waiting for its resume service proves that the clock-less decoded
@@ -1896,6 +3380,18 @@ def run(
                     f"/clock must have exactly one publisher, got "
                     f"{len(publishers)}"
                 )
+            # Snapshot cumulative authoritative counters before releasing the
+            # new LiDAR epoch. An early finalizer poll is intentionally
+            # side-effect free when its one-second quiet condition is unmet.
+            controller.latest_stage_a_finalization = (
+                controller.poll_stage_a_finalization()
+            )
+            controller.latest_stage_b_finalization = (
+                controller.poll_stage_b_finalization()
+            )
+            diagnostic_baseline = _capture_pipeline_diagnostic_baseline(
+                controller, pipeline
+            )
             if decoded_head_start_wall_s > 0.0:
                 future = decoded_resume.call_async(Resume.Request())
                 rclpy.spin_until_future_complete(
@@ -1928,19 +3424,91 @@ def run(
                 raise RuntimeError(
                     f"player failed: raw={raw_code}, decoded={decoded_code}"
                 )
-            expected_frames += window.expected_frames
+            closure = _wait_for_pipeline_closure(
+                controller,
+                pipeline,
+                window.expected_frames,
+                diagnostic_baseline,
+            )
+            observed_window_frames = closure["observed_synchronized_frames"]
+            if not isinstance(observed_window_frames, int):
+                raise RuntimeError(
+                    "closed pipeline returned no observed synchronized count"
+                )
+            metadata_frame_lower_bound += window.expected_frames
+            observed_frames += observed_window_frames
+            window_summary = {
+                "window_index": index,
+                "metadata_frame_lower_bound": window.expected_frames,
+                "observed_synchronized_frames": observed_window_frames,
+                "strict_closed": closure["closed"],
+                "source_limited_complete": closure[
+                    "source_limited_complete"
+                ],
+                "completion_classification": closure[
+                    "completion_classification"
+                ],
+                "source_limited": closure["source_limited"],
+                "input_limited_details": closure[
+                    "input_limited_details"
+                ],
+                "source_attribution_verified": closure[
+                    "source_attribution_verified"
+                ],
+                "source_audit_required": closure[
+                    "source_audit_required"
+                ],
+                "source_audit_status": closure["source_audit_status"],
+                "source_skew_drops_by_sensor": closure[
+                    "source_skew_drops_by_sensor"
+                ],
+            }
+            window_closure_summaries.append(window_summary)
+            if closure["source_limited"]:
+                source_limited_windows.append(window_summary)
+
+        setattr(
+            arguments,
+            "pipeline_window_closures",
+            window_closure_summaries,
+        )
+        completion_classification = (
+            "SOURCE_LIMITED_COMPLETE"
+            if source_limited_windows
+            else "PASS"
+        )
+        setattr(
+            arguments,
+            "pipeline_completion_classification",
+            completion_classification,
+        )
 
         if live_only:
             launch.interrupt()
-            return {"expected_semantic_frames": expected_frames}
+            return {
+                "metadata_frame_lower_bound": metadata_frame_lower_bound,
+                "observed_semantic_frames": observed_frames,
+                "completion_classification": completion_classification,
+                "strict_accepted": not source_limited_windows,
+                "source_limited_complete": bool(source_limited_windows),
+                "source_limited": bool(source_limited_windows),
+                "source_attribution_verified": False,
+                "source_audit_required": bool(source_limited_windows),
+                "source_audit_status": (
+                    "EXTERNAL_RAW_MCAP_CORRELATION_REQUIRED"
+                    if source_limited_windows
+                    else "NOT_REQUIRED"
+                ),
+                "source_limited_windows": source_limited_windows,
+                "window_closures": window_closure_summaries,
+            }
         if recorder is None or output is None:
             raise RuntimeError("no recorder was started")
-        time.sleep(1.0)
         recorder.interrupt()
         launch.interrupt()
         counts = _verify_result_counts(
             output,
-            expected_frames,
+            observed_frames,
             output_topics,
             expected_epoch_resets,
         )
@@ -2109,9 +3677,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "completed": True,
                     "mode": "live_only",
                     "result_bag_created": False,
-                    "expected_semantic_frames": counts[
-                        "expected_semantic_frames"
+                    "metadata_frame_lower_bound": counts[
+                        "metadata_frame_lower_bound"
                     ],
+                    "observed_semantic_frames": counts[
+                        "observed_semantic_frames"
+                    ],
+                    "completion_classification": counts[
+                        "completion_classification"
+                    ],
+                    "strict_accepted": counts["strict_accepted"],
+                    "source_limited_complete": counts[
+                        "source_limited_complete"
+                    ],
+                    "source_limited": counts["source_limited"],
+                    "source_attribution_verified": counts[
+                        "source_attribution_verified"
+                    ],
+                    "source_audit_required": counts[
+                        "source_audit_required"
+                    ],
+                    "source_audit_status": counts[
+                        "source_audit_status"
+                    ],
+                    "source_limited_windows": counts[
+                        "source_limited_windows"
+                    ],
+                    "window_closures": counts["window_closures"],
                     "log_directory": str(
                         arguments.log_directory.resolve()
                     ),
@@ -2121,11 +3713,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     if report is not None:
+        completion_classification = getattr(
+            arguments, "pipeline_completion_classification", "PASS"
+        )
         successful_capture = {
             "execution_status": "CAPTURE_COMPLETE",
             "capture_completed": True,
-            "accepted": True,
+            "accepted": completion_classification == "PASS",
+            "completion_classification": completion_classification,
+            "source_limited_complete": (
+                completion_classification == "SOURCE_LIMITED_COMPLETE"
+            ),
+            "source_attribution_verified": False,
+            "source_audit_required": (
+                completion_classification == "SOURCE_LIMITED_COMPLETE"
+            ),
+            "source_audit_status": (
+                "EXTERNAL_RAW_MCAP_CORRELATION_REQUIRED"
+                if completion_classification == "SOURCE_LIMITED_COMPLETE"
+                else "NOT_REQUIRED"
+            ),
             "topic_counts": dict(sorted(counts.items())),
+            "window_closures": getattr(
+                arguments, "pipeline_window_closures", []
+            ),
         }
         if arguments.pipeline == "stage-c":
             successful_capture.update(
@@ -2137,7 +3748,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         report.update(successful_capture)
         if arguments.output_report is not None:
             _write_json_atomic(arguments.output_report, report)
-    print(yaml.safe_dump({"accepted": True, "topic_counts": counts}, sort_keys=True))
+    print(
+        yaml.safe_dump(
+            {
+                "accepted": getattr(
+                    arguments,
+                    "pipeline_completion_classification",
+                    "PASS",
+                )
+                == "PASS",
+                "completion_classification": getattr(
+                    arguments,
+                    "pipeline_completion_classification",
+                    "PASS",
+                ),
+                "topic_counts": counts,
+                "window_closures": getattr(
+                    arguments, "pipeline_window_closures", []
+                ),
+            },
+            sort_keys=True,
+        )
+    )
     return 0
 
 

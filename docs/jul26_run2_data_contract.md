@@ -40,7 +40,8 @@ The 60 s probe passed before the full decode:
   0.138601 ms; no pair exceeded the Stage-A 1 ms gate;
 - each topic was monotonic and approximately 10 Hz.
 
-The finalized full decoded bag passed `audit_laguna_assumptions.py`:
+The finalized full decoded bag passed the sampled
+`audit_laguna_assumptions.py` preflight:
 
 - start: `1785088901505710000` ns;
 - duration: `1632596249067` ns;
@@ -52,10 +53,19 @@ The finalized full decoded bag passed `audit_laguna_assumptions.py`:
   map hash: PASS;
 - Stage-A input gate and Stage-B-and-later map gate: PASS.
 
+That sampled preflight is not the exact full-window synchronization verdict.
+The later exhaustive MCAP-index audit found five real timestamp excursions
+outside the 1 ms Stage A gate at per-topic indices
+`2703, 2704, 3109, 3752, 3753`; the sample had not selected those frames. In
+the formal overlap window (`88.8:1534.9`) each topic contributes `15,349`
+source frames and the fixed synchronizer produces exactly `15,344` sets. See
+[`stage_a_full_online_replay_acceptance_20260803.md`](stage_a_full_online_replay_acceptance_20260803.md)
+for the exhaustive audit, raw-odom correlation, and full online replay result.
+
 The decoder emitted packet-sequence/parse warnings also seen in the earlier
 Jul26 workflow.  They are not used as proof of success; the finalized MCAP,
-equal counts, monotonic timing, schema audit, and synchronization audit above
-are the acceptance evidence.
+equal counts, monotonic timing, schema audit, exhaustive synchronization audit,
+and full online accounting are the acceptance evidence.
 
 ## Correspondence result
 

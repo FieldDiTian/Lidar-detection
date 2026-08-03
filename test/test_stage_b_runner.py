@@ -17,14 +17,20 @@ from scripts.run_stage_b_windows import (
     BagTopicSummary,
     EPOCH_CLEANUP_TOPICS,
     OUTPUT_TOPICS,
+    PipelineDiagnosticBaseline,
+    PipelineDiagnosticSnapshot,
     RAW_TOPICS,
     REVIEW_RAW_TOPICS,
     STAGE_C_OUTPUT_TOPICS,
+    StageAFinalizationResult,
+    StageBFinalizationResult,
     Window,
     _build_replay_plan,
+    _capture_pipeline_diagnostic_baseline,
     _capture_report,
     _confirm_decoded_player_resumed,
     _decoded_endpoints_ready,
+    _pipeline_closure_evaluation,
     _pipeline_endpoints_ready,
     _pipeline_launch_command,
     _pipeline_output_topics,
@@ -36,6 +42,7 @@ from scripts.run_stage_b_windows import (
     _target_tracking_config_provenance,
     _vehicle_detection_config_provenance,
     _verify_result_counts,
+    _wait_for_pipeline_closure,
     argument_parser,
     main,
     parse_window,
@@ -346,6 +353,24 @@ def test_result_accounting_requires_every_output_topic(
         _verify_result_counts(output, 160)
 
 
+def test_result_accounting_uses_observed_extra_frame_count(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "result"
+    output.mkdir()
+    import yaml
+
+    (output / "metadata.yaml").write_text(
+        yaml.safe_dump(_metadata(3001)), encoding="utf-8"
+    )
+
+    counts = _verify_result_counts(output, 3001)
+
+    assert all(counts[topic] == 3001 for topic in OUTPUT_TOPICS)
+    with pytest.raises(RuntimeError, match="topic accounting"):
+        _verify_result_counts(output, 3000)
+
+
 class _LostReply:
     def done(self) -> bool:
         return False
@@ -482,6 +507,9 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
     assert arguments.output_report is None
     assert arguments.log_directory is None
     assert arguments.active_replay_rate == 1.0
+    assert arguments.decoded_read_ahead_queue_size == (
+        runner.DEFAULT_DECODED_READ_AHEAD_QUEUE_SIZE
+    )
     assert arguments.decoded_head_start_wall_s == 0.0
     assert arguments.expected_epoch_resets == 0
     assert arguments.live_only is False
@@ -513,6 +541,46 @@ def test_active_replay_rate_rejects_non_positive_or_non_finite(
                 "--window",
                 "214:12",
                 "--active-replay-rate",
+                value,
+            ]
+        )
+
+
+def test_decoded_read_ahead_queue_size_accepts_override() -> None:
+    arguments = argument_parser().parse_args(
+        [
+            "--raw-bag",
+            "raw",
+            "--decoded-bag",
+            "decoded",
+            "--output",
+            "output",
+            "--window",
+            "214:12",
+            "--decoded-read-ahead-queue-size",
+            "2048",
+        ]
+    )
+
+    assert arguments.decoded_read_ahead_queue_size == 2048
+
+
+@pytest.mark.parametrize("value", ("0", "-1", "1.0", "+1", "nan", "bad"))
+def test_decoded_read_ahead_queue_size_rejects_non_positive_or_non_integer(
+    value: str,
+) -> None:
+    with pytest.raises(SystemExit):
+        argument_parser().parse_args(
+            [
+                "--raw-bag",
+                "raw",
+                "--decoded-bag",
+                "decoded",
+                "--output",
+                "output",
+                "--window",
+                "214:12",
+                "--decoded-read-ahead-queue-size",
                 value,
             ]
         )
@@ -636,6 +704,31 @@ def test_decoded_player_uses_explicit_active_replay_rate(
     command = captured["command"]
     rate_index = command.index("--rate")
     assert command[rate_index + 1] == "0.05"
+
+
+def test_decoded_player_command_uses_read_ahead_queue_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = {}
+
+    class FakeManagedProcess:
+        def __init__(self, command, log_path, environment):
+            captured["command"] = tuple(command)
+
+    monkeypatch.setattr(runner, "ManagedProcess", FakeManagedProcess)
+    window = _run1_plan(parse_window("214:1")).windows[0]
+    runner._start_decoded_player(
+        window,
+        tmp_path / "decoded",
+        tmp_path / "qos.yaml",
+        tmp_path / "decoded.log",
+        {"ROS_DOMAIN_ID": "181"},
+        read_ahead_queue_size=2048,
+    )
+
+    command = captured["command"]
+    queue_index = command.index("--read-ahead-queue-size")
+    assert command[queue_index + 1] == "2048"
 
 
 def test_default_rate_does_not_require_raw_player_set_rate_service() -> None:
@@ -816,6 +909,1045 @@ def test_live_only_cli_needs_no_result_bag_path() -> None:
     assert arguments.log_directory == Path("/tmp/laguna-live-test")
     assert arguments.live_only is True
     assert arguments.include_review_topics is True
+
+
+def _closure_snapshots(
+    *,
+    generation: int = 1,
+    received: int = 3001,
+    front_queue: int = 0,
+    left_queue: int = 0,
+    right_queue: int = 0,
+    skew_drops: int = 0,
+    overflow_drops: int = 0,
+    frame_mismatches: int = 0,
+    processing_queue: int = 0,
+    synchronized: int | None = None,
+    processed: int | None = None,
+    published: int | None = None,
+    processing_drops: int = 0,
+    stage_a_processing_errors: int = 0,
+    motion_drops: int = 0,
+    stage_a_odom_timeouts: int = 0,
+    stage_b_input: int | None = None,
+    stage_b_processed: int | None = None,
+    stage_b_output: int | None = None,
+    stage_b_no_pose: int = 0,
+    stage_b_no_track: int = 0,
+    stage_b_stale_track: int = 0,
+    stage_b_outside_track: int = 0,
+    stage_b_pending: int = 0,
+    stage_b_frame_errors: int = 0,
+    stage_b_processing_errors: int = 0,
+    stage_b_odom_frame_errors: int = 0,
+    stage_b_odom_timeouts: int = 0,
+    stage_b_overflows: int = 0,
+    stage_b_epoch_discards: int = 0,
+    stage_b_epoch_finalized: int = 0,
+    stage_c_input: int | None = None,
+    stage_c_valid: int | None = None,
+    stage_c_output: int | None = None,
+    stage_c_adapter_errors: int = 0,
+    stage_c_processing_errors: int = 0,
+    stage_c_ui_errors: int = 0,
+    stage_a_stamp_ns: int = 1_000,
+    stage_b_stamp_ns: int = 1_000,
+    stage_c_stamp_ns: int = 1_000,
+    stage_a_level: int = 0,
+    stage_a_message: str = "three-LiDAR set segmented",
+    stage_b_level: int = 0,
+    stage_b_message: str = "processed",
+    stage_c_level: int = 0,
+    stage_c_message: str = "processed",
+) -> dict[str, PipelineDiagnosticSnapshot]:
+    if synchronized is None:
+        synchronized = received
+    if processed is None:
+        processed = synchronized
+    if published is None:
+        published = processed
+    if stage_b_input is None:
+        stage_b_input = synchronized
+    if stage_b_processed is None:
+        stage_b_processed = synchronized
+    if stage_b_output is None:
+        stage_b_output = synchronized
+    if stage_c_input is None:
+        stage_c_input = synchronized
+    if stage_c_valid is None:
+        stage_c_valid = synchronized
+    if stage_c_output is None:
+        stage_c_output = synchronized
+    stage_a = PipelineDiagnosticSnapshot(
+        header_stamp_ns=stage_a_stamp_ns,
+        status_names=("lidar_detection/point_cloud_segmentation",),
+        status_levels=(stage_a_level,),
+        status_messages=(stage_a_message,),
+        generation=generation,
+        values={
+            "front.received_messages": str(received),
+            "left.received_messages": str(received),
+            "right.received_messages": str(received),
+            "front.frame_mismatches": str(frame_mismatches),
+            "left.frame_mismatches": str(frame_mismatches),
+            "right.frame_mismatches": str(frame_mismatches),
+            "front.sync_queue_depth": str(front_queue),
+            "left.sync_queue_depth": str(left_queue),
+            "right.sync_queue_depth": str(right_queue),
+            "front.sync_queue_overflow_drops": str(overflow_drops),
+            "left.sync_queue_overflow_drops": str(overflow_drops),
+            "right.sync_queue_overflow_drops": str(overflow_drops),
+            "front.sync_skew_drops": str(skew_drops),
+            "left.sync_skew_drops": str(skew_drops),
+            "right.sync_skew_drops": str(skew_drops),
+            "processing_queue_depth": str(processing_queue),
+            "synchronized_sets": str(synchronized),
+            "processed_sets": str(processed),
+            "published_output_sets": str(published),
+            "processing_queue_drops": str(processing_drops),
+            "processing_errors": str(stage_a_processing_errors),
+            "motion_compensation_dropped_sets": str(motion_drops),
+            "odometry_wait_timeouts": str(stage_a_odom_timeouts),
+        },
+    )
+    return {
+        runner.STAGE_A_DIAGNOSTIC_TOPIC: stage_a,
+        runner.STAGE_B_DIAGNOSTIC_TOPIC: PipelineDiagnosticSnapshot(
+            header_stamp_ns=stage_b_stamp_ns,
+            status_names=("lidar_detection/vehicle_detection",),
+            status_levels=(stage_b_level,),
+            status_messages=(stage_b_message,),
+            generation=generation,
+            values={
+                "input_clouds": str(stage_b_input),
+                "processed_frames": str(stage_b_processed),
+                "output_frames": str(stage_b_output),
+                "no_pose_frames": str(stage_b_no_pose),
+                "no_track_frames": str(stage_b_no_track),
+                "stale_track_frames": str(stage_b_stale_track),
+                "ego_outside_track_frames": str(stage_b_outside_track),
+                "pending_cloud_depth": str(stage_b_pending),
+                "frame_errors": str(stage_b_frame_errors),
+                "processing_errors": str(stage_b_processing_errors),
+                "odometry_frame_errors": str(stage_b_odom_frame_errors),
+                "odometry_wait_timeouts": str(stage_b_odom_timeouts),
+                "pending_cloud_overflows": str(stage_b_overflows),
+                "pending_clouds_discarded_on_epoch_reset": str(
+                    stage_b_epoch_discards
+                ),
+                "pending_clouds_finalized_on_epoch_reset": str(
+                    stage_b_epoch_finalized
+                ),
+            },
+        ),
+        runner.STAGE_C_DIAGNOSTIC_TOPIC: PipelineDiagnosticSnapshot(
+            header_stamp_ns=stage_c_stamp_ns,
+            status_names=("lidar_detection/target_tracking",),
+            status_levels=(stage_c_level,),
+            status_messages=(stage_c_message,),
+            generation=generation,
+            values={
+                "input_frames": str(stage_c_input),
+                "valid_frames": str(stage_c_valid),
+                "output_frames": str(stage_c_output),
+                "adapter_errors": str(stage_c_adapter_errors),
+                "processing_errors": str(stage_c_processing_errors),
+                "ui_selection_errors": str(stage_c_ui_errors),
+            },
+        ),
+    }
+
+
+def _closure_baseline(
+    pipeline: str = "stage-c",
+    snapshots: dict[str, PipelineDiagnosticSnapshot] | None = None,
+    finalization: StageAFinalizationResult | None = None,
+    stage_b_finalization: StageBFinalizationResult | None = None,
+) -> PipelineDiagnosticBaseline:
+    if snapshots and finalization is None:
+        finalization = _stage_a_finalization(snapshots)
+    if snapshots and stage_b_finalization is None:
+        stage_b_finalization = _stage_b_finalization(snapshots)
+    controller = SimpleNamespace(
+        pipeline_diagnostics=snapshots or {},
+        latest_stage_a_finalization=finalization,
+        latest_stage_b_finalization=stage_b_finalization,
+    )
+    return _capture_pipeline_diagnostic_baseline(controller, pipeline)
+
+
+def _stage_a_finalization(
+    snapshots: dict[str, PipelineDiagnosticSnapshot],
+    *,
+    success: bool = True,
+    quiet: bool = True,
+    closed: bool = True,
+    active_callbacks: int = 0,
+    processing_active: int = 0,
+) -> StageAFinalizationResult:
+    stage_a = snapshots[runner.STAGE_A_DIAGNOSTIC_TOPIC]
+    values = stage_a.values
+    received = {
+        sensor: int(values[f"{sensor}.received_messages"])
+        for sensor in ("front", "left", "right")
+    }
+    callback_count = sum(received.values())
+    snapshot = {
+        "schema_version": 1,
+        "service": "/laguna_segmentation/finalize_replay_window",
+        "quiet": quiet,
+        "quiet_required_ms": 1000,
+        "closed": closed,
+        "receive_callbacks": {
+            "active": active_callbacks,
+            "started": callback_count,
+            "completed": callback_count - active_callbacks,
+        },
+        "received": received,
+        "sync_skew_drops": {
+            sensor: int(values[f"{sensor}.sync_skew_drops"])
+            for sensor in ("front", "left", "right")
+        },
+        "sync_queue_overflow_drops": {
+            sensor: int(values[f"{sensor}.sync_queue_overflow_drops"])
+            for sensor in ("front", "left", "right")
+        },
+        "frame_mismatches": {
+            sensor: int(values[f"{sensor}.frame_mismatches"])
+            for sensor in ("front", "left", "right")
+        },
+        "sync_queue_depths": {
+            sensor: int(values[f"{sensor}.sync_queue_depth"])
+            for sensor in ("front", "left", "right")
+        },
+        "eof_flush": {
+            "events": 0,
+            "flushed_unmatched": {
+                "front": 0,
+                "left": 0,
+                "right": 0,
+            },
+        },
+        "synchronized_sets": int(values["synchronized_sets"]),
+        "processed_sets": int(values["processed_sets"]),
+        "published_output_sets": int(values["published_output_sets"]),
+        "processing_errors": int(values["processing_errors"]),
+        "processing_queue": {
+            "depth": int(values["processing_queue_depth"]),
+            "active_sets": processing_active,
+            "drops": int(values["processing_queue_drops"]),
+        },
+        "motion_compensation_dropped_sets": int(
+            values["motion_compensation_dropped_sets"]
+        ),
+        "odometry_wait_timeouts": int(values["odometry_wait_timeouts"]),
+        "last_output_header_stamp_ns": stage_a.header_stamp_ns,
+    }
+    return StageAFinalizationResult(success=success, snapshot=snapshot)
+
+
+def _stage_b_finalization(
+    snapshots: dict[str, PipelineDiagnosticSnapshot],
+    *,
+    success: bool = True,
+    quiet: bool = True,
+    closed: bool = True,
+    pending_before: int = 0,
+    pending_after: int = 0,
+    forced_without_pose: int = 0,
+) -> StageBFinalizationResult:
+    values = snapshots[runner.STAGE_B_DIAGNOSTIC_TOPIC].values
+    snapshot = {
+        "schema_version": 1,
+        "service": "/laguna_vehicle_detection/finalize_replay_window",
+        "success": success,
+        "quiet": quiet,
+        "quiet_required_ms": 1000,
+        "closed": closed,
+        "pending_before": pending_before,
+        "pending_after": pending_after,
+        "forced_without_pose": forced_without_pose,
+        "input_clouds": int(values["input_clouds"]),
+        "processed_frames": int(values["processed_frames"]),
+        "no_pose_frames": int(values["no_pose_frames"]),
+        "output_frames": int(values["output_frames"]),
+    }
+    return StageBFinalizationResult(success=success, snapshot=snapshot)
+
+
+def _evaluate_closure(
+    controller,
+    pipeline: str,
+    expected_frames_lower_bound: int,
+    baseline: PipelineDiagnosticBaseline,
+    finalization: StageAFinalizationResult | None = None,
+    stage_b_finalization: StageBFinalizationResult | None = None,
+) -> dict:
+    if finalization is None:
+        finalization = _stage_a_finalization(
+            controller.pipeline_diagnostics
+        )
+    if stage_b_finalization is None:
+        stage_b_finalization = _stage_b_finalization(
+            controller.pipeline_diagnostics
+        )
+    return _pipeline_closure_evaluation(
+        controller,
+        pipeline,
+        expected_frames_lower_bound,
+        baseline,
+        finalization,
+        stage_b_finalization,
+    )
+
+
+def _finalize_once_for_test(controller) -> StageAFinalizationResult:
+    return _stage_a_finalization(controller.pipeline_diagnostics)
+
+
+def _finalize_stage_b_once_for_test(controller) -> StageBFinalizationResult:
+    return _stage_b_finalization(controller.pipeline_diagnostics)
+
+
+class _ClosureClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.spins = 0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def spin_once(self, controller, *, timeout_sec: float) -> None:
+        del controller
+        self.spins += 1
+        self.now += timeout_sec
+
+
+def test_pipeline_diagnostic_qos_is_nonblocking_latest_only() -> None:
+    qos = runner._pipeline_diagnostic_qos()
+
+    assert qos.history == runner.QoSHistoryPolicy.KEEP_LAST
+    assert qos.depth == 1
+    assert qos.reliability == runner.QoSReliabilityPolicy.BEST_EFFORT
+    assert qos.durability == runner.QoSDurabilityPolicy.VOLATILE
+
+
+@pytest.mark.parametrize(
+    ("wire_value", "expected"),
+    ((0, 0), (1, 1), (b"\x01", 1), (bytearray(b"\x02"), 2)),
+)
+def test_diagnostic_level_accepts_jazzy_uint8_representations(
+    wire_value: object, expected: int
+) -> None:
+    assert runner._diagnostic_level_value(wire_value) == expected
+
+
+@pytest.mark.parametrize("wire_value", (b"", b"\x00\x01", -1, 256, True))
+def test_diagnostic_level_rejects_non_uint8_values(wire_value: object) -> None:
+    with pytest.raises(ValueError):
+        runner._diagnostic_level_value(wire_value)
+
+
+def test_pipeline_closure_accepts_stable_lower_bound_and_extra_frame() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(received=3001)
+    )
+    clock = _ClosureClock()
+
+    closure = _wait_for_pipeline_closure(
+        controller,
+        "stage-c",
+        3000,
+        _closure_baseline("stage-c"),
+        timeout_s=1.0,
+        stability_s=0.1,
+        monotonic=clock.monotonic,
+        spin_once=clock.spin_once,
+        finalize_once=_finalize_once_for_test,
+        finalize_stage_b_once=_finalize_stage_b_once_for_test,
+    )
+
+    assert closure["closed"] is True
+    assert closure["source_limited_complete"] is False
+    assert closure["completion_classification"] == "PASS"
+    assert closure["strict_reasons"] == []
+    assert closure["blocking_reasons"] == []
+    assert closure["expected_frames_lower_bound"] == 3000
+    assert closure["observed_synchronized_frames"] == 3001
+    assert closure["source_limited"] is False
+    assert clock.now >= 0.1
+    assert clock.spins >= 2
+
+
+def test_pipeline_closure_stability_includes_finalizer_snapshot() -> None:
+    snapshots = _closure_snapshots(received=3001)
+    controller = SimpleNamespace(pipeline_diagnostics=snapshots)
+    first = _stage_a_finalization(snapshots)
+    changed_document = json.loads(json.dumps(first.snapshot))
+    changed_document["eof_flush"]["events"] = 1
+    changed = StageAFinalizationResult(
+        success=True,
+        snapshot=changed_document,
+    )
+    calls = 0
+
+    def finalize_once(unused_controller) -> StageAFinalizationResult:
+        nonlocal calls
+        del unused_controller
+        calls += 1
+        return first if calls == 1 else changed
+
+    clock = _ClosureClock()
+    closure = _wait_for_pipeline_closure(
+        controller,
+        "stage-c",
+        3000,
+        _closure_baseline("stage-c"),
+        timeout_s=1.0,
+        stability_s=0.1,
+        monotonic=clock.monotonic,
+        spin_once=clock.spin_once,
+        finalize_once=finalize_once,
+        finalize_stage_b_once=_finalize_stage_b_once_for_test,
+    )
+
+    assert closure["closed"] is True
+    assert calls >= 4
+    assert clock.now >= 0.15
+
+
+def test_pipeline_closure_polls_stage_b_only_after_stage_a_closes() -> None:
+    snapshots = _closure_snapshots(received=1001)
+    controller = SimpleNamespace(pipeline_diagnostics=snapshots)
+    a_calls = 0
+    b_calls = 0
+
+    def finalize_a(unused_controller) -> StageAFinalizationResult:
+        nonlocal a_calls
+        del unused_controller
+        a_calls += 1
+        if a_calls == 1:
+            return _stage_a_finalization(
+                snapshots, success=False, quiet=False, closed=False
+            )
+        return _stage_a_finalization(snapshots)
+
+    def finalize_b(unused_controller) -> StageBFinalizationResult:
+        nonlocal b_calls
+        del unused_controller
+        assert a_calls >= 2
+        b_calls += 1
+        return _stage_b_finalization(snapshots)
+
+    clock = _ClosureClock()
+    closure = _wait_for_pipeline_closure(
+        controller,
+        "stage-c",
+        1001,
+        _closure_baseline("stage-c"),
+        timeout_s=1.0,
+        stability_s=0.05,
+        monotonic=clock.monotonic,
+        spin_once=clock.spin_once,
+        finalize_once=finalize_a,
+        finalize_stage_b_once=finalize_b,
+    )
+
+    assert closure["completion_classification"] == "PASS"
+    assert a_calls >= 3
+    assert b_calls == a_calls - 1
+
+
+def test_pipeline_closure_rejects_received_count_below_lower_bound() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(received=2999)
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-b", 3000, _closure_baseline("stage-b")
+    )
+
+    assert closure["closed"] is False
+    assert any(
+        "has not reached window lower bound 3000" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_rejects_unaccounted_1001_to_1000_sync_loss() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            received=1001,
+            synchronized=1000,
+            processed=1000,
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 1001, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert any(
+        "received_delta=1001" in item and "synchronized_delta=1000" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_classifies_exact_source_skew_as_input_limited() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            received=1001,
+            synchronized=1000,
+            processed=1000,
+            skew_drops=1,
+            stage_a_level=1,
+            stage_a_message=(
+                "three-LiDAR synchronization dropped input clouds"
+            ),
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 1001, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert closure["source_limited_complete"] is True
+    assert closure["completion_classification"] == "SOURCE_LIMITED_COMPLETE"
+    assert closure["observed_synchronized_frames"] == 1000
+    assert closure["source_limited"] is True
+    assert closure["source_attribution_verified"] is False
+    assert closure["source_audit_required"] is True
+    assert closure["source_audit_status"] == (
+        "EXTERNAL_RAW_MCAP_CORRELATION_REQUIRED"
+    )
+    assert closure["source_skew_drops_by_sensor"] == {
+        "front": 1,
+        "left": 1,
+        "right": 1,
+    }
+
+
+def test_wait_returns_stable_motion_and_no_pose_source_limited_completion() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            received=1001,
+            motion_drops=1,
+            stage_a_odom_timeouts=1,
+            stage_b_processed=1000,
+            stage_b_no_pose=1,
+            stage_b_odom_timeouts=1,
+            stage_b_level=1,
+            stage_b_message="ego pose interpolation unavailable",
+        )
+    )
+    clock = _ClosureClock()
+
+    closure = _wait_for_pipeline_closure(
+        controller,
+        "stage-c",
+        1001,
+        _closure_baseline("stage-c"),
+        timeout_s=1.0,
+        stability_s=0.1,
+        monotonic=clock.monotonic,
+        spin_once=clock.spin_once,
+        finalize_once=_finalize_once_for_test,
+        finalize_stage_b_once=_finalize_stage_b_once_for_test,
+    )
+
+    assert closure["closed"] is False
+    assert closure["source_limited_complete"] is True
+    assert closure["completion_classification"] == "SOURCE_LIMITED_COMPLETE"
+    assert closure["blocking_reasons"] == []
+    assert closure["input_limited_details"] == {
+        "stage_a_sync_skew_drops_by_sensor": {},
+        "stage_a_motion_compensation_dropped_sets": 1,
+        "stage_a_odometry_wait_timeouts": 1,
+        "stage_b_no_pose_frames": 1,
+        "stage_b_odometry_wait_timeouts": 1,
+        "stage_b_forced_without_pose": 0,
+    }
+    assert clock.now < 1.0
+
+
+def test_pipeline_closure_accepts_exact_eof_forced_no_pose_accounting() -> None:
+    snapshots = _closure_snapshots(
+        received=1001,
+        stage_b_processed=1000,
+        stage_b_no_pose=1,
+        stage_b_level=1,
+        stage_b_message="ego pose interpolation unavailable",
+    )
+    controller = SimpleNamespace(pipeline_diagnostics=snapshots)
+
+    closure = _evaluate_closure(
+        controller,
+        "stage-c",
+        1001,
+        _closure_baseline("stage-c"),
+        stage_b_finalization=_stage_b_finalization(
+            snapshots,
+            pending_before=1,
+            forced_without_pose=1,
+        ),
+    )
+
+    assert closure["closed"] is False
+    assert closure["source_limited_complete"] is True
+    assert closure["input_limited_details"][
+        "stage_b_forced_without_pose"
+    ] == 1
+
+
+def test_pipeline_closure_rejects_unmatched_eof_forced_no_pose() -> None:
+    snapshots = _closure_snapshots(
+        received=1001,
+        stage_b_processed=1000,
+        stage_b_no_pose=1,
+    )
+    controller = SimpleNamespace(pipeline_diagnostics=snapshots)
+
+    closure = _evaluate_closure(
+        controller,
+        "stage-c",
+        1001,
+        _closure_baseline("stage-c"),
+        stage_b_finalization=_stage_b_finalization(
+            snapshots,
+            pending_before=2,
+            forced_without_pose=2,
+        ),
+    )
+
+    assert closure["source_limited_complete"] is False
+    assert any(
+        "Stage B odometry-limited accounting is not exact" in reason
+        for reason in closure["blocking_reasons"]
+    )
+
+
+def test_pipeline_closure_rejects_missing_stage_b_no_pose_counter() -> None:
+    snapshots = _closure_snapshots(received=1001)
+    stage_b_finalization = _stage_b_finalization(snapshots)
+    stage_b = snapshots[runner.STAGE_B_DIAGNOSTIC_TOPIC]
+    values = dict(stage_b.values)
+    values.pop("no_pose_frames")
+    snapshots[runner.STAGE_B_DIAGNOSTIC_TOPIC] = replace(
+        stage_b, values=values
+    )
+    controller = SimpleNamespace(pipeline_diagnostics=snapshots)
+
+    closure = _evaluate_closure(
+        controller,
+        "stage-c",
+        1001,
+        _closure_baseline("stage-c"),
+        stage_b_finalization=stage_b_finalization,
+    )
+
+    assert closure["closed"] is False
+    assert closure["source_limited_complete"] is False
+    assert any("missing 'no_pose_frames'" in reason for reason in closure["reasons"])
+
+
+def test_pipeline_closure_rejects_non_source_stage_b_drop() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            received=1001,
+            stage_b_processed=1000,
+            stage_b_no_track=1,
+            stage_b_level=1,
+            stage_b_message="no timestamp-paired track model",
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 1001, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert closure["source_limited_complete"] is False
+    assert any(
+        "Stage B no_track_frames delta must be zero" in reason
+        for reason in closure["blocking_reasons"]
+    )
+
+
+def test_pipeline_closure_rejects_unattributed_warning() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            received=1001,
+            stage_c_level=1,
+            stage_c_message="unexpected degraded state",
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 1001, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert closure["source_limited_complete"] is False
+    assert any(
+        "unattributed non-OK diagnostic" in reason
+        for reason in closure["blocking_reasons"]
+    )
+
+
+def test_pipeline_closure_uses_finalizer_not_stale_stage_a_diagnostic() -> None:
+    current = _closure_snapshots(received=1001)
+    stale_stage_a = _closure_snapshots(received=1000)[
+        runner.STAGE_A_DIAGNOSTIC_TOPIC
+    ]
+    diagnostics = dict(current)
+    diagnostics[runner.STAGE_A_DIAGNOSTIC_TOPIC] = stale_stage_a
+    controller = SimpleNamespace(pipeline_diagnostics=diagnostics)
+
+    closure = _evaluate_closure(
+        controller,
+        "stage-c",
+        1001,
+        _closure_baseline("stage-c"),
+        _stage_a_finalization(current),
+    )
+
+    assert closure["closed"] is True
+    assert closure["observed_synchronized_frames"] == 1001
+
+
+def test_pipeline_closure_rejects_unclosed_finalizer_snapshot() -> None:
+    snapshots = _closure_snapshots(received=1001)
+    controller = SimpleNamespace(pipeline_diagnostics=snapshots)
+    finalization = _stage_a_finalization(
+        snapshots,
+        success=False,
+        quiet=False,
+        closed=False,
+        active_callbacks=1,
+    )
+
+    closure = _evaluate_closure(
+        controller,
+        "stage-c",
+        1001,
+        _closure_baseline("stage-c"),
+        finalization,
+    )
+
+    assert closure["closed"] is False
+    assert any("finalizer is not quiet" in item for item in closure["reasons"])
+    assert any(
+        "receive callbacks are still active" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_rejects_stage_b_and_c_counter_gaps() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            received=1001,
+            stage_b_output=1000,
+            stage_c_valid=1000,
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 1001, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert any(
+        "Stage B output_frames delta 1000" in item
+        for item in closure["reasons"]
+    )
+    assert any(
+        "Stage C valid_frames delta 1000" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_rejects_processed_set_without_published_output() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            received=1001,
+            published=1000,
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 1001, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert closure["counter_deltas"][runner.STAGE_A_DIAGNOSTIC_TOPIC][
+        "published_output_sets"
+    ] == 1000
+    assert any(
+        "synchronized_delta=1001, published_output_delta=1000" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_uses_published_output_window_delta() -> None:
+    previous = _closure_snapshots(
+        generation=1,
+        received=1000,
+        published=999,
+    )
+    current = _closure_snapshots(
+        generation=2,
+        received=2000,
+        published=1999,
+    )
+    controller = SimpleNamespace(pipeline_diagnostics=current)
+
+    closure = _evaluate_closure(
+        controller,
+        "stage-c",
+        1000,
+        _closure_baseline("stage-c", previous),
+    )
+
+    assert closure["closed"] is True
+    assert closure["counter_deltas"][runner.STAGE_A_DIAGNOSTIC_TOPIC][
+        "published_output_sets"
+    ] == 1000
+    assert closure["stage_b_finalizer_counter_deltas"] == {
+        "input_clouds": 1000,
+        "processed_frames": 1000,
+        "no_pose_frames": 0,
+        "output_frames": 1000,
+    }
+
+
+@pytest.mark.parametrize(
+    ("counter_overrides", "reason_fragment"),
+    (
+        (
+            {"processing_drops": 1, "processed": 1000, "published": 1000},
+            "Stage A processing_queue_drops delta must be zero, got 1",
+        ),
+        (
+            {"stage_a_processing_errors": 1},
+            "Stage A processing_errors delta must be zero, got 1",
+        ),
+        (
+            {"stage_a_odom_timeouts": 1},
+            "Stage A odometry-limited accounting is not exact",
+        ),
+        (
+            {"stage_b_frame_errors": 1},
+            "Stage B frame_errors delta must be zero, got 1",
+        ),
+        (
+            {"stage_b_processing_errors": 1},
+            "Stage B processing_errors delta must be zero, got 1",
+        ),
+        (
+            {"stage_b_odom_timeouts": 1},
+            "Stage B odometry-limited accounting is not exact",
+        ),
+        (
+            {"stage_c_adapter_errors": 1},
+            "Stage C adapter_errors delta must be zero, got 1",
+        ),
+        (
+            {"stage_c_processing_errors": 1},
+            "Stage C processing_errors delta must be zero, got 1",
+        ),
+        (
+            {"stage_c_ui_errors": 1},
+            "Stage C ui_selection_errors delta must be zero, got 1",
+        ),
+    ),
+)
+def test_pipeline_closure_rejects_nonzero_error_or_drop_delta(
+    counter_overrides: dict[str, int],
+    reason_fragment: str,
+) -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            received=1001,
+            **counter_overrides,
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 1001, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert any(reason_fragment in item for item in closure["reasons"])
+
+
+def test_pipeline_closure_rejects_old_generation_at_repeated_stamp() -> None:
+    previous = _closure_snapshots(
+        generation=7,
+        received=1000,
+        stage_a_stamp_ns=50_000,
+        stage_b_stamp_ns=50_000,
+        stage_c_stamp_ns=50_000,
+    )
+    current = _closure_snapshots(
+        generation=7,
+        received=1001,
+        stage_a_stamp_ns=50_000,
+        stage_b_stamp_ns=50_000,
+        stage_c_stamp_ns=50_000,
+    )
+    controller = SimpleNamespace(pipeline_diagnostics=current)
+
+    closure = _evaluate_closure(
+        controller,
+        "stage-c",
+        1,
+        _closure_baseline("stage-c", previous),
+    )
+
+    assert closure["closed"] is False
+    assert sum(
+        "diagnostic generation did not advance" in item
+        for item in closure["reasons"]
+    ) == 3
+
+
+def test_window_delta_prevents_prior_extra_frame_masking_current_loss() -> None:
+    previous = _closure_snapshots(generation=1, received=1001)
+    current = _closure_snapshots(generation=2, received=2000)
+    controller = SimpleNamespace(pipeline_diagnostics=current)
+
+    closure = _evaluate_closure(
+        controller,
+        "stage-c",
+        1000,
+        _closure_baseline("stage-c", previous),
+    )
+
+    assert closure["closed"] is False
+    assert closure["observed_synchronized_frames"] == 999
+    assert any(
+        "received delta has not reached window lower bound 1000: 999" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_rejects_nonempty_sync_or_processing_queue() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            front_queue=2,
+            processing_queue=1,
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-b", 3000, _closure_baseline("stage-b")
+    )
+
+    assert closure["closed"] is False
+    assert any(
+        "front.sync_queue_depth is not empty: 2" in item
+        for item in closure["reasons"]
+    )
+    assert any(
+        "processing_queue_depth is not empty: 1" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_waits_for_stage_b_and_c_stamps_to_catch_a() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            stage_a_stamp_ns=10_000,
+            stage_b_stamp_ns=9_999,
+            stage_c_stamp_ns=9_998,
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 3000, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert any(
+        runner.STAGE_B_DIAGNOSTIC_TOPIC in item
+        and "does not equal Stage A" in item
+        for item in closure["reasons"]
+    )
+    assert any(
+        runner.STAGE_C_DIAGNOSTIC_TOPIC in item
+        and "does not equal Stage A" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_rejects_downstream_stamp_ahead_of_stage_a() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            stage_a_stamp_ns=10_000,
+            stage_b_stamp_ns=10_001,
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-b", 3000, _closure_baseline("stage-b")
+    )
+
+    assert closure["closed"] is False
+    assert any(
+        runner.STAGE_B_DIAGNOSTIC_TOPIC in item
+        and "10001 does not equal Stage A 10000" in item
+        for item in closure["reasons"]
+    )
+
+
+def test_pipeline_closure_rejects_previous_epoch_downstream_snapshots() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(
+            # Stage A has entered a backward-time replay window, while the
+            # latest B/C samples are still from the prior, larger epoch.
+            stage_a_stamp_ns=1_000,
+            stage_b_stamp_ns=50_000,
+            stage_c_stamp_ns=50_000,
+        )
+    )
+
+    closure = _evaluate_closure(
+        controller, "stage-c", 3000, _closure_baseline("stage-c")
+    )
+
+    assert closure["closed"] is False
+    assert sum(
+        "does not equal Stage A 1000" in item
+        for item in closure["reasons"]
+    ) == 2
+
+
+def test_pipeline_closure_timeout_reports_last_snapshot() -> None:
+    controller = SimpleNamespace(
+        pipeline_diagnostics=_closure_snapshots(received=2999)
+    )
+    clock = _ClosureClock()
+
+    with pytest.raises(TimeoutError) as captured:
+        _wait_for_pipeline_closure(
+            controller,
+            "stage-b",
+            3000,
+            _closure_baseline("stage-b"),
+            timeout_s=0.11,
+            stability_s=0.05,
+            monotonic=clock.monotonic,
+            spin_once=clock.spin_once,
+            finalize_once=_finalize_once_for_test,
+            finalize_stage_b_once=_finalize_stage_b_once_for_test,
+        )
+
+    message = str(captured.value)
+    assert "last_snapshot=" in message
+    assert "front.received_messages" in message
+    assert "2999" in message
 
 
 def test_review_raw_player_uses_existing_transient_local_qos(
@@ -1190,6 +2322,7 @@ def test_capture_report_records_exact_config_command_and_windows(
         raw_bag=tmp_path / "raw",
         decoded_bag=tmp_path / "decoded",
         window=[parse_window("214:12"), parse_window("257:12")],
+        decoded_read_ahead_queue_size=2048,
     )
     runtime_package = _runtime_package_fixture(tmp_path)
     report = _capture_report(
@@ -1214,6 +2347,10 @@ def test_capture_report_records_exact_config_command_and_windows(
     assert report["runtime_binding"]["decoded_endpoint_stability_s"] == (
         runner.DECODED_ENDPOINT_STABILITY_S
     )
+    assert report["runtime_binding"]["decoded_read_ahead_queue_size"] == 2048
+    assert "--read-ahead-queue-size" in report["runtime_binding"][
+        "decoded_read_ahead_queue_contract"
+    ]
     assert runner.DECODED_ENDPOINT_STABILITY_S >= 2.5
     assert report["runtime_binding"]["recorder_cache_size_bytes"] == (
         runner.RECORDER_CACHE_SIZE_BYTES
