@@ -433,6 +433,7 @@ install(
     scripts/audit_stage_b_motion_distortion.py
     scripts/audit_stage_b_raw_observability.py
     scripts/audit_stage_b_replay_time.py
+    scripts/audit_stage_b_target_lineage.py
     scripts/audit_stage_b_test_evidence.py
     scripts/audit_stage_b_track_reference.py
     scripts/audit_stage_b_wire.py
@@ -656,6 +657,10 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_stage_b_raw_observability
     test/test_stage_b_raw_observability.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_stage_b_target_lineage
+    test/test_stage_b_target_lineage.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   ament_add_pytest_test(test_stage_b_replay_time
