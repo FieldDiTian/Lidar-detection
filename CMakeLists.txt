@@ -290,6 +290,7 @@ ament_target_dependencies(vehicle_detection_node
   rclcpp
   sensor_msgs
   std_msgs
+  std_srvs
   visualization_msgs
 )
 
@@ -316,6 +317,7 @@ ament_target_dependencies(vehicle_detection_component
   rclcpp_components
   sensor_msgs
   std_msgs
+  std_srvs
   visualization_msgs
 )
 rclcpp_components_register_nodes(vehicle_detection_component

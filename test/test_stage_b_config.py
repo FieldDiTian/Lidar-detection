@@ -318,7 +318,7 @@ def test_causal_odometry_pending_queue_is_configured(
     parameters, node_source
 ):
     timing = parameters["timing"]
-    assert timing["odom_maximum_side_gap_s"] > 0.0
+    assert timing["odom_maximum_side_gap_s"] == pytest.approx(0.020)
     assert timing["odom_wait_timeout_s"] >= (
         timing["odom_maximum_side_gap_s"]
     )
@@ -343,6 +343,41 @@ def test_causal_odometry_pending_queue_is_configured(
     assert "track_models_.clear();" in node_source
     assert "pending_clouds_finalized_on_epoch_reset" in node_source
     assert "publish_epoch_reset_cleanup();" in node_source
+    assert re.search(
+        r"rclcpp::QoS\(rclcpp::KeepLast\(1000U\)\)\.reliable\(\)",
+        node_source,
+    )
+    drain_source = node_source.split(
+        "drain_pending_clouds(bool force)", 1
+    )[1].split("std::int64_t observe_ros_time()", 1)[0]
+    assert "odometry_buffer_.back().stamp_ns >= cloud_stamp_ns" not in (
+        drain_source
+    )
+    assert "interpolated_ego(cloud_stamp_ns" in drain_source
+    assert "pending_cloud_action(" in drain_source
+    assert drain_source.count("pending_clouds_.pop_front();") == 1
+    assert drain_source.count(
+        "process_cloud(*ready.cloud, ready.received_at);"
+    ) == 1
+    assert (
+        "action == PendingCloudAction::kProcessTimedOutWithoutPose"
+        in drain_source
+    )
+    assert "drain_pending_clouds(true)" in node_source
+    assert "create_service<std_srvs::srv::Trigger>" in node_source
+    assert (
+        '"/laguna_vehicle_detection/finalize_replay_window"'
+        in node_source
+    )
+    finalize_source = node_source.split(
+        "void finalize_replay_window(", 1
+    )[1].split("void receive_odometry", 1)[0]
+    assert "kFinalizeQuietPeriod" in finalize_source
+    assert "finalized_replay_window_state_.has_value()" in finalize_source
+    assert finalize_source.count("drain_pending_clouds(true)") == 1
+    assert "state.closed = state.quiet && state.pending_after == 0U" in (
+        finalize_source
+    )
 
 
 def test_track_paths_match_race_common_latched_qos(node_source):

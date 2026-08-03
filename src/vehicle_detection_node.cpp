@@ -29,6 +29,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/point_field.hpp>
 #include <std_msgs/msg/float64.hpp>
+#include <std_srvs/srv/trigger.hpp>
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
@@ -39,9 +40,11 @@
 #include <openssl/evp.h>
 
 #include "lidar_detection/map_surface_index.hpp"
+#include "lidar_detection/pending_cloud_gate.hpp"
 #include "lidar_detection/pose_interpolator.hpp"
 #include "lidar_detection/replay_epoch_guard.hpp"
 #include "lidar_detection/stage_a_cluster_adapter.hpp"
+#include "lidar_detection/vehicle_detection_finalize_state.hpp"
 #include "lidar_detection/vehicle_pose_estimator.hpp"
 
 namespace lidar_detection {
@@ -238,6 +241,7 @@ public:
     validate_fixed_map();
     create_publishers();
     create_subscriptions();
+    create_finalize_service();
     // The timeout must advance with ROS time.  A wall timer would expire while
     // a rosbag is paused or slowed down and would publish an empty detection
     // before the causally-later odometry sample is replayed.
@@ -254,6 +258,8 @@ public:
   }
 
 private:
+  static constexpr auto kFinalizeQuietPeriod = std::chrono::milliseconds(1000);
+
   void load_parameters() {
     input_topic_ = declare_parameter<std::string>(
         "input.clustered_points_topic",
@@ -532,7 +538,7 @@ private:
           receive_cloud(std::move(cloud));
         });
     odometry_subscription_ = create_subscription<nav_msgs::msg::Odometry>(
-        odometry_topic_, rclcpp::SensorDataQoS().keep_last(1000U),
+        odometry_topic_, rclcpp::QoS(rclcpp::KeepLast(1000U)).reliable(),
         [this](nav_msgs::msg::Odometry::ConstSharedPtr odometry) {
           receive_odometry(*odometry);
         });
@@ -556,7 +562,53 @@ private:
         });
   }
 
+  void create_finalize_service() {
+    finalize_replay_window_service_ = create_service<std_srvs::srv::Trigger>(
+        "/laguna_vehicle_detection/finalize_replay_window",
+        [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+               std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
+          finalize_replay_window(*response);
+        });
+  }
+
+  void observe_replay_input() {
+    last_replay_input_arrival_ = Clock::now();
+    finalized_replay_window_state_.reset();
+  }
+
+  void finalize_replay_window(std_srvs::srv::Trigger::Response &response) {
+    if (finalized_replay_window_state_.has_value()) {
+      response.success = finalized_replay_window_state_->success;
+      response.message = vehicle_detection_finalize_state_json(
+          *finalized_replay_window_state_);
+      return;
+    }
+
+    VehicleDetectionFinalizeState state;
+    state.quiet =
+        last_replay_input_arrival_.has_value() &&
+        Clock::now() - *last_replay_input_arrival_ >= kFinalizeQuietPeriod;
+    state.pending_before = pending_clouds_.size();
+    if (state.quiet) {
+      const auto drain = drain_pending_clouds(true);
+      state.forced_without_pose = drain.forced_without_pose;
+    }
+    state.pending_after = pending_clouds_.size();
+    state.input_clouds = counters_.input_clouds;
+    state.processed_frames = counters_.processed_frames;
+    state.no_pose_frames = counters_.no_pose_frames;
+    state.output_frames = counters_.output_frames;
+    state.closed = state.quiet && state.pending_after == 0U;
+    state.success = state.closed;
+    if (state.closed) {
+      finalized_replay_window_state_ = state;
+    }
+    response.success = state.success;
+    response.message = vehicle_detection_finalize_state_json(state);
+  }
+
   void receive_odometry(const nav_msgs::msg::Odometry &message) {
+    observe_replay_input();
     (void)observe_ros_time();
     ++counters_.odometry_messages;
     if (normalize_frame(message.header.frame_id) !=
@@ -598,6 +650,7 @@ private:
   }
 
   void receive_path(PathKind kind, nav_msgs::msg::Path::ConstSharedPtr path) {
+    observe_replay_input();
     (void)observe_ros_time();
     ++counters_.path_messages;
     const auto semantic_stamp = stamp_ns(path->header.stamp);
@@ -723,6 +776,7 @@ private:
   }
 
   void receive_cloud(sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud) {
+    observe_replay_input();
     const auto received_ros_ns = observe_ros_time();
     ++counters_.input_clouds;
     const auto received_at = Clock::now();
@@ -756,28 +810,35 @@ private:
     drain_pending_clouds(false);
   }
 
-  void drain_pending_clouds(bool force) {
+  PendingCloudDrainResult drain_pending_clouds(bool force) {
+    PendingCloudDrainResult result;
     const auto now_ros_ns = observe_ros_time();
     const auto timeout_ns = static_cast<std::int64_t>(
         std::llround(odometry_wait_timeout_s_ * 1.0e9));
     while (!pending_clouds_.empty()) {
       const auto &front = pending_clouds_.front();
       const auto cloud_stamp_ns = stamp_ns(front.cloud->header.stamp);
-      const bool odometry_reached_stamp =
-          !odometry_buffer_.empty() &&
-          odometry_buffer_.back().stamp_ns >= cloud_stamp_ns;
+      double before_gap_s = std::numeric_limits<double>::infinity();
+      double after_gap_s = std::numeric_limits<double>::infinity();
+      const bool ego_interpolation_valid =
+          interpolated_ego(cloud_stamp_ns, before_gap_s, after_gap_s)
+              .has_value();
       const bool timed_out = now_ros_ns >= front.received_ros_ns &&
                              now_ros_ns - front.received_ros_ns >= timeout_ns;
-      if (!force && !odometry_reached_stamp && !timed_out) {
+      const auto action =
+          pending_cloud_action(ego_interpolation_valid, timed_out, force);
+      if (action == PendingCloudAction::kWait) {
         break;
       }
       auto ready = std::move(pending_clouds_.front());
       pending_clouds_.pop_front();
-      if (!odometry_reached_stamp) {
+      account_pending_cloud_action(result, action);
+      if (action == PendingCloudAction::kProcessTimedOutWithoutPose) {
         ++counters_.odometry_wait_timeouts;
       }
       process_cloud(*ready.cloud, ready.received_at);
     }
+    return result;
   }
 
   std::int64_t observe_ros_time() {
@@ -1592,6 +1653,8 @@ private:
   std::map<std::int64_t, std::unique_ptr<TimedTrackModel>> track_models_;
   ReplayEpochGuard replay_epoch_guard_;
   DetectionCounters counters_;
+  std::optional<Clock::time_point> last_replay_input_arrival_;
+  std::optional<VehicleDetectionFinalizeState> finalized_replay_window_state_;
 
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr
       cloud_subscription_;
@@ -1614,6 +1677,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr latency_publisher_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr total_latency_publisher_;
   rclcpp::TimerBase::SharedPtr pending_cloud_timer_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr
+      finalize_replay_window_service_;
 };
 
 } // namespace lidar_detection
