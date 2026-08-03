@@ -6,16 +6,16 @@
   reliability: reliable
   durability: volatile
   history: keep_last
-  depth: 10
+  depth: 64
 
 /luminar_left/points:
   reliability: reliable
   durability: volatile
   history: keep_last
-  depth: 10
+  depth: 64
 
 /luminar_right/points:
   reliability: reliable
   durability: volatile
   history: keep_last
-  depth: 10
+  depth: 64

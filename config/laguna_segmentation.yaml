@@ -4,12 +4,23 @@ laguna_segmentation:
     output_frame: base_link
 
     synchronization:
-      # The decoded Laguna bag uses identical stamps; retain 1 ms tolerance for
-      # transport jitter while making any larger skew auditable.
+      # Steady-state decoded Laguna front/left/right stamps span less than
+      # 0.2 ms. Retain a 1 ms gate; larger timestamp excursions (including
+      # those observed in Run 2) remain fail-closed and auditable.
       tolerance_ms: 1.0
-      queue_size: 8
-      qos_depth: 10
-      processing_queue_size: 16
+      # Three multi-megabyte reliable DDS streams can complete callbacks in
+      # topic bursts even when their header stamps stay synchronized. At the
+      # nominal 10 Hz sensor rate, 64 frames provide a 6.4 s transport-reorder
+      # horizon without changing timestamp matching semantics.
+      queue_size: 64
+      # Keep DDS subscription history equal to the application reorder buffer
+      # so neither layer silently truncates the same horizon.
+      qos_depth: 64
+      # The synchronized-set worker normally drains faster than 10 Hz, but a
+      # multi-megabyte DDS callback burst can enqueue tens of complete sets at
+      # once. Keep the processing fail-safe horizon equal to the input reorder
+      # horizon; overflow remains a WARN and never silently discards data.
+      processing_queue_size: 64
       # Matches config/laguna_replay_reliable_qos.yaml for deterministic
       # offline testing of three simultaneous multi-megabyte clouds.
       input_reliability: reliable
@@ -40,7 +51,12 @@ laguna_segmentation:
       # and makes every per-cluster measurement time causal (<= header stamp)
       # for the paper's variable-step tracker.
       reference_time: scan_end
-      odom_buffer_s: 5.0
+      # Worst case spans both canonical 64-frame queues before processing:
+      # 2 * 64 / 10 Hz + 0.12 s capture span = 12.92 s. Retain 15.0 s of
+      # odometry so every legal queued set keeps both pose brackets. The node
+      # also uses a 4000-sample subscription history (about 20 s at 200 Hz),
+      # which is deliberately larger than this application buffer.
+      odom_buffer_s: 15.0
       # ROS-time timeout: pausing a replay does not consume the wait budget.
       odom_wait_timeout_s: 0.100
 
@@ -152,6 +168,9 @@ laguna_segmentation:
     diagnostics:
       # The measured decoded Laguna period is approximately 100 ms.
       latency_warning_ms: 100.0
+      # Separates publisher, DDS/RMW receive, and executor callback-entry
+      # stalls. Each sensor retains only scalar last/max/count state.
+      input_transport_gap_warning_ms: 150.0
 
     visualization:
       enabled: true

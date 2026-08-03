@@ -24,6 +24,7 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(PCL REQUIRED COMPONENTS io)
 
@@ -237,6 +238,7 @@ ament_target_dependencies(segmentation_node
   rclcpp
   sensor_msgs
   std_msgs
+  std_srvs
   visualization_msgs
 )
 
@@ -262,6 +264,7 @@ ament_target_dependencies(segmentation_component
   rclcpp_components
   sensor_msgs
   std_msgs
+  std_srvs
   visualization_msgs
 )
 rclcpp_components_register_nodes(segmentation_component
@@ -473,6 +476,31 @@ if(BUILD_TESTING)
   )
   if(TARGET test_multi_sensor_merger)
     target_link_libraries(test_multi_sensor_merger lidar_detection_core)
+  endif()
+
+  ament_add_gtest(test_three_sensor_approximate_time_synchronizer
+    test/test_three_sensor_approximate_time_synchronizer.cpp
+  )
+  if(TARGET test_three_sensor_approximate_time_synchronizer)
+    target_link_libraries(test_three_sensor_approximate_time_synchronizer
+      lidar_detection_core
+    )
+  endif()
+
+  ament_add_gtest(test_segmentation_finalize_state
+    test/test_segmentation_finalize_state.cpp
+  )
+  if(TARGET test_segmentation_finalize_state)
+    target_link_libraries(test_segmentation_finalize_state
+      lidar_detection_core
+    )
+  endif()
+
+  ament_add_gtest(test_input_transport_timing
+    test/test_input_transport_timing.cpp
+  )
+  if(TARGET test_input_transport_timing)
+    target_link_libraries(test_input_transport_timing lidar_detection_core)
   endif()
 
   ament_add_gtest(test_ego_motion_deskewer

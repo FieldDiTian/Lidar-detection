@@ -1,4 +1,5 @@
 #include "lidar_detection/ego_motion_deskewer.hpp"
+#include "lidar_detection/deskew_odometry_wait_policy.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -405,6 +406,134 @@ TEST(EgoMotionDeskewer, RejectsEitherInterpolationSideBeyondTwentyMs) {
   EXPECT_DOUBLE_EQ(points.front().x, original.front().x);
   EXPECT_DOUBLE_EQ(points.front().relative_time_s,
                    original.front().relative_time_s);
+}
+
+TEST(DeskewOdometryWaitPolicy,
+     RecoversWhenIntermediatePoseArrivesAfterScanEndCoverage) {
+  EgoMotionDeskewConfig config;
+  config.maximum_pose_side_gap_s = 0.020;
+  const EgoMotionDeskewer deskewer(config);
+  const std::int64_t header = 61 * kSecond;
+  std::vector<PointXYZIR> points{point(1.0, 0.0, 0.0, 0.030)};
+  std::vector<TimedPose3d> samples{
+      {header, pose(0.0, 0.0, 0.0)},
+      {header + 40'000'000LL, pose(0.4, 0.0, 0.0)},
+  };
+
+  const auto missing_middle = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points}}, samples);
+  ASSERT_FALSE(missing_middle.valid);
+  ASSERT_EQ(missing_middle.failure, EgoMotionDeskewFailure::kPoseSideGap);
+  ASSERT_GE(samples.back().stamp_ns,
+            missing_middle.maximum_capture_stamp_ns);
+
+  constexpr std::int64_t kReceivedRosNs = 100 * kSecond;
+  constexpr std::int64_t kTimeoutNs = 100'000'000LL;
+  EXPECT_EQ(deskew_odometry_wait_decision(
+                missing_middle.failure,
+                kReceivedRosNs + 50'000'000LL, kReceivedRosNs, kTimeoutNs,
+                false, false),
+            DeskewOdometryWaitDecision::kWaitForCoverage);
+
+  // RELIABLE delivery may insert this causally-late pose between already
+  // buffered endpoints. Both interpolation sides are now within the unchanged
+  // 20 ms fail-closed bound.
+  samples.insert(samples.begin() + 1,
+                 {header + 20'000'000LL, pose(0.2, 0.0, 0.0)});
+  const auto recovered = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points}}, samples);
+  EXPECT_TRUE(recovered.valid);
+  EXPECT_EQ(recovered.failure, EgoMotionDeskewFailure::kNone);
+  EXPECT_LE(recovered.maximum_before_gap_s, 0.020);
+  EXPECT_LE(recovered.maximum_after_gap_s, 0.020);
+}
+
+TEST(DeskewOdometryWaitPolicy,
+     RecoversUnbracketedCaptureWhenOlderPoseArrivesLate) {
+  EgoMotionDeskewConfig config;
+  config.maximum_pose_side_gap_s = 0.020;
+  const EgoMotionDeskewer deskewer(config);
+  const std::int64_t header = 61 * kSecond;
+  std::vector<PointXYZIR> points{point(1.0, 0.0, 0.0, 0.030)};
+  std::vector<TimedPose3d> samples{
+      {header + 40'000'000LL, pose(0.4, 0.0, 0.0)},
+  };
+
+  const auto missing_older = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points}}, samples);
+  ASSERT_FALSE(missing_older.valid);
+  ASSERT_EQ(missing_older.failure, EgoMotionDeskewFailure::kUnbracketedPose);
+  ASSERT_GT(samples.front().stamp_ns,
+            missing_older.minimum_capture_stamp_ns);
+  ASSERT_GE(samples.back().stamp_ns,
+            missing_older.maximum_capture_stamp_ns);
+
+  constexpr std::int64_t kReceivedRosNs = 150 * kSecond;
+  constexpr std::int64_t kTimeoutNs = 100'000'000LL;
+  EXPECT_EQ(deskew_odometry_wait_decision(
+                missing_older.failure, kReceivedRosNs + 50'000'000LL,
+                kReceivedRosNs, kTimeoutNs, false, false),
+            DeskewOdometryWaitDecision::kWaitForCoverage);
+
+  samples.insert(samples.begin(),
+                 {header + 20'000'000LL, pose(0.2, 0.0, 0.0)});
+  const auto recovered = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points}}, samples);
+  EXPECT_TRUE(recovered.valid);
+  EXPECT_EQ(recovered.failure, EgoMotionDeskewFailure::kNone);
+}
+
+TEST(DeskewOdometryWaitPolicy, TruePoseHoleTimesOutOrExitsAtEofAndStop) {
+  EgoMotionDeskewConfig config;
+  config.maximum_pose_side_gap_s = 0.020;
+  const EgoMotionDeskewer deskewer(config);
+  const std::int64_t header = 62 * kSecond;
+  std::vector<PointXYZIR> points{point(1.0, 0.0, 0.0, 0.030)};
+  const auto original = points;
+  const std::vector<TimedPose3d> samples{
+      {header, pose(0.0, 0.0, 0.0)},
+      {header + 40'000'000LL, pose(0.4, 0.0, 0.0)},
+  };
+  const auto hole = deskewer.deskew(
+      {{header, Eigen::Isometry3d::Identity(), &points}}, samples);
+  ASSERT_FALSE(hole.valid);
+  ASSERT_EQ(hole.failure, EgoMotionDeskewFailure::kPoseSideGap);
+  EXPECT_DOUBLE_EQ(deskewer.config().maximum_pose_side_gap_s, 0.020);
+  EXPECT_DOUBLE_EQ(points.front().x, original.front().x);
+
+  constexpr std::int64_t kReceivedRosNs = 200 * kSecond;
+  constexpr std::int64_t kTimeoutNs = 100'000'000LL;
+  EXPECT_EQ(deskew_odometry_wait_decision(
+                hole.failure, kReceivedRosNs + 99'000'000LL, kReceivedRosNs,
+                kTimeoutNs, false, false),
+            DeskewOdometryWaitDecision::kWaitForCoverage);
+  EXPECT_EQ(deskew_odometry_wait_decision(
+                hole.failure, kReceivedRosNs + kTimeoutNs, kReceivedRosNs,
+                kTimeoutNs, false, false),
+            DeskewOdometryWaitDecision::kRosTimeTimeout);
+  EXPECT_EQ(deskew_odometry_wait_decision(
+                hole.failure, kReceivedRosNs + 50'000'000LL, kReceivedRosNs,
+                kTimeoutNs, true, false),
+            DeskewOdometryWaitDecision::kEndOfInput);
+  EXPECT_EQ(deskew_odometry_wait_decision(
+                hole.failure, kReceivedRosNs + 50'000'000LL, kReceivedRosNs,
+                kTimeoutNs, false, true),
+            DeskewOdometryWaitDecision::kStopped);
+}
+
+TEST(DeskewOdometryWaitPolicy, NonCoverageFailureRemainsFailClosedAtEof) {
+  constexpr std::int64_t kReceivedRosNs = 300 * kSecond;
+  constexpr std::int64_t kTimeoutNs = 100'000'000LL;
+  EXPECT_EQ(deskew_odometry_wait_decision(
+                EgoMotionDeskewFailure::kInvalidPose,
+                kReceivedRosNs + 50'000'000LL, kReceivedRosNs, kTimeoutNs,
+                true, false),
+            DeskewOdometryWaitDecision::kFailClosed);
+  EXPECT_EQ(deskew_odometry_wait_decision(
+                EgoMotionDeskewFailure::kInvalidRelativeTime,
+                kReceivedRosNs + kTimeoutNs, kReceivedRosNs, kTimeoutNs,
+                true, false),
+            DeskewOdometryWaitDecision::kFailClosed);
 }
 
 TEST(EgoMotionDeskewer, RejectsNonFiniteQuaternionTransactionally) {

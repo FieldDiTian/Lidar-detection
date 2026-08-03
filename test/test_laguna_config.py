@@ -15,6 +15,15 @@ CONFIG_PATH = (
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 AUDIT_PATH = REPOSITORY_ROOT / "scripts" / "audit_laguna_assumptions.py"
 LAUNCH_PATH = REPOSITORY_ROOT / "launch" / "laguna_segmentation.launch.py"
+FAST_DDS_PROFILE_PATH = (
+    REPOSITORY_ROOT
+    / "config"
+    / "fastdds_laguna_large_pointcloud.xml"
+)
+FAST_DDS_NAMESPACE_URI = (
+    "http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles"
+)
+FAST_DDS_NS = {"fd": FAST_DDS_NAMESPACE_URI}
 
 
 def _load_audit_module():
@@ -219,9 +228,15 @@ def test_laguna_range_image_and_paper_parameters(parameters):
 def test_one_millisecond_nearest_stamp_synchronization(parameters):
     synchronization = parameters["synchronization"]
     assert synchronization["tolerance_ms"] == pytest.approx(1.0)
-    assert synchronization["queue_size"] > 0
-    assert synchronization["qos_depth"] >= 10
-    assert synchronization["processing_queue_size"] >= 10
+    # At 10 Hz this is a 6.4 s application-level transport reorder horizon.
+    # Bind the subscription history to the same capacity so DDS cannot become
+    # a smaller hidden queue in front of the tested synchronizer.
+    assert synchronization["queue_size"] == 64
+    assert synchronization["qos_depth"] == synchronization["queue_size"]
+    assert (
+        synchronization["processing_queue_size"]
+        == synchronization["queue_size"]
+    )
     assert synchronization["input_reliability"] == "reliable"
     assert synchronization["strict_input_frame_id"] is True
 
@@ -241,7 +256,8 @@ def test_one_millisecond_nearest_stamp_synchronization(parameters):
         profile = qos[topic]
         assert profile["reliability"] == "reliable"
         assert profile["durability"] == "volatile"
-        assert profile["depth"] >= synchronization["qos_depth"]
+        assert profile["depth"] == synchronization["qos_depth"]
+        assert profile["depth"] >= synchronization["queue_size"]
     if "/tf_static" in qos:
         assert qos["/tf_static"] == {
             "reliability": "reliable",
@@ -256,8 +272,221 @@ def test_one_millisecond_nearest_stamp_synchronization(parameters):
     assert visualization["publish_every_n_sets"] == 5
 
 
+def test_stage_a_unconfigured_runtime_keeps_transport_reorder_horizon():
+    source = (REPOSITORY_ROOT / "src" / "segmentation_node.cpp").read_text(
+        encoding="utf-8"
+    )
+    assert '"synchronization.queue_size", 64)' in source
+    assert '"synchronization.qos_depth", 64)' in source
+    assert '"synchronization.processing_queue_size", 64)' in source
+    assert '"motion_compensation.odom_buffer_s", 15.0)' in source
+    assert "std::size_t sync_queue_size_{64U};" in source
+    assert "std::size_t input_qos_depth_{64U};" in source
+    assert "std::size_t processing_queue_size_{64U};" in source
+    assert "double odometry_buffer_s_{15.0};" in source
+
+
+def test_stage_a_composed_callbacks_and_queue_handoff_are_thread_safe():
+    source = (REPOSITORY_ROOT / "src" / "segmentation_node.cpp").read_text(
+        encoding="utf-8"
+    )
+    assert "lidar_callback_groups_[index] =" in source
+    assert (
+        "options.callback_group = lidar_callback_groups_[index];" in source
+    )
+    assert "odometry_callback_group_ =" in source
+    assert "options.callback_group = odometry_callback_group_;" in source
+    # One call site in the three-sensor loop plus one odometry call site.
+    assert source.count("rclcpp::CallbackGroupType::MutuallyExclusive") == 2
+    assert "queue_mutex_ -> processing_queue_mutex_" in source
+    assert (
+        "synchronized.enqueued_steady_time = std::chrono::steady_clock::now();"
+        in source
+    )
+    receive = source[
+        source.index("void receive_cloud(") : source.index(
+            "\n  void processing_loop()", source.index("void receive_cloud(")
+        )
+    ]
+    assert receive.index("callback_arrival_steady_time") < receive.index(
+        "std::lock_guard<std::mutex> lock(queue_mutex_)"
+    )
+    assert (
+        "synchronizer_->push(sensor_index, stamp_ns, std::move(cloud),"
+        in receive
+    )
+    assert "callback_arrival_steady_time);" in receive
+
+
+def test_stage_a_input_transport_timing_uses_jazzy_message_info_and_is_bounded(
+    parameters,
+):
+    source = (REPOSITORY_ROOT / "src" / "segmentation_node.cpp").read_text(
+        encoding="utf-8"
+    )
+    header = (
+        REPOSITORY_ROOT
+        / "include"
+        / "lidar_detection"
+        / "input_transport_timing.hpp"
+    ).read_text(encoding="utf-8")
+
+    assert parameters["diagnostics"][
+        "input_transport_gap_warning_ms"
+    ] == pytest.approx(150.0)
+    assert "const rclcpp::MessageInfo &message_info" in source
+    assert "message_info.get_rmw_message_info()" in source
+    assert "rmw_message_info.source_timestamp" in source
+    assert "rmw_message_info.received_timestamp" in source
+    receive = source[
+        source.index("void receive_cloud(") : source.index(
+            "\n  void processing_loop()", source.index("void receive_cloud(")
+        )
+    ]
+    assert receive.index("callback_arrival_steady_time = SteadyClock::now()") < (
+        receive.index("ReceiveCallbackActivity callback_activity")
+    )
+    assert receive.index("callback_arrival_steady_time = SteadyClock::now()") < (
+        receive.index("std::lock_guard<std::mutex> lock(queue_mutex_)")
+    )
+    assert "input_transport_timing[sensor_index].observe(" in receive
+
+    for sensor in ("front", "left", "right"):
+        assert sensor in source
+    for timing_layer in (
+        "publisher_source_timestamp_",
+        "rmw_received_timestamp_",
+        "callback_entry_steady_",
+    ):
+        assert f'prefix + "{timing_layer}"' in source
+    for scalar_suffix in (
+        "last_gap_ms",
+        "maximum_gap_ms",
+        "gaps_over_threshold",
+        "non_positive_timestamps",
+        "non_strict_order_transitions",
+    ):
+        assert f'prefix + "{scalar_suffix}"' in source
+    assert "std::vector" not in header
+    assert "std::deque" not in header
+
+
+def test_stage_a_finalize_service_is_poll_stable_reopenable_and_drains_eof():
+    source = (REPOSITORY_ROOT / "src" / "segmentation_node.cpp").read_text(
+        encoding="utf-8"
+    )
+    header = (
+        REPOSITORY_ROOT
+        / "include"
+        / "lidar_detection"
+        / "segmentation_finalize_state.hpp"
+    ).read_text(encoding="utf-8")
+    cmake = (REPOSITORY_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    package = (REPOSITORY_ROOT / "package.xml").read_text(encoding="utf-8")
+
+    service_name = "/laguna_segmentation/finalize_replay_window"
+    assert f'"{service_name}"' in source
+    assert service_name in header
+    assert "create_service<std_srvs::srv::Trigger>" in source
+    assert "find_package(std_srvs REQUIRED)" in cmake
+    assert cmake.count("  std_srvs") >= 2
+    assert "<depend>std_srvs</depend>" in package
+
+    finalize_start = source.index("void finalize_replay_window(")
+    finalize_end = source.index("\n  void receive_odometry", finalize_start)
+    finalize = source[finalize_start:finalize_end]
+    assert finalize.index("finalize_state_mutex_") < finalize.index(
+        "queue_mutex_"
+    ) < finalize.index("processing_queue_mutex_")
+    assert finalize.index("if (state.quiet)") < finalize.index(
+        "synchronizer_->flush_unmatched()"
+    )
+    assert "if (flush.total_skew_drops() > 0U)" in finalize
+    assert "++counters_.eof_flush_events;" in finalize
+    assert "state.processing_active_sets = active_processing_sets_;" in finalize
+    assert "state.published_output_sets = counters_.published_output_sets;" in finalize
+    assert "response.success = state.closed;" in finalize
+    assert "segmentation_finalize_state_json(state)" in finalize
+    assert "publish_diagnostics" not in finalize
+    assert "odometry_condition_.notify_all();" in finalize
+
+    begin_start = source.index("void begin_receive_callback(")
+    begin_end = source.index("\n  void finish_receive_callback", begin_start)
+    begin = source[begin_start:begin_end]
+    assert "eof_finalization_requested_.store(false);" in begin
+    assert "eof_finalization_requested_.store(true);" in finalize
+    assert "eof_finalization_requested_.load()" in source
+
+    for forbidden in ("request_count", "quiet_age", "steady_timestamp"):
+        assert forbidden not in header
+    for required in (
+        "received",
+        "sync_skew_drops",
+        "sync_queue_overflow_drops",
+        "frame_mismatches",
+        "sync_queue_depths",
+        "eof_flush",
+        "synchronized_sets",
+        "processed_sets",
+        "published_output_sets",
+        "processing_errors",
+        "processing_queue",
+        "motion_compensation_dropped_sets",
+        "odometry_wait_timeouts",
+        "last_output_header_stamp_ns",
+    ):
+        assert required in header
+
+
+def test_stage_a_queue_wait_is_separate_from_paper_compute_latency():
+    source = (REPOSITORY_ROOT / "src" / "segmentation_node.cpp").read_text(
+        encoding="utf-8"
+    )
+    for diagnostic_key in (
+        "sync_queue_dwell_ms",
+        "maximum_sync_queue_dwell_ms",
+        "processing_queue_wait_ms",
+        "maximum_processing_queue_wait_ms",
+        "post_sync_wall_latency_ms",
+        "maximum_post_sync_wall_latency_ms",
+        "application_end_to_end_wall_latency_ms",
+        "maximum_application_end_to_end_wall_latency_ms",
+        "latency_scope_contract",
+        "application_latency_boundary",
+    ):
+        assert f'"{diagnostic_key}"' in source
+    assert "processing_start - synchronized.enqueued_steady_time" in source
+    assert "output_finish - synchronized.enqueued_steady_time" in source
+    assert (
+        "output_finish -\n"
+        "                  synchronized.earliest_callback_arrival_steady_time"
+        in source
+    )
+    worker = source[
+        source.index("void processing_loop()") : source.index(
+            "\n  std::size_t processing_queue_depth",
+            source.index("void processing_loop()"),
+        )
+    ]
+    assert worker.index("processing_queue_.pop_front();") < worker.index(
+        "processing_start = SteadyClock::now();"
+    )
+    assert worker.index("processing_start = SteadyClock::now();") < worker.index(
+        "++active_processing_sets_;"
+    )
+    assert "process_synchronized_set(synchronized, processing_start," in worker
+    assert (
+        "latency_ms_and_total_latency_ms_exclude_sync_and_processing_" in source
+    )
+    assert "starts_at_earliest_lidar_subscription_callback_arrival" in source
+    # The old name implied an end-to-end scope despite omitting sync dwell.
+    assert '"end_to_end_wall_latency_ms"' not in source
+    assert '"maximum_end_to_end_wall_latency_ms"' not in source
+
+
 def test_laguna_motion_compensation_contract(parameters):
     motion = parameters["motion_compensation"]
+    synchronization = parameters["synchronization"]
     assert motion["enabled"] is True
     assert motion["ego_odometry_topic"] == "/localization/global/odom"
     assert motion["map_frame"] == "map"
@@ -266,8 +495,140 @@ def test_laguna_motion_compensation_contract(parameters):
     assert motion["odom_maximum_side_gap_s"] == pytest.approx(0.020)
     assert motion["bucket_width_s"] == pytest.approx(0.005)
     assert motion["reference_time"] == "scan_end"
-    assert motion["odom_buffer_s"] >= 5.0
+    assert motion["odom_buffer_s"] == pytest.approx(15.0)
+    canonical_required_horizon_s = (
+        2.0 * synchronization["queue_size"] / 10.0
+        + motion["maximum_capture_span_s"]
+    )
+    assert canonical_required_horizon_s == pytest.approx(12.92)
+    assert motion["odom_buffer_s"] >= 15.0
+    assert motion["odom_buffer_s"] >= canonical_required_horizon_s
     assert motion["odom_wait_timeout_s"] == pytest.approx(0.100)
+
+
+def test_stage_a_odometry_buffer_diagnostic_states_validation_boundary():
+    source = (REPOSITORY_ROOT / "src" / "segmentation_node.cpp").read_text(
+        encoding="utf-8"
+    )
+    for diagnostic_key in (
+        "odometry_buffer_s",
+        "odometry_buffer_coverage_contract",
+        "odometry_buffer_runtime_invariant",
+        "odometry_subscription_qos_depth",
+        "odometry_subscription_qos_coverage_contract",
+    ):
+        assert f'"{diagnostic_key}"' in source
+    assert "canonical_15.0s_exceeds_two_64_frame_queues_at_10hz" in source
+    assert "scan_span_equals_12.92s" in source
+    assert "static constexpr std::size_t kOdometryQosDepth = 4000U;" in source
+    assert "rclcpp::QoS(rclcpp::KeepLast(kOdometryQosDepth))" in source
+    assert "4000_samples_covers_20s_at_approximately_200hz" in source
+    assert (
+        "static_cast<double>(sync_queue_size_) +\n"
+        "         static_cast<double>(processing_queue_size_)"
+        in source
+    )
+
+
+def test_stage_a_odometry_buffer_resets_only_from_ros_clock_epoch():
+    source = (REPOSITORY_ROOT / "src" / "segmentation_node.cpp").read_text(
+        encoding="utf-8"
+    )
+    helper = (
+        REPOSITORY_ROOT
+        / "include"
+        / "lidar_detection"
+        / "odometry_replay_epoch.hpp"
+    ).read_text(encoding="utf-8")
+    receive = source[
+        source.index("void receive_odometry(") : source.index(
+            "\n  void receive_cloud(", source.index("void receive_odometry(")
+        )
+    ]
+
+    assert receive.index("now().nanoseconds()") < receive.index(
+        "stamp_nanoseconds(message.header.stamp)"
+    )
+    assert "observe_odometry_replay_epoch(" in receive
+    assert "odometry_replay_epoch_guard_" in receive
+    assert "odometry_buffer_" in receive
+    assert "message.header.stamp" not in receive[
+        : receive.index("observe_odometry_replay_epoch(")
+    ]
+    assert "pose_buffer.clear();" in helper
+    assert "ReplayTimeObservation::kBackwardJump" in helper
+    for diagnostic_key in (
+        "odometry_buffer_epoch_resets",
+        "odometry_samples_discarded_on_epoch_reset",
+        "odometry_epoch_reset_clock",
+    ):
+        assert f'"{diagnostic_key}"' in source
+    assert (
+        'add_value(status, "odometry_epoch_reset_clock", "ROS_TIME")'
+        in source
+    )
+
+
+def test_stage_a_shutdown_abandons_pending_work_for_both_motion_modes():
+    source = (REPOSITORY_ROOT / "src" / "segmentation_node.cpp").read_text(
+        encoding="utf-8"
+    )
+    destructor_start = source.index("~LagunaSegmentationNode() override")
+    destructor_end = source.index("\nprivate:", destructor_start)
+    destructor = source[destructor_start:destructor_end]
+    assert destructor.index("publish_gate_mutex_") < destructor.index(
+        "stop_processing_.store(true)"
+    )
+    assert destructor.index("stop_processing_.store(true)") < destructor.index(
+        "processing_queue_mutex_"
+    )
+    assert destructor.index("processing_queue_mutex_") < destructor.index(
+        "processing_queue_.swap(abandoned)"
+    )
+    assert "processing_queue_condition_.notify_all();" in destructor
+
+    receive_start = source.index("void receive_cloud(")
+    receive_end = source.index("\n  void processing_loop()", receive_start)
+    receive = source[receive_start:receive_end]
+    assert receive.index("processing_lock(processing_queue_mutex_)") < receive.index(
+        "if (stop_processing_.load())"
+    )
+    assert receive.index("if (stop_processing_.load())") < receive.index(
+        "processing_queue_.push_back"
+    )
+
+    worker_start = source.index("void processing_loop()")
+    worker_end = source.index("\n  std::size_t processing_queue_depth", worker_start)
+    worker = source[worker_start:worker_end]
+    assert "if (stop_processing_.load()) {\n          return;" in worker
+    assert "stop_processing_.load() && processing_queue_.empty()" not in worker
+
+    common_stop = source.index(
+        "Applies to both motion-enabled and motion-disabled processing paths"
+    )
+    motion_branch = source.index(
+        "if (motion_compensation_enabled_)", common_stop
+    )
+    assert common_stop < source.index("if (stop_processing_.load())", common_stop)
+    assert source.index("if (stop_processing_.load())", common_stop) < motion_branch
+    process_end = source.index("\n  Cloud make_cloud", common_stop)
+    process = source[common_stop:process_end]
+    assert process.count("publish_gate_mutex_") == 3
+    for call in (
+        "clustered_non_ground_publisher_->publish",
+        "latency_publisher_->publish",
+        "publish_motion_compensation_drop_diagnostic",
+        "publish_diagnostics",
+        "publish_error_diagnostic",
+    ):
+        assert call in process
+    assert "++counters_.published_output_sets;" in process
+    for diagnostic_key in (
+        "processing_queue_abandoned_on_shutdown",
+        "processing_queue_rejected_after_stop",
+        "processing_shutdown_contract",
+    ):
+        assert f'"{diagnostic_key}"' in source
 
 
 def test_reuses_perception_ws_decoder_contract_without_duplicate_decoder(parameters):
@@ -301,11 +662,63 @@ def test_installed_script_runtime_dependencies_are_declared():
         "python3-yaml",
         "race_msgs",
         "rclpy",
+        "rmw_fastrtps_cpp",
         "rosbag2_py",
         "rosbag2_storage_mcap",
         "rosidl_runtime_py",
         "sensor_msgs_py",
+        "std_srvs",
     } <= declared
+
+
+def test_fastdds_large_pointcloud_profile_is_explicit_and_bounded():
+    root = ET.parse(FAST_DDS_PROFILE_PATH).getroot()
+    qualified = f"{{{FAST_DDS_NAMESPACE_URI}}}"
+    assert root.tag == f"{qualified}dds"
+
+    profiles = root.find("./fd:profiles", FAST_DDS_NS)
+    assert profiles is not None
+    descriptors = root.findall(
+        "./fd:profiles/fd:transport_descriptors/fd:transport_descriptor",
+        FAST_DDS_NS,
+    )
+    assert len(descriptors) == 2
+
+    by_id = {}
+    for descriptor in descriptors:
+        transport_id = descriptor.findtext("fd:transport_id", namespaces=FAST_DDS_NS)
+        transport_type = descriptor.findtext("fd:type", namespaces=FAST_DDS_NS)
+        assert transport_id is not None
+        assert transport_type is not None
+        by_id[transport_id] = (transport_type, descriptor)
+    assert set(by_id) == {"laguna_udp_v4", "laguna_shm_32m"}
+    assert by_id["laguna_udp_v4"][0] == "UDPv4"
+    assert by_id["laguna_shm_32m"][0] == "SHM"
+
+    shared_memory = by_id["laguna_shm_32m"][1]
+    assert shared_memory.findtext(
+        "fd:segment_size", namespaces=FAST_DDS_NS
+    ) == "33554432"
+    assert shared_memory.findtext(
+        "fd:port_queue_capacity", namespaces=FAST_DDS_NS
+    ) == "1024"
+
+    participants = root.findall("./fd:profiles/fd:participant", FAST_DDS_NS)
+    assert len(participants) == 1
+    participant = participants[0]
+    assert participant.attrib == {
+        "profile_name": "laguna_large_pointcloud_transport",
+        "is_default_profile": "true",
+    }
+    assert [
+        node.text
+        for node in participant.findall(
+            "./fd:rtps/fd:userTransports/fd:transport_id", FAST_DDS_NS
+        )
+    ] == ["laguna_udp_v4", "laguna_shm_32m"]
+    assert participant.findtext(
+        "./fd:rtps/fd:useBuiltinTransports", namespaces=FAST_DDS_NS
+    ) == "false"
 
 
 def test_map_audit_is_reported_but_does_not_gate_stage_a(tmp_path):
