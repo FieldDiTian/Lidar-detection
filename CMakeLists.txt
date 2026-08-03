@@ -426,6 +426,7 @@ install(
     scripts/laguna_gt_overlay_node.py
     scripts/laguna_track_box_overlay_node.py
     scripts/monitor_full_live_evidence.py
+    scripts/evaluate_full_continuous_section_v.py
     scripts/audit_laguna_assumptions.py
     scripts/audit_stage_a_ground_pair_guard.py
     scripts/audit_stage_b_false_positive_proxy.py
@@ -711,6 +712,10 @@ if(BUILD_TESTING)
   )
   ament_add_pytest_test(test_full_live_evidence_monitor
     test/test_full_live_evidence_monitor.py
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  ament_add_pytest_test(test_full_continuous_section_v
+    test/test_full_continuous_section_v.py
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   ament_add_pytest_test(test_stage_b_result_manifest

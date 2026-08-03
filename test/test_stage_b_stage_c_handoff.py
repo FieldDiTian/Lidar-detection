@@ -285,7 +285,16 @@ def test_builds_profile_bound_raw_observable_handoff(
     assert report["contract_profile"] == fixture["profile"].name
     assert report["raw_observable_engineering"]["eligible"] == 120
     assert report["raw_observable_engineering"]["recall"] == 1.0
-    assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert report["section_v_verdict"] == "NOT_OBSERVABLE"
+    assert report["section_v_reproduced"] is False
+    assert report["project_gates"]["status"] == (
+        "PROJECT_GATE_SHORTFALL"
+    )
+    assert report["project_gate_shortfalls"] == ["overall_recall"]
+    assert report["comparison_shortfalls"] == ["overall_recall"]
+    assert report["comparison_shortfalls_scope"] == (
+        "LEGACY_ALIAS_OF_EVALUATOR_FAILURES_NOT_PAPER_SECTION_V"
+    )
     assert report["capture_report"][
         "derived_view_of_composed_capture"
     ] is True
@@ -301,6 +310,29 @@ def test_builds_profile_bound_raw_observable_handoff(
     ).hexdigest()
     assert raw_provenance["result_binding"] == report["result_binding"]
     assert raw_provenance["frame_count"] == 120
+
+
+def test_all_project_gates_pass_cannot_claim_section_v_reproduction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, fixture = _fixture(tmp_path, monkeypatch)
+    evaluation = json.loads(paths["evaluation_path"].read_text())
+    evaluation["acceptance"]["failures"] = []
+    _write(paths["evaluation_path"], evaluation)
+
+    report = build_handoff(
+        contract_name=fixture["profile"].name, **paths
+    )
+
+    assert report["engineering_checkpoint_passed"] is True
+    assert report["project_gates"]["status"] == "PROJECT_GATE_PASS"
+    assert report["project_gate_shortfalls"] == []
+    assert report["comparison_shortfalls"] == []
+    assert report["section_v_verdict"] == "NOT_OBSERVABLE"
+    assert report["section_v_reproduced"] is False
+    assert report["claim_boundary"][
+        "stage_b_can_claim_section_v_reproduced"
+    ] is False
 
 
 def test_builds_handoff_from_accepted_standalone_stage_b_capture(

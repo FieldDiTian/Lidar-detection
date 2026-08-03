@@ -242,8 +242,38 @@ def evaluation(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
         "p95_absolute_speed_error_mps",
         "tracking_probability",
     ]
+    project_gates = {
+        "status": "PROJECT_GATE_SHORTFALL",
+        "checks": {name: {} for name in comparison_shortfalls},
+        "stage_b_shortfalls": [],
+        "stage_c_shortfalls": comparison_shortfalls,
+        "shortfalls": [
+            f"stage_c:{name}" for name in comparison_shortfalls
+        ],
+        "blocks_engineering": False,
+        "blocks_paper_results": False,
+    }
+    paper_results = {
+        "overall_status": "NOT_OBSERVABLE",
+        "figures": {
+            "figure_9": {"status": "NOT_REPRODUCED"},
+            "figure_10": {"status": "NOT_FULLY_OBSERVABLE"},
+            "figure_11": {"status": "NOT_OBSERVABLE"},
+            "figure_12": {
+                "status": "MEASURED_NO_NUMERIC_PAPER_GATE",
+                "paper_numeric_hard_gate": False,
+            },
+            "latency": {
+                "status": "ABOVE_REPORTED_APPROXIMATE_MEAN",
+                "paper_hard_gate": False,
+                "hardware_and_scan_regime_comparable": False,
+            },
+        },
+        "paper_defined_shortfalls": [],
+        "not_observable_claims": ["figure_9"],
+    }
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "artifact_kind": "stage_c_tracking_evaluation",
         "contract_profile": profile.name,
         "development_only": profile.development_only,
@@ -296,11 +326,22 @@ def evaluation(profile: StageBContractProfile = DEFAULT_PROFILE) -> dict:
         },
         "acceptance": {
             "engineering_failures": [],
+            "project_gate_shortfalls": comparison_shortfalls,
             "comparison_shortfalls": comparison_shortfalls,
+            "comparison_shortfalls_scope": (
+                "PROJECT_GATE_DEPRECATED_ALIAS"
+            ),
             "metric_failures": [],
             "comparison_shortfalls_block_engineering": False,
         },
-        "section_v": {"verdict": "COMPARISON_SHORTFALL"},
+        "project_gates": project_gates,
+        "paper_results": paper_results,
+        "section_v": {
+            "verdict": "NOT_OBSERVABLE",
+            "reproduced": False,
+            "project_gates": project_gates,
+            "paper_results": paper_results,
+        },
     }
 
 
@@ -526,21 +567,111 @@ def test_missing_replay_audit_is_honest_failure() -> None:
     )
     assert report["commit_allowed"] is False
     assert "replay_time_audit_missing" in report["blocking_failures"]
-    assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert report["section_v_verdict"] == "NOT_OBSERVABLE"
 
 
-def test_comparison_shortfalls_do_not_block_engineering_commit() -> None:
+def test_project_gate_shortfalls_do_not_block_engineering_commit() -> None:
     values = evidence()
     report = assess(*values)
     assert report["engineering_checkpoint_passed"] is True
     assert report["commit_allowed"] is True
     assert report["contract_profile"] == DEFAULT_STAGE_B_CONTRACT
     assert report["result_binding"] == EXPECTED_BINDING
-    assert report["comparison_shortfalls"] == evaluation()["acceptance"][
-        "comparison_shortfalls"
+    assert report["project_gate_shortfalls"] == evaluation()["acceptance"][
+        "project_gate_shortfalls"
     ]
+    assert report["comparison_shortfalls"] == report[
+        "project_gate_shortfalls"
+    ]
+    assert report["comparison_shortfalls_scope"] == (
+        "PROJECT_GATE_DEPRECATED_ALIAS"
+    )
+    assert report["paper_results"]["overall_status"] == "NOT_OBSERVABLE"
     assert report["section_v_reproduced"] is False
     assert report["final_pipeline_acceptance_passed"] is False
+
+
+def _assess_with_rebound_evaluation(
+    values: tuple[dict, dict, dict, dict, dict, dict]
+) -> dict:
+    (
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        _,
+        internal_invariance_value,
+    ) = values
+    source_value = make_tested_source(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        internal_invariance_value,
+    )
+    return assess(
+        stage_b_value,
+        capture_value,
+        evaluation_value,
+        replay_value,
+        source_value,
+        internal_invariance_value,
+    )
+
+
+def test_project_shortfall_cannot_be_promoted_to_paper_shortfall() -> None:
+    values = evidence()
+    evaluation_value = values[2]
+    paper = evaluation_value["paper_results"]
+    paper["overall_status"] = "COMPARISON_SHORTFALL"
+    paper["paper_defined_shortfalls"] = ["tracking_probability"]
+    evaluation_value["section_v"].update(
+        {
+            "verdict": "COMPARISON_SHORTFALL",
+            "reproduced": False,
+            "paper_results": paper,
+        }
+    )
+
+    report = _assess_with_rebound_evaluation(values)
+
+    assert report["commit_allowed"] is False
+    assert "evaluation_paper_aggregate_mismatch" in report[
+        "blocking_failures"
+    ]
+
+
+def test_missing_paper_figure_fails_closed() -> None:
+    values = evidence()
+    evaluation_value = values[2]
+    evaluation_value["paper_results"]["figures"].pop("figure_9")
+    evaluation_value["section_v"]["paper_results"] = evaluation_value[
+        "paper_results"
+    ]
+
+    report = _assess_with_rebound_evaluation(values)
+
+    assert report["commit_allowed"] is False
+    assert "evaluation_paper_figure_coverage" in report[
+        "blocking_failures"
+    ]
+
+
+def test_missing_paper_evidence_cannot_claim_pass() -> None:
+    values = evidence()
+    evaluation_value = values[2]
+    paper = evaluation_value["paper_results"]
+    paper["overall_status"] = "PASS"
+    evaluation_value["section_v"].update(
+        {"verdict": "PASS", "reproduced": True, "paper_results": paper}
+    )
+
+    report = _assess_with_rebound_evaluation(values)
+
+    assert report["commit_allowed"] is False
+    assert "evaluation_paper_aggregate_mismatch" in report[
+        "blocking_failures"
+    ]
 
 
 def test_explicit_nondefault_contract_drives_all_profile_checks() -> None:
@@ -643,7 +774,9 @@ def test_engineering_failure_blocks_commit_but_is_not_comparison() -> None:
         "blocking_failures"
     ]
     assert report["commit_allowed"] is False
-    assert "tracking_latency_p95_ms" not in report["comparison_shortfalls"]
+    assert "tracking_latency_p95_ms" not in report[
+        "project_gate_shortfalls"
+    ]
 
 
 def test_canonical_hidden_gap_reappearance_blocks_commit() -> None:

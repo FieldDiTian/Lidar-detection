@@ -6,7 +6,9 @@ rewrite that bag.  It verifies the original composed capture, its canonical
 manifest, the archived copy used by Stage C, the Stage-B pose evaluation, and
 the independent raw-return observability audit.  It then emits the legacy
 schema-2 Stage-B checkpoint shape expected by the fail-closed Stage-C evidence
-tools.
+tools.  Local global/near recall and 3 m pose targets remain project gates;
+they are not paper Section V thresholds.  This Stage-B-only adapter therefore
+can never claim that complete Section V has been reproduced.
 
 Ground truth is used only here, offline.  The engineering denominator is the
 predeclared set of reference-resolved frames with at least three raw returns
@@ -39,6 +41,16 @@ SCHEMA_VERSION = 2
 ARTIFACT_KIND = "stage_b_stage_c_profile_handoff"
 INPUT_TOPIC = "/lidar_detection/vehicle_detections"
 RAW_POINT_THRESHOLD = 3
+PROJECT_GATE_CHECKS = frozenset(
+    {
+        "overall_recall",
+        "overall_recall_wilson_lower",
+        "near_abs_x_le_40_recall",
+        "near_recall_wilson_lower",
+        "p95_position_error_m",
+        "map_p95_position_error_m",
+    }
+)
 
 
 class HandoffError(RuntimeError):
@@ -568,6 +580,16 @@ def build_handoff(
             "failures", []
         )
     )
+    project_gate_shortfalls = sorted(
+        failure
+        for failure in section_v_failures
+        if failure in PROJECT_GATE_CHECKS
+    )
+    unclassified_legacy_failures = sorted(
+        failure
+        for failure in section_v_failures
+        if failure not in PROJECT_GATE_CHECKS
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "artifact_kind": ARTIFACT_KIND,
@@ -578,11 +600,29 @@ def build_handoff(
         "engineering_checkpoint_passed": True,
         "commit_allowed": True,
         "blocking_failures": [],
-        "section_v_verdict": (
-            "PASS" if not section_v_failures else "COMPARISON_SHORTFALL"
-        ),
-        "section_v_reproduced": not section_v_failures,
+        "section_v_verdict": "NOT_OBSERVABLE",
+        "section_v_reproduced": False,
+        "project_gates": {
+            "scope": "LOCAL_PROJECT_GATES_NOT_PAPER_SECTION_V",
+            "affect_stage_b_engineering_commit": False,
+            "checks": sorted(PROJECT_GATE_CHECKS),
+            "shortfalls": project_gate_shortfalls,
+            "status": (
+                "PROJECT_GATE_SHORTFALL"
+                if project_gate_shortfalls
+                else "PROJECT_GATE_PASS"
+            ),
+        },
+        "project_gate_shortfalls": project_gate_shortfalls,
+        # Compatibility alias: preserve the exact historical evaluator failure
+        # list, but explicitly remove any paper-comparison interpretation.
         "comparison_shortfalls": section_v_failures,
+        "comparison_shortfalls_scope": (
+            "LEGACY_ALIAS_OF_EVALUATOR_FAILURES_NOT_PAPER_SECTION_V"
+        ),
+        "unclassified_legacy_evaluator_failures": (
+            unclassified_legacy_failures
+        ),
         "result_binding": expected_binding,
         "capture_report": normalized_capture,
         "result_manifest": manifest,
@@ -608,6 +648,9 @@ def build_handoff(
             "S_ref": frozen["sets"]["S_ref"],
             "S_meas": frozen["sets"]["S_meas"],
             "failures": section_v_failures,
+            "failure_scope": (
+                "LEGACY_EVALUATOR_FAILURES_NOT_PAPER_SECTION_V"
+            ),
             "raw_observability_does_not_replace_S_ref": True,
         },
         "claim_boundary": {
@@ -615,6 +658,8 @@ def build_handoff(
             "target_count_cap": False,
             "cybertruck_has_ground_truth": False,
             "semantic_false_positive_rate_available": False,
+            "stage_b_can_claim_section_v_reproduced": False,
+            "global_near_recall_and_3m_pose_are_project_gates": True,
         },
         "provenance": {
             "repository": str(repository.resolve()),

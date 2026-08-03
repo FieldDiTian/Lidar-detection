@@ -2,12 +2,13 @@
 """Build the combined Stage B engineering and Section V verdicts.
 
 The Stage B pose evaluator predates the final paper-alignment review and puts
-engineering checks and paper-comparison results under one ``accepted`` flag.
+engineering checks and local project targets under one ``accepted`` flag.
 This assessor preserves every value from that evaluator while separating:
 
 * fail-closed engineering gates needed to accept and commit Stage B; and
-* Section V comparisons, which may honestly report a shortfall or insufficient
-  observability without being relabelled as an engineering success.
+* local project gates, which retain their original thresholds and outcomes but
+  are not paper Section V claims; and
+* paper Section V evidence, which Stage B alone cannot reproduce.
 
 Figure 11 always uses ``S_ref`` as its primary denominator.  Raw-return strata
 are capability diagnostics only and can never replace that denominator or
@@ -31,9 +32,10 @@ Stage B and the final paper-results claim deliberately have separate gates:
 * exit status 1 means an input/report error.
 
 The full Section V result remains a separately reported final-pipeline gate.
-``NOT_OBSERVABLE`` and comparison shortfalls are never relabelled as a
-reproduction pass, but they also cannot create a permanent Stage B deadlock
-when the required ground truth is absent from this open-world Laguna capture.
+Stage B therefore always reports ``NOT_OBSERVABLE`` and
+``section_v_reproduced=false``.  A failed local project gate is never described
+as a paper comparison shortfall, and absent exhaustive truth cannot create a
+permanent Stage B deadlock in this open-world Laguna capture.
 """
 
 from __future__ import annotations
@@ -66,7 +68,7 @@ from evaluate_stage_b_nms_sensitivity import (
 from evaluate_stage_b_pose import read_detection_bag
 
 
-FIGURE_11_COMPARISON_CHECKS = frozenset(
+PROJECT_RECALL_GATE_CHECKS = frozenset(
     {
         "overall_recall",
         "overall_recall_wilson_lower",
@@ -78,17 +80,14 @@ FIGURE_11_COMPARISON_CHECKS = frozenset(
 # Figure 12 publishes distributions, not a numeric position-error acceptance
 # threshold.  Retain these legacy project checks and their original outcomes,
 # but do not represent 3 m as a paper requirement.
-FIGURE_12_NO_PAPER_HARD_THRESHOLD_CHECKS = frozenset(
+PROJECT_POSE_GATE_CHECKS = frozenset(
     {
         "p95_position_error_m",
         "map_p95_position_error_m",
     }
 )
 
-NONBLOCKING_COMPARISON_CHECKS = (
-    FIGURE_11_COMPARISON_CHECKS
-    | FIGURE_12_NO_PAPER_HARD_THRESHOLD_CHECKS
-)
+PROJECT_GATE_CHECKS = PROJECT_RECALL_GATE_CHECKS | PROJECT_POSE_GATE_CHECKS
 
 RAW_RETURN_THRESHOLDS = (1, 3, 5, 10, 20, 50)
 EXPECTED_MAP_SHA256 = (
@@ -7689,13 +7688,17 @@ def _current_dataset_assessment(
 
     acceptance = _mapping(evaluation.get("acceptance"), "evaluation.acceptance")
     evaluator_checks = _mapping(acceptance.get("checks"), "evaluation.acceptance.checks")
-    missing_comparison_checks = sorted(
-        FIGURE_11_COMPARISON_CHECKS - set(evaluator_checks)
+    missing_project_gate_checks = sorted(
+        # Preserve the existing evidence-completeness gate: current dual-
+        # dataset artifacts require the four recall checks.  The legacy 3 m
+        # pose checks are classified as project gates when present, but their
+        # absence is not promoted into a new blocking requirement.
+        PROJECT_RECALL_GATE_CHECKS - set(evaluator_checks)
     )
     _check(
         checks,
-        "figure_11_comparison_check_set_complete",
-        missing_comparison_checks,
+        "project_gate_check_set_complete",
+        missing_project_gate_checks,
         [],
     )
     _check(
@@ -7705,22 +7708,21 @@ def _current_dataset_assessment(
         True,
     )
     engineering_evaluator_checks: dict[str, Any] = {}
-    comparison_checks: dict[str, Any] = {}
-    figure_12_project_checks: dict[str, Any] = {}
+    project_gate_checks: dict[str, Any] = {}
     for name, raw_check in evaluator_checks.items():
         check = dict(_mapping(raw_check, f"evaluator check {name}"))
-        if name in FIGURE_11_COMPARISON_CHECKS:
+        if name in PROJECT_GATE_CHECKS:
             check["engineering_gated"] = False
             check["status"] = (
-                "PASS" if check.get("passed") is True else "COMPARISON_SHORTFALL"
+                "PROJECT_GATE_PASS"
+                if check.get("passed") is True
+                else "PROJECT_GATE_SHORTFALL"
             )
-            comparison_checks[name] = check
-            continue
-        if name in FIGURE_12_NO_PAPER_HARD_THRESHOLD_CHECKS:
-            check["engineering_gated"] = False
-            check["status"] = "REPORTED_NO_PAPER_HARD_THRESHOLD"
-            check["legacy_project_threshold_only"] = True
-            figure_12_project_checks[name] = check
+            check["scope"] = "LOCAL_PROJECT_GATE_NOT_PAPER_SECTION_V"
+            check["paper_requirement"] = False
+            if name in PROJECT_POSE_GATE_CHECKS:
+                check["paper_publishes_this_numeric_threshold"] = False
+            project_gate_checks[name] = check
             continue
         check["engineering_gated"] = True
         check["status"] = "PASS" if check.get("passed") is True else "FAIL"
@@ -8450,12 +8452,12 @@ def _current_dataset_assessment(
     _check(checks, "track_map_sha256", fixed_map.get("sha256"), EXPECTED_MAP_SHA256)
     _check(checks, "track_map_point_count", fixed_map.get("point_count"), EXPECTED_MAP_POINT_COUNT)
 
-    comparison_shortfalls = sorted(
+    project_gate_shortfalls = sorted(
         [
-            name for name, check in comparison_checks.items()
+            name for name, check in project_gate_checks.items()
             if check.get("passed") is not True
         ]
-        + [f"missing:{name}" for name in missing_comparison_checks]
+        + [f"missing:{name}" for name in missing_project_gate_checks]
     )
     for check in checks.values():
         check["status"] = "PASS" if check["passed"] else "FAIL"
@@ -8516,18 +8518,42 @@ def _current_dataset_assessment(
                 online_nms_scan.get("lost_matched_frames_vs_baseline")
             ),
         },
+        "project_gates": {
+            "scope": "LOCAL_PROJECT_GATES_NOT_PAPER_SECTION_V",
+            "affect_stage_b_engineering_commit": False,
+            "checks": project_gate_checks,
+            "shortfalls": project_gate_shortfalls,
+            "status": (
+                "PROJECT_GATE_SHORTFALL"
+                if project_gate_shortfalls
+                else "PROJECT_GATE_PASS"
+            ),
+        },
         "section_v": {
+            "status": "NOT_OBSERVABLE",
+            "reproduced": False,
+            "reason": (
+                "Stage B alone cannot reproduce complete paper Section V; "
+                "Figure 9 comparative benchmark, Figure 10 closed-world "
+                "cluster truth, and final tracking evidence are absent"
+            ),
             "primary_denominator": "S_ref",
             "primary": dict(primary),
             "near_abs_x_le_40_m": evaluation.get("near_abs_x_le_40_m"),
-            "comparison_checks": comparison_checks,
-            "comparison_shortfalls": comparison_shortfalls,
-            "figure_12_project_checks": figure_12_project_checks,
-            "status": (
-                "COMPARISON_SHORTFALL"
-                if comparison_shortfalls
-                else "COMPARISON_ONLY_NO_REPRODUCTION_VERDICT"
+            "project_gate_checks": project_gate_checks,
+            "project_gate_shortfalls": project_gate_shortfalls,
+            # Compatibility aliases.  These values are local project-gate
+            # outcomes and must not be interpreted as paper comparisons.
+            "comparison_checks": project_gate_checks,
+            "comparison_shortfalls": project_gate_shortfalls,
+            "comparison_shortfalls_scope": (
+                "LEGACY_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V"
             ),
+            "figure_12_project_checks": {
+                name: check
+                for name, check in project_gate_checks.items()
+                if name in PROJECT_POSE_GATE_CHECKS
+            },
         },
         "result_binding": dict(canonical_binding),
         "runtime_binding": {
@@ -8767,17 +8793,12 @@ def assess_current_dual_dataset(
             f"{dataset_id}:{name}"
             for name in dataset_report["blocking_failures"]
         )
-    comparison_shortfalls = {
-        dataset_id: report["section_v"]["comparison_shortfalls"]
+    project_gate_shortfalls = {
+        dataset_id: report["project_gates"]["shortfalls"]
         for dataset_id, report in dataset_reports.items()
-        if report["section_v"]["comparison_shortfalls"]
+        if report["project_gates"]["shortfalls"]
     }
     engineering_passed = not blocking_failures
-    section_v_verdict = (
-        "COMPARISON_SHORTFALL"
-        if comparison_shortfalls
-        else "NOT_OBSERVABLE"
-    )
     return {
         "schema_version": 3,
         "artifact_kind": "stage_b_dual_dataset_combined_acceptance",
@@ -8787,16 +8808,35 @@ def assess_current_dual_dataset(
         "engineering_checkpoint_passed": engineering_passed,
         "engineering_accepted": engineering_passed,
         "commit_allowed": engineering_passed,
-        "section_v_verdict": section_v_verdict,
+        "section_v_verdict": "NOT_OBSERVABLE",
         "section_v_reproduced": False,
         "final_pipeline_acceptance_passed": False,
         "blocking_failures": blocking_failures,
-        "comparison_shortfalls": comparison_shortfalls,
+        "project_gates": {
+            "scope": "LOCAL_PROJECT_GATES_NOT_PAPER_SECTION_V",
+            "affect_stage_b_engineering_commit": False,
+            "status": (
+                "PROJECT_GATE_SHORTFALL"
+                if project_gate_shortfalls
+                else "PROJECT_GATE_PASS"
+            ),
+            "shortfalls": project_gate_shortfalls,
+        },
+        "project_gate_shortfalls": project_gate_shortfalls,
+        # Compatibility alias for existing artifact readers.  These are local
+        # project-gate outcomes, never paper Section V comparison failures.
+        "comparison_shortfalls": project_gate_shortfalls,
+        "comparison_shortfalls_scope": (
+            "LEGACY_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V"
+        ),
         "verdict_contract": {
             "raw_ge3_conditional_recall_is_engineering_gate": True,
             "raw_ge3_threshold": CURRENT_RAW_GE3_CONDITIONAL_RECALL_THRESHOLD,
-            "S_ref_overall_and_near_remain_section_v_comparisons": True,
-            "comparison_shortfall_is_not_relabelled_as_pass": True,
+            "global_near_recall_and_3m_pose_are_project_gates": True,
+            "project_gate_thresholds_and_outcomes_preserved": True,
+            "project_gate_shortfall_is_not_paper_comparison_shortfall": True,
+            "stage_b_section_v_status_always_not_observable": True,
+            "stage_b_can_claim_section_v_reproduced": False,
             "conditional_gate_does_not_create_online_minimum_return_gate": True,
             "online_target_count_cap_applied": False,
             "scene_vehicle_count_used_as_algorithm_limit": False,
@@ -8861,24 +8901,22 @@ def assess(
     )
 
     engineering_checks: dict[str, Any] = {}
-    figure_11_checks: dict[str, Any] = {}
-    figure_12_legacy_checks: dict[str, Any] = {}
+    project_gate_checks: dict[str, Any] = {}
     for name, raw_check in evaluator_checks.items():
         check = dict(_mapping(raw_check, f"evaluator check {name}"))
         check["source"] = "stage_b_pose_evaluator"
-        if name in FIGURE_11_COMPARISON_CHECKS:
+        if name in PROJECT_GATE_CHECKS:
             check["status"] = (
-                "PASS"
+                "PROJECT_GATE_PASS"
                 if check.get("passed") is True
-                else "COMPARISON_SHORTFALL"
+                else "PROJECT_GATE_SHORTFALL"
             )
             check["engineering_gated"] = False
-            figure_11_checks[name] = check
-        elif name in FIGURE_12_NO_PAPER_HARD_THRESHOLD_CHECKS:
-            check["status"] = "REPORTED_NO_PAPER_HARD_THRESHOLD"
-            check["engineering_gated"] = False
-            check["legacy_project_threshold_only"] = True
-            figure_12_legacy_checks[name] = check
+            check["scope"] = "LOCAL_PROJECT_GATE_NOT_PAPER_SECTION_V"
+            check["paper_requirement"] = False
+            if name in PROJECT_POSE_GATE_CHECKS:
+                check["paper_publishes_this_numeric_threshold"] = False
+            project_gate_checks[name] = check
         else:
             check["status"] = (
                 "PASS" if check.get("passed") is True else "FAIL"
@@ -8923,11 +8961,21 @@ def assess(
         for name, check in evidence_checks.items()
         if check.get("passed") is not True
     )
-    comparison_shortfalls = [
+    project_gate_shortfalls = [
         name
-        for name, check in figure_11_checks.items()
-        if check.get("status") == "COMPARISON_SHORTFALL"
+        for name, check in project_gate_checks.items()
+        if check.get("status") == "PROJECT_GATE_SHORTFALL"
     ]
+    recall_project_gate_checks = {
+        name: check
+        for name, check in project_gate_checks.items()
+        if name in PROJECT_RECALL_GATE_CHECKS
+    }
+    pose_project_gate_checks = {
+        name: check
+        for name, check in project_gate_checks.items()
+        if name in PROJECT_POSE_GATE_CHECKS
+    }
 
     primary = cross_tab["figure_11_primary"]
     engineering_verdict = "PASS" if not blocking_failures else "FAIL"
@@ -8982,15 +9030,13 @@ def assess(
             "deferred_to": "Stage C final pipeline acceptance",
         },
     ]
-    if comparison_shortfalls:
-        section_v_verdict = "COMPARISON_SHORTFALL"
-    elif not_observable:
-        section_v_verdict = "NOT_OBSERVABLE"
-    else:
-        section_v_verdict = "PASS"
+    # Stage B has neither the final tracker evidence nor all paper comparison
+    # evidence.  Local gate outcomes can never upgrade or downgrade this paper
+    # status.
+    section_v_verdict = "NOT_OBSERVABLE"
 
     engineering_checkpoint_passed = engineering_verdict == "PASS"
-    section_v_reproduced = section_v_verdict == "PASS"
+    section_v_reproduced = False
     # Stage B is an engineering checkpoint in the user's required A -> B -> C
     # sequence.  Its commit gate can only depend on evidence observable at this
     # stage.  Full Section V reproduction includes tracking and exhaustive
@@ -9021,8 +9067,11 @@ def assess(
             "full_section_v_acceptance_requires": (
                 "final Stage C pipeline evidence and section_v_reproduced=true"
             ),
-            "section_v_comparison_is_not_stage_b_engineering_gate": True,
-            "comparison_shortfall_is_not_relabelled_as_pass": True,
+            "global_near_recall_and_3m_pose_are_project_gates": True,
+            "project_gate_thresholds_and_outcomes_preserved": True,
+            "project_gate_shortfall_is_not_paper_comparison_shortfall": True,
+            "stage_b_section_v_status_always_not_observable": True,
+            "stage_b_can_claim_section_v_reproduced": False,
             "not_observable_is_not_pass": True,
             "section_v_final_acceptance_deferred_to_stage_c": True,
             "stage_c_may_start_only_after_stage_b_commit": True,
@@ -9042,12 +9091,28 @@ def assess(
             "checks": evidence_checks,
         },
         "blocking_failures": blocking_failures,
+        "project_gates": {
+            "scope": "LOCAL_PROJECT_GATES_NOT_PAPER_SECTION_V",
+            "affect_stage_b_engineering_commit": False,
+            "checks": project_gate_checks,
+            "shortfalls": project_gate_shortfalls,
+            "status": (
+                "PROJECT_GATE_SHORTFALL"
+                if project_gate_shortfalls
+                else "PROJECT_GATE_PASS"
+            ),
+        },
+        "project_gate_shortfalls": project_gate_shortfalls,
         "section_v": {
+            "status": "NOT_OBSERVABLE",
+            "reproduced": False,
+            "stage_b_only": True,
             "figure_11": {
-                "status": (
-                    "COMPARISON_SHORTFALL"
-                    if comparison_shortfalls
-                    else "PASS"
+                "status": "NOT_OBSERVABLE",
+                "reason": (
+                    "Stage B lacks the paper Figure 9 benchmark and Figure "
+                    "10 closed-world cluster truth, while this Figure 11 "
+                    "capture is not a full final-pipeline reproduction"
                 ),
                 "primary_denominator": "S_ref",
                 "primary": primary,
@@ -9055,8 +9120,22 @@ def assess(
                     "near_abs_x_le_40_m"
                 ),
                 "signed_x_bins_m": evaluation.get("signed_x_bins_m"),
-                "comparison_checks": figure_11_checks,
-                "shortfalls": comparison_shortfalls,
+                "project_gate_checks": recall_project_gate_checks,
+                "project_gate_shortfalls": [
+                    name
+                    for name in project_gate_shortfalls
+                    if name in PROJECT_RECALL_GATE_CHECKS
+                ],
+                # Compatibility aliases for readers of the previous schema.
+                "comparison_checks": recall_project_gate_checks,
+                "shortfalls": [
+                    name
+                    for name in project_gate_shortfalls
+                    if name in PROJECT_RECALL_GATE_CHECKS
+                ],
+                "comparison_alias_scope": (
+                    "LOCAL_PROJECT_GATES_NOT_PAPER_SECTION_V"
+                ),
                 "raw_observability": cross_tab[
                     "raw_return_capability_diagnostics"
                 ],
@@ -9126,16 +9205,20 @@ def assess(
                     ),
                     "must_not_be_compared_to_paper_figure_12": True,
                 },
-                "legacy_project_threshold_checks": (
-                    figure_12_legacy_checks
-                ),
+                "project_gate_checks": pose_project_gate_checks,
+                "legacy_project_threshold_checks": pose_project_gate_checks,
                 "pose": evaluation.get("pose"),
                 "pose_map_frame": evaluation.get("pose_map_frame"),
                 "figure_12_report": evaluation.get("figure_12"),
             },
             "not_observable": not_observable,
         },
-        "comparison_shortfalls": comparison_shortfalls,
+        # Compatibility alias.  Historically this field was presented as a
+        # paper comparison; it now aliases local project-gate shortfalls only.
+        "comparison_shortfalls": project_gate_shortfalls,
+        "comparison_shortfalls_scope": (
+            "LEGACY_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V"
+        ),
         "not_observable": not_observable,
         "observability_cross_tab": cross_tab,
         "dimension_sensitivity": {

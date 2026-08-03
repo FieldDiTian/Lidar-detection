@@ -61,7 +61,7 @@ from run_stage_c_windows import (
 )
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 ARTIFACT_KIND = "stage_c_tracking_evaluation"
 NORMALIZED_CAPTURE_KIND = "stage_c_normalized_track_capture"
 
@@ -381,7 +381,7 @@ def load_bound_raw_observability(
     }
     handoff = _load_json(stage_b_handoff_path)
     if (
-        handoff.get("schema_version") != 2
+        handoff.get("schema_version") not in (2, 3)
         or handoff.get("artifact_kind")
         != "stage_b_stage_c_profile_handoff"
         or handoff.get("contract_profile") != profile.name
@@ -1817,7 +1817,7 @@ def evaluate(
     temporal_contract = stage_b_temporal_contract_name(
         stage_b_evaluation
     )
-    minimum_tracking_probability = (
+    project_minimum_tracking_probability = (
         profile.s_meas / profile.s_ref
         if thresholds.minimum_tracking_probability is None
         else thresholds.minimum_tracking_probability
@@ -2734,8 +2734,8 @@ def evaluate(
         "tracking_probability",
         tracking_probability,
         ">=",
-        minimum_tracking_probability,
-        tracking_probability >= minimum_tracking_probability,
+        project_minimum_tracking_probability,
+        tracking_probability >= project_minimum_tracking_probability,
     )
     _check(
         checks,
@@ -2890,29 +2890,27 @@ def evaluate(
     # bound, nor a global requirement that confirmed-track probability must
     # be at least raw detection probability. It also explicitly states that
     # the chosen EKF tuning sacrifices x/y precision to obtain smooth
-    # velocity. These project comparison targets therefore remain visible
-    # Section-V shortfalls, but cannot be silently promoted to paper
-    # requirements or used to reject an otherwise correct implementation.
+    # velocity. These are project diagnostics, not Section-V claims.
     #
     # In particular, the formal evidence consists of deliberately disjoint
     # windows. Each reset pays the paper's fixed Mc=6 confirmation delay
     # again. The raw probability comparison remains unmodified and honest,
     # while the cold-start-excluded diagnostic below is advisory only.
-    comparison_check_names = {
+    project_check_names = {
         "p95_position_error_m",
         "paired_tracking_p95_not_worse_than_raw",
         "p95_absolute_speed_error_mps",
         "tracking_probability",
     }
-    engineering_check_names = set(checks) - comparison_check_names
+    engineering_check_names = set(checks) - project_check_names
     engineering_failures = sorted(
         name
         for name in engineering_check_names
         if not checks[name]["passed"]
     )
-    comparison_shortfalls = sorted(
+    project_gate_shortfalls = sorted(
         name
-        for name in comparison_check_names
+        for name in project_check_names
         if not checks[name]["passed"]
     )
     evidence_kind = str(capture.get("evidence_kind"))
@@ -2933,7 +2931,7 @@ def evaluate(
             stage_b_evaluation.get("acceptance") or {}, "acceptance"
         ).get("failures", [])
     )
-    stage_b_section_v_shortfall = bool(
+    stage_b_project_gate_shortfalls = sorted(
         {
             "overall_recall",
             "overall_recall_wilson_lower",
@@ -2944,6 +2942,9 @@ def evaluate(
         }
         & stage_b_failures
     )
+    stage_b_project_gate_shortfall = bool(
+        stage_b_project_gate_shortfalls
+    )
     tracking_effect_checks = {
         "tracking_probability",
         "persistent_true_frames",
@@ -2953,19 +2954,118 @@ def evaluate(
         "median_absolute_speed_error_mps",
         "p95_absolute_speed_error_mps",
     }
-    tracking_effects_pass = all(
+    project_tracking_gates_pass = all(
         checks[name]["passed"] for name in tracking_effect_checks
     )
     if not complete_real_bag_evidence:
         section_v_verdict = "NOT_RUN"
     elif profile.development_only:
         section_v_verdict = "NOT_RUN"
-    elif stage_b_section_v_shortfall or not tracking_effects_pass:
-        section_v_verdict = "COMPARISON_SHORTFALL"
-    elif pipeline_latency["mean"] is None or pipeline_latency["mean"] > 26.0:
-        section_v_verdict = "COMPARISON_SHORTFALL"
     else:
-        section_v_verdict = "PASS"
+        # Figure 9's same-reference 2.5D benchmark is not run here; Figure
+        # 10's point-semantic vehicle/wall truth and Figure 11's exhaustive
+        # semantic false-positive denominator do not exist in Laguna.  A
+        # project threshold or relation to the paper's approximate 26 ms
+        # mean must therefore never manufacture PASS/SHORTFALL.
+        section_v_verdict = "NOT_OBSERVABLE"
+
+    pipeline_mean_ms = pipeline_latency["mean"]
+    if pipeline_mean_ms is None:
+        latency_relation = "NOT_OBSERVABLE"
+    elif math.isclose(float(pipeline_mean_ms), 26.0, abs_tol=1.0e-12):
+        latency_relation = "EQUAL_TO_REPORTED_APPROXIMATE_MEAN"
+    elif float(pipeline_mean_ms) < 26.0:
+        latency_relation = "BELOW_REPORTED_APPROXIMATE_MEAN"
+    else:
+        latency_relation = "ABOVE_REPORTED_APPROXIMATE_MEAN"
+    forward_80m_status = "OBSERVED" if reach else "NOT_OBSERVABLE"
+    figure_12_status = (
+        "MEASURED_NO_NUMERIC_PAPER_GATE"
+        if pair_count or speed_count
+        else "NOT_OBSERVABLE"
+    )
+    paper_not_observable_claims = [
+        "figure_9.same_reference_2_5d_benchmark",
+        "figure_10.point_semantic_vehicle_wall_cluster_truth",
+        "figure_11.semantic_false_positive_probability",
+    ]
+    if not reach:
+        paper_not_observable_claims.append(
+            "figure_11.forward_75_to_85_m_probability"
+        )
+    paper_not_run = section_v_verdict == "NOT_RUN"
+    if paper_not_run:
+        paper_not_observable_claims = []
+    paper_results = {
+        "overall_status": section_v_verdict,
+        "figures": {
+            "figure_9": {
+                "status": "NOT_RUN" if paper_not_run else "NOT_REPRODUCED",
+                "reason": (
+                    "same-reference 2.5D benchmark comparison was not run"
+                ),
+            },
+            "figure_10": {
+                "status": (
+                    "NOT_RUN" if paper_not_run else "NOT_FULLY_OBSERVABLE"
+                ),
+                "reason": (
+                    "Laguna has no exhaustive point-semantic vehicle/wall "
+                    "cluster ground truth"
+                ),
+            },
+            "figure_11": {
+                "status": "NOT_RUN" if paper_not_run else "NOT_OBSERVABLE",
+                "signed_distance_probability_status": (
+                    "OBSERVED" if profile.s_ref else "NOT_OBSERVABLE"
+                ),
+                "forward_75_to_85_m_status": forward_80m_status,
+                "semantic_false_positive_probability_status": (
+                    "NOT_OBSERVABLE"
+                ),
+                "reason": (
+                    "signed-distance curves are reported when covered, but "
+                    "id=10 is not exhaustive scene truth"
+                ),
+            },
+            "figure_12": {
+                "status": "NOT_RUN" if paper_not_run else figure_12_status,
+                "paper_numeric_hard_gate": False,
+                "reason": (
+                    "signed error distributions are reported; the paper "
+                    "does not publish a numeric pass threshold"
+                ),
+            },
+            "latency": {
+                "status": "NOT_RUN" if paper_not_run else latency_relation,
+                "observed_pipeline_mean_ms": pipeline_mean_ms,
+                "paper_reported_approximate_mean_ms": 26.0,
+                "paper_hard_gate": False,
+                "hardware_and_scan_regime_comparable": False,
+            },
+        },
+        "paper_defined_shortfalls": [],
+        "not_observable_claims": paper_not_observable_claims,
+    }
+    project_gate_shortfalls_with_stage_b = [
+        *(f"stage_b:{name}" for name in stage_b_project_gate_shortfalls),
+        *(f"stage_c:{name}" for name in project_gate_shortfalls),
+    ]
+    project_gates = {
+        "status": (
+            "PROJECT_GATE_SHORTFALL"
+            if project_gate_shortfalls_with_stage_b
+            else "PROJECT_GATE_PASS"
+        ),
+        "checks": {
+            name: checks[name] for name in sorted(project_check_names)
+        },
+        "stage_b_shortfalls": stage_b_project_gate_shortfalls,
+        "stage_c_shortfalls": project_gate_shortfalls,
+        "shortfalls": project_gate_shortfalls_with_stage_b,
+        "blocks_engineering": False,
+        "blocks_paper_results": False,
+    }
 
     evidence_failures = []
     if not real_track_bag_evidence:
@@ -3264,25 +3364,50 @@ def evaluate(
             "tracking_core": tracking_latency,
             "pipeline_computational_sum": pipeline_latency,
             "paper_mean_26ms_comparison": {
-                "value": pipeline_latency["mean"],
+                "value": pipeline_mean_ms,
                 "threshold": 26.0,
                 "passed": (
-                    pipeline_latency["mean"] is not None
-                    and pipeline_latency["mean"] <= 26.0
+                    pipeline_mean_ms is not None
+                    and pipeline_mean_ms <= 26.0
                 ),
+                "passed_scope": (
+                    "LEGACY_REPORTED_RESULT_RELATION_ALIAS"
+                ),
+                "relation_to_reported_approximate_mean": latency_relation,
+                "paper_hard_gate": False,
+                "hardware_and_scan_regime_comparable": False,
                 "engineering_gated": False,
             },
         },
         "thresholds": {
             **thresholds.__dict__,
-            "minimum_tracking_probability": minimum_tracking_probability,
+            "project_minimum_tracking_probability": (
+                project_minimum_tracking_probability
+            ),
+            # Deprecated compatibility alias.  This threshold has always
+            # been a project diagnostic and is not a paper-defined gate.
+            "minimum_tracking_probability": (
+                project_minimum_tracking_probability
+            ),
+            "minimum_tracking_probability_scope": (
+                "PROJECT_GATE_DEPRECATED_ALIAS"
+            ),
         },
+        "project_gates": project_gates,
+        "paper_results": paper_results,
         "acceptance": {
             "checks": checks,
             "engineering_check_names": sorted(engineering_check_names),
             "engineering_failures": engineering_failures,
-            "comparison_check_names": sorted(comparison_check_names),
-            "comparison_shortfalls": comparison_shortfalls,
+            "project_check_names": sorted(project_check_names),
+            "project_gate_shortfalls": project_gate_shortfalls,
+            # Deprecated aliases retained for one schema transition.  They
+            # must never be interpreted as paper comparison claims.
+            "comparison_check_names": sorted(project_check_names),
+            "comparison_shortfalls": project_gate_shortfalls,
+            "comparison_shortfalls_scope": (
+                "PROJECT_GATE_DEPRECATED_ALIAS"
+            ),
             # Backward-readable alias for pre-commit tooling.  It deliberately
             # contains only failures that block the engineering checkpoint.
             "metric_failures": engineering_failures,
@@ -3296,10 +3421,20 @@ def evaluate(
         "section_v": {
             "verdict": section_v_verdict,
             "reproduced": section_v_verdict == "PASS",
-            "stage_b_shortfall_carried_forward": (
-                stage_b_section_v_shortfall
+            "paper_results": paper_results,
+            "project_gates": project_gates,
+            "stage_b_project_gate_shortfall_carried_forward": (
+                stage_b_project_gate_shortfall
             ),
-            "tracking_effects_pass": tracking_effects_pass,
+            "project_tracking_gates_pass": project_tracking_gates_pass,
+            # Deprecated aliases; their scope is explicitly project-only.
+            "stage_b_shortfall_carried_forward": (
+                stage_b_project_gate_shortfall
+            ),
+            "tracking_effects_pass": project_tracking_gates_pass,
+            "legacy_shortfall_fields_scope": (
+                "PROJECT_GATE_DEPRECATED_ALIAS"
+            ),
             "false_positive_result": "NOT_OBSERVABLE",
         },
         "frames": frame_reports,

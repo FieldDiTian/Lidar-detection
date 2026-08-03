@@ -28,8 +28,14 @@ from run_stage_c_windows import (
 )
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 REPORT_KIND = "stage_c_compact_acceptance_summary"
+PAPER_OVERALL_STATUSES = frozenset(
+    {"PASS", "COMPARISON_SHORTFALL", "NOT_OBSERVABLE", "NOT_RUN"}
+)
+PAPER_FIGURE_KEYS = frozenset(
+    {"figure_9", "figure_10", "figure_11", "figure_12", "latency"}
+)
 # Backward-compatible public alias for callers that build the legacy default
 # fixtures. Acceptance checks below always use the explicitly resolved profile.
 _DEFAULT_PROFILE = stage_b_contract_profile(DEFAULT_STAGE_B_CONTRACT)
@@ -347,6 +353,37 @@ def _check_capture(
     return failures
 
 
+def _expected_paper_overall_status(
+    paper_results: Mapping[str, Any],
+) -> str:
+    """Recompute the Section-V aggregate without project-gate leakage."""
+
+    figures = _mapping(
+        paper_results.get("figures") or {}, "paper_results.figures"
+    )
+    missing_statuses = {
+        "NOT_RUN",
+        "NOT_REPRODUCED",
+        "NOT_FULLY_OBSERVABLE",
+        "NOT_OBSERVABLE",
+        "NOT_EVALUATED",
+    }
+    statuses = {
+        str(_mapping(figures.get(name) or {}, name).get("status", ""))
+        for name in PAPER_FIGURE_KEYS
+    }
+    if statuses & missing_statuses:
+        return "NOT_OBSERVABLE"
+    paper_shortfalls = paper_results.get("paper_defined_shortfalls")
+    if (
+        "COMPARISON_SHORTFALL" in statuses
+        or isinstance(paper_shortfalls, list)
+        and paper_shortfalls
+    ):
+        return "COMPARISON_SHORTFALL"
+    return "PASS"
+
+
 def _check_evaluation(
     evaluation: Mapping[str, Any], profile: StageBContractProfile
 ) -> list[str]:
@@ -355,7 +392,7 @@ def _check_evaluation(
     )
     expected_binding = _profile_binding(profile)
     if (
-        evaluation.get("schema_version") != 1
+        evaluation.get("schema_version") != 2
         or evaluation.get("artifact_kind") != "stage_c_tracking_evaluation"
     ):
         failures.append("evaluation_schema_or_kind")
@@ -442,10 +479,126 @@ def _check_evaluation(
     )
     if not isinstance(acceptance.get("engineering_failures"), list):
         failures.append("evaluation_engineering_failures_missing")
-    if not isinstance(acceptance.get("comparison_shortfalls"), list):
-        failures.append("evaluation_comparison_shortfalls_missing")
+    project_shortfalls = acceptance.get("project_gate_shortfalls")
+    if not isinstance(project_shortfalls, list):
+        failures.append("evaluation_project_gate_shortfalls_missing")
+        project_shortfalls = []
+    if (
+        acceptance.get("comparison_shortfalls") != project_shortfalls
+        or acceptance.get("comparison_shortfalls_scope")
+        != "PROJECT_GATE_DEPRECATED_ALIAS"
+    ):
+        failures.append("evaluation_legacy_project_alias")
     if acceptance.get("comparison_shortfalls_block_engineering") is not False:
         failures.append("evaluation_acceptance_partition")
+    project_gates = _mapping(
+        evaluation.get("project_gates") or {}, "project_gates"
+    )
+    if not (
+        isinstance(project_gates.get("checks"), Mapping)
+        and isinstance(project_gates.get("shortfalls"), list)
+        and isinstance(project_gates.get("stage_b_shortfalls"), list)
+        and project_gates.get("stage_c_shortfalls") == project_shortfalls
+        and project_gates.get("shortfalls")
+        == [
+            *(
+                f"stage_b:{value}"
+                for value in project_gates.get("stage_b_shortfalls", [])
+            ),
+            *(f"stage_c:{value}" for value in project_shortfalls),
+        ]
+        and project_gates.get("blocks_engineering") is False
+        and project_gates.get("blocks_paper_results") is False
+        and project_gates.get("status")
+        == (
+            "PROJECT_GATE_SHORTFALL"
+            if project_gates.get("shortfalls")
+            else "PROJECT_GATE_PASS"
+        )
+    ):
+        failures.append("evaluation_project_gate_contract")
+    paper_results = _mapping(
+        evaluation.get("paper_results") or {}, "paper_results"
+    )
+    figures = _mapping(
+        paper_results.get("figures") or {}, "paper_results.figures"
+    )
+    if set(figures) != PAPER_FIGURE_KEYS:
+        failures.append("evaluation_paper_figure_coverage")
+    else:
+        allowed_figure_statuses = {
+            "figure_9": {
+                "PASS",
+                "COMPARISON_SHORTFALL",
+                "NOT_REPRODUCED",
+                "NOT_RUN",
+            },
+            "figure_10": {
+                "PASS",
+                "COMPARISON_SHORTFALL",
+                "NOT_FULLY_OBSERVABLE",
+                "NOT_RUN",
+            },
+            "figure_11": {
+                "PASS",
+                "COMPARISON_SHORTFALL",
+                "NOT_OBSERVABLE",
+                "NOT_RUN",
+            },
+            "figure_12": {
+                "MEASURED_NO_NUMERIC_PAPER_GATE",
+                "NOT_OBSERVABLE",
+                "NOT_RUN",
+            },
+            "latency": {
+                "BELOW_REPORTED_APPROXIMATE_MEAN",
+                "EQUAL_TO_REPORTED_APPROXIMATE_MEAN",
+                "ABOVE_REPORTED_APPROXIMATE_MEAN",
+                "NOT_OBSERVABLE",
+                "NOT_RUN",
+            },
+        }
+        if any(
+            str(_mapping(figures[name], name).get("status", ""))
+            not in allowed_figure_statuses[name]
+            for name in PAPER_FIGURE_KEYS
+        ):
+            failures.append("evaluation_paper_figure_status")
+    if not isinstance(paper_results.get("paper_defined_shortfalls"), list):
+        failures.append("evaluation_paper_shortfalls_missing")
+    if not isinstance(paper_results.get("not_observable_claims"), list):
+        failures.append("evaluation_paper_not_observable_missing")
+    if set(figures) == PAPER_FIGURE_KEYS:
+        figure_12_contract = _mapping(figures["figure_12"], "figure_12")
+        latency_contract = _mapping(figures["latency"], "latency")
+        if figure_12_contract.get("status") != "NOT_RUN" and (
+            figure_12_contract.get("paper_numeric_hard_gate") is not False
+        ):
+            failures.append("evaluation_figure_12_hard_gate_contract")
+        if latency_contract.get("status") != "NOT_RUN" and not (
+            latency_contract.get("paper_hard_gate") is False
+            and latency_contract.get("hardware_and_scan_regime_comparable")
+            is False
+        ):
+            failures.append("evaluation_latency_comparison_contract")
+    declared_paper_status = str(paper_results.get("overall_status", ""))
+    if declared_paper_status not in PAPER_OVERALL_STATUSES:
+        failures.append("evaluation_paper_overall_status")
+    elif set(figures) == PAPER_FIGURE_KEYS:
+        expected_paper_status = _expected_paper_overall_status(paper_results)
+        if declared_paper_status != expected_paper_status:
+            failures.append("evaluation_paper_aggregate_mismatch")
+    section_v = _mapping(
+        evaluation.get("section_v") or {}, "evaluation.section_v"
+    )
+    if not (
+        section_v.get("verdict") == declared_paper_status
+        and section_v.get("reproduced")
+        is (declared_paper_status == "PASS")
+        and section_v.get("paper_results") == paper_results
+        and section_v.get("project_gates") == project_gates
+    ):
+        failures.append("evaluation_section_v_partition")
     return failures
 
 
@@ -858,9 +1011,9 @@ def assess(
         str(value)
         for value in acceptance.get("engineering_failures", [])
     ]
-    comparison_shortfalls = [
+    project_gate_shortfalls = [
         str(value)
-        for value in acceptance.get("comparison_shortfalls", [])
+        for value in acceptance.get("project_gate_shortfalls", [])
     ]
     evaluation_accepted = evaluation.get("accepted") is True
     replay_accepted = replay is not None and replay.get("accepted") is True
@@ -874,15 +1027,16 @@ def assess(
         evaluation.get("section_v") or {}, "evaluation.section_v"
     )
     section_v_verdict = str(section_v.get("verdict", "NOT_RUN"))
-    if section_v_verdict not in {
-        "PASS",
-        "COMPARISON_SHORTFALL",
-        "NOT_OBSERVABLE",
-        "NOT_RUN",
-    }:
+    if section_v_verdict not in PAPER_OVERALL_STATUSES:
         raise ContractError(
             f"invalid Stage-C Section V verdict {section_v_verdict!r}"
         )
+    paper_results = _mapping(
+        evaluation.get("paper_results") or {}, "paper_results"
+    )
+    project_gates = _mapping(
+        evaluation.get("project_gates") or {}, "project_gates"
+    )
     section_v_reproduced = (
         engineering_checkpoint_passed and section_v_verdict == "PASS"
     )
@@ -909,7 +1063,14 @@ def assess(
         "final_pipeline_acceptance_passed": (
             final_pipeline_acceptance_passed
         ),
-        "comparison_shortfalls": comparison_shortfalls,
+        "paper_results": paper_results,
+        "project_gates": project_gates,
+        "project_gate_shortfalls": project_gate_shortfalls,
+        # Deprecated alias retained for consumers of summary schema 2.
+        "comparison_shortfalls": project_gate_shortfalls,
+        "comparison_shortfalls_scope": (
+            "PROJECT_GATE_DEPRECATED_ALIAS"
+        ),
         "contract_profile": profile.name,
         "development_only": profile.development_only,
         "formal_acceptance_eligible": not profile.development_only,
@@ -946,7 +1107,10 @@ def assess(
                 "real ROS bag metric gates, formal/slow/loop replay-time "
                 "audit, and independent internal-track invariance all PASS"
             ),
-            "comparison_shortfall_is_not_relabelled_as_pass": True,
+            "project_gate_shortfall_is_not_a_paper_shortfall": True,
+            "comparison_shortfall_alias_scope": (
+                "PROJECT_GATE_DEPRECATED_ALIAS"
+            ),
             "not_observable_is_not_pass": True,
             "full_pipeline_requires_engineering_and_section_v_pass": True,
         },

@@ -1772,7 +1772,7 @@ def test_observable_cross_tab_never_replaces_S_ref() -> None:
     assert not ten["acceptance_gated"]
 
 
-def test_comparison_shortfalls_and_fig12_legacy_limit_do_not_block() -> None:
+def test_project_gate_shortfalls_do_not_become_paper_shortfalls() -> None:
     evaluation, raw, dimension = reports()
     report = assess(
         evaluation,
@@ -1796,10 +1796,33 @@ def test_comparison_shortfalls_and_fig12_legacy_limit_do_not_block() -> None:
     ]
     assert report["commit_allowed"]
     assert not report["final_pipeline_acceptance_passed"]
-    assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert report["section_v_verdict"] == "NOT_OBSERVABLE"
     assert not report["section_v_reproduced"]
     assert report["blocking_failures"] == []
     assert report["legacy_evaluator"]["accepted"] is False
+    assert report["project_gates"]["status"] == (
+        "PROJECT_GATE_SHORTFALL"
+    )
+    assert set(report["project_gates"]["shortfalls"]) == {
+        "overall_recall",
+        "overall_recall_wilson_lower",
+        "near_abs_x_le_40_recall",
+        "near_recall_wilson_lower",
+        "p95_position_error_m",
+        "map_p95_position_error_m",
+    }
+    assert report["comparison_shortfalls"] == report[
+        "project_gate_shortfalls"
+    ]
+    assert report["comparison_shortfalls_scope"] == (
+        "LEGACY_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V"
+    )
+    assert report["section_v"]["status"] == "NOT_OBSERVABLE"
+    for check in report["project_gates"]["checks"].values():
+        assert check["scope"] == (
+            "LOCAL_PROJECT_GATE_NOT_PAPER_SECTION_V"
+        )
+        assert check["engineering_gated"] is False
     assert (
         report["section_v"]["figure_12"][
             "legacy_project_threshold_checks"
@@ -1811,6 +1834,12 @@ def test_comparison_shortfalls_and_fig12_legacy_limit_do_not_block() -> None:
             "legacy_project_threshold_checks"
         ]["p95_position_error_m"]["passed"]
         is False
+    )
+    assert (
+        report["section_v"]["figure_12"][
+            "project_gate_checks"
+        ]["p95_position_error_m"]["status"]
+        == "PROJECT_GATE_SHORTFALL"
     )
     assert report["section_v"]["figure_12"]["radial_position_error"][
         "must_not_be_compared_to_paper_figure_12"
@@ -1858,6 +1887,8 @@ def test_not_observable_section_v_claims_defer_final_gate_not_stage_b() -> None:
         "overall_recall_wilson_lower",
         "near_abs_x_le_40_recall",
         "near_recall_wilson_lower",
+        "p95_position_error_m",
+        "map_p95_position_error_m",
     ):
         evaluation["acceptance"]["checks"][name]["passed"] = True
     evaluation["acceptance"]["failures"] = [
@@ -1883,11 +1914,15 @@ def test_not_observable_section_v_claims_defer_final_gate_not_stage_b() -> None:
     assert report["engineering_checkpoint_passed"]
     assert report["section_v_verdict"] == "NOT_OBSERVABLE"
     assert not report["section_v_reproduced"]
+    assert report["project_gates"]["status"] == "PROJECT_GATE_PASS"
+    assert report["project_gate_shortfalls"] == []
+    assert report["comparison_shortfalls"] == []
     assert report["commit_allowed"]
     assert not report["final_pipeline_acceptance_passed"]
     contract = report["verdict_contract"]
     assert contract["not_observable_is_not_pass"]
     assert contract["section_v_final_acceptance_deferred_to_stage_c"]
+    assert contract["stage_b_can_claim_section_v_reproduced"] is False
     semantic_fp = next(
         claim
         for claim in report["not_observable"]
@@ -4199,7 +4234,7 @@ def test_current_dual_dataset_baseline_passes_engineering_only() -> None:
     assert report["engineering_checkpoint_passed"] is True
     assert report["commit_allowed"] is True
     assert report["blocking_failures"] == []
-    assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert report["section_v_verdict"] == "NOT_OBSERVABLE"
     assert report["section_v_reproduced"] is False
     assert report["final_pipeline_acceptance_passed"] is False
     expected_results = {
@@ -4226,23 +4261,33 @@ def test_current_dual_dataset_baseline_passes_engineering_only() -> None:
         assert gate["passed"] is True
         assert gate["online_classifier_gate"] is False
         assert gate["may_replace_S_ref_section_v_denominator"] is False
-        assert dataset["section_v"]["status"] == "COMPARISON_SHORTFALL"
+        assert dataset["section_v"]["status"] == "NOT_OBSERVABLE"
+        assert dataset["section_v"]["reproduced"] is False
         assert dataset["section_v"]["primary"]["denominator"] == "S_ref"
-        assert set(dataset["section_v"]["comparison_shortfalls"]) == (
+        assert set(dataset["project_gates"]["shortfalls"]) == (
             expected["shortfalls"]
+        )
+        assert dataset["section_v"]["comparison_shortfalls"] == dataset[
+            "project_gates"
+        ]["shortfalls"]
+        assert dataset["section_v"]["comparison_shortfalls_scope"] == (
+            "LEGACY_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V"
         )
         for name, check in dataset["section_v"][
             "comparison_checks"
         ].items():
             expected_status = (
-                "COMPARISON_SHORTFALL"
+                "PROJECT_GATE_SHORTFALL"
                 if name in expected["shortfalls"]
-                else "PASS"
+                else "PROJECT_GATE_PASS"
             )
             assert check["status"] == expected_status
+            assert check["scope"] == (
+                "LOCAL_PROJECT_GATE_NOT_PAPER_SECTION_V"
+            )
 
 
-def test_current_missing_figure_11_check_fails_evidence_but_keeps_shortfall() -> None:
+def test_current_missing_project_gate_check_fails_evidence_only() -> None:
     inputs = current_dual_dataset_inputs()
     evaluation = inputs["datasets"]["laguna_jul26_run1"]["evaluation"]
     missing = "overall_recall"
@@ -4253,13 +4298,16 @@ def test_current_missing_figure_11_check_fails_evidence_but_keeps_shortfall() ->
 
     assert report["engineering_verdict"] == "FAIL"
     assert (
-        "laguna_jul26_run1:figure_11_comparison_check_set_complete"
+        "laguna_jul26_run1:project_gate_check_set_complete"
         in report["blocking_failures"]
     )
-    assert report["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert report["section_v_verdict"] == "NOT_OBSERVABLE"
     assert f"missing:{missing}" in report["comparison_shortfalls"][
         "laguna_jul26_run1"
     ]
+    assert report["comparison_shortfalls_scope"] == (
+        "LEGACY_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V"
+    )
 
 
 def test_current_dimension_requires_scan_end_wire_contract() -> None:
@@ -5260,7 +5308,11 @@ def test_current_dual_dataset_cli_runs_fail_closed_path(
         "laguna_jul26_run1_run2_current_v1"
     )
     assert rendered["engineering_verdict"] == "PASS"
-    assert rendered["section_v_verdict"] == "COMPARISON_SHORTFALL"
+    assert rendered["section_v_verdict"] == "NOT_OBSERVABLE"
+    assert rendered["section_v_reproduced"] is False
+    assert rendered["project_gates"]["status"] == (
+        "PROJECT_GATE_SHORTFALL"
+    )
     assert len(rendered["evidence_files"]) == 28
     assert len(snapshot_calls) == 28
     assert len(set(snapshot_calls)) == 28

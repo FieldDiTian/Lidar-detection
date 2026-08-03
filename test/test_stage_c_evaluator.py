@@ -322,12 +322,18 @@ def evaluate_with_direct_truth(
     )
 
 
+@pytest.mark.parametrize("handoff_schema_version", (2, 3))
 def test_loads_exact_720_frame_raw_observability_from_bound_handoff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    handoff_schema_version: int,
 ) -> None:
     contract_name, evaluation, handoff_path, _ = _bound_raw_fixture(
         tmp_path, monkeypatch
     )
+    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    handoff["schema_version"] = handoff_schema_version
+    _write_json(handoff_path, handoff)
 
     evidence = load_bound_raw_observability(
         handoff_path,
@@ -584,11 +590,25 @@ def test_raw_observable_low_stability_is_an_engineering_failure(
     assert report["scan_sets"]["S_track"]["scans"] == 24
     assert report["association"]["tracking_probability"] == pytest.approx(0.6)
     assert "tracking_probability" in report["acceptance"][
-        "comparison_check_names"
+        "project_check_names"
     ]
+    assert report["section_v"]["verdict"] == "NOT_OBSERVABLE"
+    assert report["section_v"]["reproduced"] is False
+    assert report["paper_results"]["overall_status"] == "NOT_OBSERVABLE"
+    assert report["paper_results"]["paper_defined_shortfalls"] == []
+    assert report["paper_results"]["figures"]["latency"]["status"] == (
+        "ABOVE_REPORTED_APPROXIMATE_MEAN"
+    )
+    assert report["latency_ms"]["paper_mean_26ms_comparison"][
+        "paper_hard_gate"
+    ] is False
+    assert report["project_gates"]["blocks_paper_results"] is False
+    assert report["acceptance"]["comparison_shortfalls_scope"] == (
+        "PROJECT_GATE_DEPRECATED_ALIAS"
+    )
 
 
-def test_ideal_real_capture_passes_engineering_but_carries_shortfall(
+def test_ideal_real_capture_passes_engineering_with_paper_not_observable(
     stage_b_evaluation: dict,
 ) -> None:
     report = evaluate_with_direct_truth(
@@ -680,7 +700,7 @@ def test_ideal_real_capture_passes_engineering_but_carries_shortfall(
         ),
     }
     assert "tracking_probability" in report["acceptance"][
-        "comparison_check_names"
+        "project_check_names"
     ]
     assert "tracking_probability" not in report["acceptance"][
         "engineering_check_names"
@@ -689,8 +709,10 @@ def test_ideal_real_capture_passes_engineering_but_carries_shortfall(
     assert report["figure_12"]["tracking"][
         "map_radial_error_m"
     ]["count"] == EXPECTED_S_MEAS
-    assert report["section_v"]["verdict"] == "COMPARISON_SHORTFALL"
-    assert report["section_v"]["stage_b_shortfall_carried_forward"] is True
+    assert report["section_v"]["verdict"] == "NOT_OBSERVABLE"
+    assert report["section_v"][
+        "stage_b_project_gate_shortfall_carried_forward"
+    ] is True
 
 
 @pytest.mark.parametrize(
@@ -1045,7 +1067,7 @@ def test_fixture_can_never_be_accepted(stage_b_evaluation: dict) -> None:
     assert report["section_v"]["verdict"] == "NOT_RUN"
 
 
-def test_unpublished_tail_targets_are_comparison_not_engineering_gates(
+def test_unpublished_tail_targets_are_project_not_engineering_gates(
     stage_b_evaluation: dict,
 ) -> None:
     capture = ideal_capture(stage_b_evaluation, "rosbag")
@@ -1071,7 +1093,7 @@ def test_unpublished_tail_targets_are_comparison_not_engineering_gates(
     assert report["failures"] == []
     acceptance = report["acceptance"]
     assert acceptance["engineering_failures"] == []
-    assert set(acceptance["comparison_shortfalls"]) == {
+    assert set(acceptance["project_gate_shortfalls"]) == {
         "p95_position_error_m",
         "paired_tracking_p95_not_worse_than_raw",
         "p95_absolute_speed_error_mps",
@@ -1081,7 +1103,8 @@ def test_unpublished_tail_targets_are_comparison_not_engineering_gates(
         acceptance["comparison_thresholds_are_project_not_paper_values"]
         is True
     )
-    assert report["section_v"]["verdict"] == "COMPARISON_SHORTFALL"
+    assert report["section_v"]["verdict"] == "NOT_OBSERVABLE"
+    assert report["paper_results"]["overall_status"] == "NOT_OBSERVABLE"
 
 
 def test_open_world_extra_track_is_unresolved_not_false_positive(
