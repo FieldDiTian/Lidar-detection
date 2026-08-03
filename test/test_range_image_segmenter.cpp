@@ -707,6 +707,9 @@ TEST(RangeImageSegmenterTest,
   retained_config.seams.clear();
   retained_config.vertical_ground_cleanup.enabled = true;
   retained_config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  ASSERT_EQ(
+      retained_config.vertical_ground_cleanup.minimum_elevated_cluster_points,
+      1U);
   const MultiSensorMerger retained_merger(retained_config);
   const auto retained_full = retained_merger.merge({sensor}, true);
   const auto retained_compact = retained_merger.merge({sensor}, false);
@@ -742,6 +745,7 @@ TEST(RangeImageSegmenterTest,
   // Every measured fixture cluster spans far less than 100 m vertically.
   MultiSensorMergeConfig reclassified_config = retained_config;
   reclassified_config.vertical_ground_cleanup.minimum_vertical_span_m = 100.0;
+  reclassified_config.vertical_ground_cleanup.maximum_ground_height_m = 100.0;
   const MultiSensorMerger reclassified_merger(reclassified_config);
   const auto reclassified_full = reclassified_merger.merge({sensor}, true);
   const auto reclassified_compact = reclassified_merger.merge({sensor}, false);

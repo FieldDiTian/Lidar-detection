@@ -34,10 +34,15 @@ INPUT_EXISTENCE_PROBABILITY_POLICY = (
 )
 LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8 = 128
 VERTICAL_GROUND_CLEANUP_POLICY = (
-    "post_merge_vertical_span_lt_minimum_reclassify_ground"
+    "post_merge_thin_cluster_low_or_under_supported_reclassify_ground"
 )
 LAGUNA_MINIMUM_VERTICAL_SPAN_M = 0.03
-ACCEPTANCE_MANIFEST_SCHEMA_VERSION = 2
+LAGUNA_MAXIMUM_GROUND_HEIGHT_M = 0.40
+LAGUNA_MINIMUM_ELEVATED_CLUSTER_POINTS = 3
+STAGE_A_SUMMARY_SCHEMA_VERSION = 4
+SINGLE_DATASET_ACCEPTANCE_SCHEMA_VERSION = 3
+CROSS_DATASET_ACCEPTANCE_SCHEMA_VERSION = 4
+ACCEPTANCE_MANIFEST_SCHEMA_VERSION = 3
 ACCEPTANCE_MANIFEST_ARTIFACT_KIND = (
     "stage_a_laguna_cross_dataset_acceptance_manifest"
 )
@@ -280,6 +285,12 @@ class Thresholds:
     minimum_vertical_cleanup_reclassified_clusters: int = 1
     maximum_vertical_cleanup_minimum_span_m: float = (
         LAGUNA_MINIMUM_VERTICAL_SPAN_M
+    )
+    expected_vertical_cleanup_maximum_ground_height_m: float = (
+        LAGUNA_MAXIMUM_GROUND_HEIGHT_M
+    )
+    expected_vertical_cleanup_minimum_elevated_cluster_points: int = (
+        LAGUNA_MINIMUM_ELEVATED_CLUSTER_POINTS
     )
 
 
@@ -1672,9 +1683,19 @@ def assess(
     expected_vertical_cleanup = vertical_cleanup_expected or {
         "enabled": True,
         "minimum_vertical_span_m": LAGUNA_MINIMUM_VERTICAL_SPAN_M,
+        "maximum_ground_height_m": LAGUNA_MAXIMUM_GROUND_HEIGHT_M,
+        "minimum_elevated_cluster_points": (
+            LAGUNA_MINIMUM_ELEVATED_CLUSTER_POINTS
+        ),
     }
     expected_vertical_span = _finite_number(
         expected_vertical_cleanup.get("minimum_vertical_span_m")
+    )
+    expected_maximum_ground_height = _finite_number(
+        expected_vertical_cleanup.get("maximum_ground_height_m")
+    )
+    expected_minimum_elevated_cluster_points = _non_negative_integer(
+        expected_vertical_cleanup.get("minimum_elevated_cluster_points")
     )
 
     def exact(name: str, actual: Any, expected: Any) -> None:
@@ -1736,7 +1757,7 @@ def assess(
     exact(
         "replay_schema_with_strict_paper_semantics",
         replay.get("schema_version"),
-        3,
+        STAGE_A_SUMMARY_SCHEMA_VERSION,
     )
     replay_input_adapter = _object(replay.get("input_adapter"))
     exact(
@@ -1882,6 +1903,18 @@ def assess(
         if expected_vertical_span is not None
         else math.nan,
     )
+    numeric_exact(
+        "replay_vertical_ground_cleanup_maximum_ground_height_m",
+        replay_vertical_cleanup.get("maximum_ground_height_m"),
+        expected_maximum_ground_height
+        if expected_maximum_ground_height is not None
+        else math.nan,
+    )
+    exact(
+        "replay_vertical_ground_cleanup_minimum_elevated_cluster_points",
+        replay_vertical_cleanup.get("minimum_elevated_cluster_points"),
+        expected_minimum_elevated_cluster_points,
+    )
     exact(
         "replay_vertical_ground_cleanup_diagnostic_frames",
         replay_vertical_cleanup.get("diagnostic_frames"),
@@ -1928,7 +1961,7 @@ def assess(
     exact(
         "broad_replay_schema",
         broad_replay.get("schema_version"),
-        3,
+        STAGE_A_SUMMARY_SCHEMA_VERSION,
     )
     exact(
         "broad_replay_accepted",
@@ -2018,6 +2051,18 @@ def assess(
         expected_vertical_span
         if expected_vertical_span is not None
         else math.nan,
+    )
+    numeric_exact(
+        "broad_replay_vertical_ground_cleanup_maximum_ground_height_m",
+        broad_vertical_cleanup.get("maximum_ground_height_m"),
+        expected_maximum_ground_height
+        if expected_maximum_ground_height is not None
+        else math.nan,
+    )
+    exact(
+        "broad_replay_vertical_ground_cleanup_minimum_elevated_cluster_points",
+        broad_vertical_cleanup.get("minimum_elevated_cluster_points"),
+        expected_minimum_elevated_cluster_points,
     )
     exact(
         "broad_replay_vertical_ground_cleanup_diagnostic_frames",
@@ -3101,7 +3146,7 @@ def assess(
         if not check["passed"]
     ]
     return {
-        "schema_version": 2,
+        "schema_version": SINGLE_DATASET_ACCEPTANCE_SCHEMA_VERSION,
         "stage": "A - Point Cloud Segmentation",
         "accepted": not failures,
         "evidence_scope": {
@@ -3558,7 +3603,12 @@ def assess_cross_dataset(
     exact(
         "manifest_vertical_ground_cleanup_fields",
         sorted(vertical_cleanup_expected),
-        ["enabled", "minimum_vertical_span_m"],
+        [
+            "enabled",
+            "maximum_ground_height_m",
+            "minimum_elevated_cluster_points",
+            "minimum_vertical_span_m",
+        ],
     )
     exact(
         "manifest_vertical_ground_cleanup_enabled",
@@ -3574,6 +3624,16 @@ def assess_cross_dataset(
         and 0.0 < expected_vertical_span
         <= thresholds.maximum_vertical_cleanup_minimum_span_m,
         True,
+    )
+    exact(
+        "manifest_vertical_ground_cleanup_maximum_ground_height_m",
+        vertical_cleanup_expected.get("maximum_ground_height_m"),
+        thresholds.expected_vertical_cleanup_maximum_ground_height_m,
+    )
+    exact(
+        "manifest_vertical_ground_cleanup_minimum_elevated_cluster_points",
+        vertical_cleanup_expected.get("minimum_elevated_cluster_points"),
+        thresholds.expected_vertical_cleanup_minimum_elevated_cluster_points,
     )
     exact(
         "canonical_config_vertical_ground_cleanup",
@@ -4606,7 +4666,7 @@ def assess_cross_dataset(
         if not check["passed"]
     ]
     return {
-        "schema_version": 3,
+        "schema_version": CROSS_DATASET_ACCEPTANCE_SCHEMA_VERSION,
         "artifact_kind": "stage_a_cross_dataset_acceptance",
         "stage": "A - Point Cloud Segmentation",
         "cohort_version": ACCEPTANCE_COHORT_VERSION,
@@ -4723,6 +4783,12 @@ def _load_manifest_evidence(
         "enabled": config_vertical_cleanup.get("enabled"),
         "minimum_vertical_span_m": config_vertical_cleanup.get(
             "minimum_vertical_span_m"
+        ),
+        "maximum_ground_height_m": config_vertical_cleanup.get(
+            "maximum_ground_height_m"
+        ),
+        "minimum_elevated_cluster_points": config_vertical_cleanup.get(
+            "minimum_elevated_cluster_points"
         ),
     }
 

@@ -43,9 +43,12 @@ INPUT_EXISTENCE_PROBABILITY_POLICY = (
 )
 LAGUNA_MINIMUM_EXISTENCE_PROBABILITY_UINT8 = 128
 VERTICAL_GROUND_CLEANUP_POLICY = (
-    "post_merge_vertical_span_lt_minimum_reclassify_ground"
+    "post_merge_thin_cluster_low_or_under_supported_reclassify_ground"
 )
 LAGUNA_MINIMUM_VERTICAL_SPAN_M = 0.03
+LAGUNA_MAXIMUM_GROUND_HEIGHT_M = 0.40
+LAGUNA_MINIMUM_ELEVATED_CLUSTER_POINTS = 3
+REPORT_SCHEMA_VERSION = 4
 NGRIR_OBSERVED_RECOVERY_POLICY = (
     "original_observed_return_supported_by_original_non_ground_"
     "same_final_bfs_label"
@@ -96,6 +99,12 @@ class Thresholds:
     expected_minimum_vertical_span_m: float = (
         LAGUNA_MINIMUM_VERTICAL_SPAN_M
     )
+    expected_maximum_ground_height_m: float = (
+        LAGUNA_MAXIMUM_GROUND_HEIGHT_M
+    )
+    expected_minimum_elevated_cluster_points: int = (
+        LAGUNA_MINIMUM_ELEVATED_CLUSTER_POINTS
+    )
     expected_ngrir_observed_recovery_max_range_delta_m: float = (
         LAGUNA_NGRIR_OBSERVED_RECOVERY_MAX_RANGE_DELTA_M
     )
@@ -139,6 +148,13 @@ def _non_negative_int(value: str) -> int:
     return parsed
 
 
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be positive")
+    return parsed
+
+
 def _positive_float(value: str) -> float:
     parsed = float(value)
     if not math.isfinite(parsed) or parsed <= 0.0:
@@ -152,6 +168,13 @@ def _non_negative_float(value: str) -> float:
         raise argparse.ArgumentTypeError(
             "value must be finite and non-negative"
         )
+    return parsed
+
+
+def _finite_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise argparse.ArgumentTypeError("value must be finite")
     return parsed
 
 
@@ -772,15 +795,30 @@ def _vertical_ground_cleanup(
         minimum_vertical_span = _parse_float(
             values, "merged_minimum_vertical_span_m"
         )
+        maximum_ground_height = _parse_float(
+            values, "merged_maximum_ground_height_m"
+        )
+        minimum_elevated_cluster_points = _parse_counter(
+            values, "merged_minimum_elevated_cluster_points"
+        )
         policy_matches = (
             values.get("merged_vertical_ground_cleanup_policy")
             == VERTICAL_GROUND_CLEANUP_POLICY
             and values.get("merged_vertical_ground_cleanup_enabled")
             == "true"
             and minimum_vertical_span is not None
+            and maximum_ground_height is not None
+            and minimum_elevated_cluster_points
+            == thresholds.expected_minimum_elevated_cluster_points
             and math.isclose(
                 minimum_vertical_span,
                 thresholds.expected_minimum_vertical_span_m,
+                rel_tol=0.0,
+                abs_tol=1.0e-9,
+            )
+            and math.isclose(
+                maximum_ground_height,
+                thresholds.expected_maximum_ground_height_m,
                 rel_tol=0.0,
                 abs_tol=1.0e-9,
             )
@@ -844,6 +882,12 @@ def _vertical_ground_cleanup(
         "enabled": True,
         "minimum_vertical_span_m": (
             thresholds.expected_minimum_vertical_span_m
+        ),
+        "maximum_ground_height_m": (
+            thresholds.expected_maximum_ground_height_m
+        ),
+        "minimum_elevated_cluster_points": (
+            thresholds.expected_minimum_elevated_cluster_points
         ),
         "diagnostic_frames": len(diagnostics),
         "policy_verified_frames": policy_frames,
@@ -1456,7 +1500,7 @@ def build_summary(
     )
 
     return {
-        "schema_version": 3,
+        "schema_version": REPORT_SCHEMA_VERSION,
         "acceptance_scope": {
             "performance_and_data_flow": True,
             "perception_quality_ground_truth_evaluated": False,
@@ -1613,6 +1657,16 @@ def create_argument_parser() -> argparse.ArgumentParser:
         default=Thresholds.expected_minimum_vertical_span_m,
     )
     parser.add_argument(
+        "--expected-maximum-ground-height-m",
+        type=_finite_float,
+        default=Thresholds.expected_maximum_ground_height_m,
+    )
+    parser.add_argument(
+        "--expected-minimum-elevated-cluster-points",
+        type=_positive_int,
+        default=Thresholds.expected_minimum_elevated_cluster_points,
+    )
+    parser.add_argument(
         "--expected-ngrir-observed-recovery-max-range-delta-m",
         type=_positive_float,
         default=(
@@ -1659,6 +1713,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         expected_minimum_vertical_span_m=(
             arguments.expected_minimum_vertical_span_m
+        ),
+        expected_maximum_ground_height_m=(
+            arguments.expected_maximum_ground_height_m
+        ),
+        expected_minimum_elevated_cluster_points=(
+            arguments.expected_minimum_elevated_cluster_points
         ),
         expected_ngrir_observed_recovery_max_range_delta_m=(
             arguments

@@ -503,6 +503,9 @@ def test_default_cli_preserves_exact_installed_launch_command() -> None:
     assert arguments.stage_c_config is None
     assert arguments.minimum_ground_pair_distance_m_override is None
     assert arguments.vertical_ground_cleanup_enabled_override is None
+    assert (
+        arguments.vertical_ground_cleanup_maximum_height_m_override is None
+    )
     assert arguments.pipeline == "stage-b"
     assert arguments.execution_mode == "standalone"
     assert arguments.output_report is None
@@ -840,6 +843,51 @@ def test_vertical_ground_cleanup_override_cli_rejects_bool_aliases(
         )
 
 
+@pytest.mark.parametrize("value", ("-0.2", "0", "0.4", "1.25"))
+def test_vertical_ground_cleanup_maximum_height_cli_accepts_signed_finite(
+    value: str,
+) -> None:
+    arguments = argument_parser().parse_args(
+        [
+            "--raw-bag",
+            "raw",
+            "--decoded-bag",
+            "decoded",
+            "--output",
+            "output",
+            "--window",
+            "214:12",
+            "--vertical-ground-cleanup-maximum-height-m-override",
+            value,
+        ]
+    )
+    assert (
+        arguments.vertical_ground_cleanup_maximum_height_m_override
+        == pytest.approx(float(value))
+    )
+
+
+@pytest.mark.parametrize("value", ("nan", "inf", "-inf", "bad"))
+def test_vertical_ground_cleanup_maximum_height_cli_rejects_nonfinite(
+    value: str,
+) -> None:
+    with pytest.raises(SystemExit):
+        argument_parser().parse_args(
+            [
+                "--raw-bag",
+                "raw",
+                "--decoded-bag",
+                "decoded",
+                "--output",
+                "output",
+                "--window",
+                "214:12",
+                "--vertical-ground-cleanup-maximum-height-m-override",
+                value,
+            ]
+        )
+
+
 def test_ground_pair_override_is_launched_and_bound_in_capture_report(
     tmp_path: Path,
 ) -> None:
@@ -915,6 +963,47 @@ def test_vertical_ground_cleanup_override_is_launched_and_bound_in_report(
     )[-1] == "vertical_ground_cleanup_enabled_override:=true"
 
 
+def test_vertical_ground_cleanup_maximum_height_is_bound_in_report(
+    tmp_path: Path,
+) -> None:
+    stage_a_config = tmp_path / "stage_a.yaml"
+    stage_b_config = tmp_path / "stage_b.yaml"
+    stage_a_config.write_text("stage_a\n", encoding="utf-8")
+    stage_b_config.write_text("stage_b\n", encoding="utf-8")
+    stage_a = _segmentation_config_provenance(stage_a_config)
+    stage_b = _vehicle_detection_config_provenance(stage_b_config)
+    arguments = SimpleNamespace(
+        repository=tmp_path / "repo",
+        output=tmp_path / "capture",
+        raw_bag=tmp_path / "raw",
+        decoded_bag=tmp_path / "decoded",
+        window=[parse_window("214:12")],
+        vertical_ground_cleanup_maximum_height_m_override=0.35,
+    )
+
+    report = _capture_report(
+        arguments,
+        stage_a,
+        stage_b,
+        runtime_package=_runtime_package_fixture(tmp_path),
+    )
+    parameter = runner.VERTICAL_GROUND_CLEANUP_MAXIMUM_HEIGHT_PARAMETER
+    assert report["runtime_binding"]["stage_a_parameter_overrides"] == {
+        parameter: pytest.approx(0.35)
+    }
+    assert report["runtime_binding"]["launch_command"][-1] == (
+        "vertical_ground_cleanup_maximum_height_m_override:=0.35"
+    )
+
+    for invalid in (True, float("inf"), "0.4"):
+        with pytest.raises(ValueError, match="maximum-height.*finite"):
+            _stage_b_launch_command(
+                stage_a,
+                stage_b,
+                vertical_ground_cleanup_maximum_height_m_override=invalid,
+            )
+
+
 def _load_segmentation_launch_module():
     path = ROOT / "launch" / "laguna_segmentation.launch.py"
     specification = importlib.util.spec_from_file_location(
@@ -939,7 +1028,12 @@ def test_segmentation_launch_appends_typed_override_after_canonical_yaml() -> No
     launch_module = _load_segmentation_launch_module()
 
     default_parameters = launch_module._segmentation_parameters(
-        object(), "canonical.yaml", "true", _LaunchValue(""), _LaunchValue("")
+        object(),
+        "canonical.yaml",
+        "true",
+        _LaunchValue(""),
+        _LaunchValue(""),
+        _LaunchValue(""),
     )
     guarded_parameters = launch_module._segmentation_parameters(
         object(),
@@ -947,6 +1041,7 @@ def test_segmentation_launch_appends_typed_override_after_canonical_yaml() -> No
         "true",
         _LaunchValue("0.005"),
         _LaunchValue("false"),
+        _LaunchValue("0.35"),
     )
 
     assert default_parameters == [
@@ -972,6 +1067,15 @@ def test_segmentation_launch_appends_typed_override_after_canonical_yaml() -> No
     ]
     assert cleanup_value.value_type is bool
     assert cleanup_value.value is False
+    maximum_height_override = guarded_parameters[4]
+    assert set(maximum_height_override) == {
+        launch_module.VERTICAL_GROUND_CLEANUP_MAXIMUM_HEIGHT_PARAMETER
+    }
+    maximum_height_value = maximum_height_override[
+        launch_module.VERTICAL_GROUND_CLEANUP_MAXIMUM_HEIGHT_PARAMETER
+    ]
+    assert maximum_height_value.value_type is float
+    assert maximum_height_value.value == pytest.approx(0.35)
     declared_arguments = {
         action.name
         for action in launch_module.generate_launch_description().entities
@@ -979,6 +1083,10 @@ def test_segmentation_launch_appends_typed_override_after_canonical_yaml() -> No
     }
     assert "minimum_ground_pair_distance_m_override" in declared_arguments
     assert "vertical_ground_cleanup_enabled_override" in declared_arguments
+    assert (
+        "vertical_ground_cleanup_maximum_height_m_override"
+        in declared_arguments
+    )
 
 
 @pytest.mark.parametrize("value", ("-0.001", "nan", "inf", "bad"))
@@ -991,6 +1099,7 @@ def test_segmentation_launch_rejects_invalid_direct_override(value: str) -> None
             "canonical.yaml",
             "true",
             _LaunchValue(value),
+            _LaunchValue(""),
             _LaunchValue(""),
         )
 
@@ -1006,6 +1115,23 @@ def test_segmentation_launch_rejects_invalid_direct_bool_override(
             object(),
             "canonical.yaml",
             "true",
+            _LaunchValue(""),
+            _LaunchValue(value),
+            _LaunchValue(""),
+        )
+
+
+@pytest.mark.parametrize("value", ("nan", "inf", "-inf", "bad"))
+def test_segmentation_launch_rejects_invalid_maximum_height_override(
+    value: str,
+) -> None:
+    launch_module = _load_segmentation_launch_module()
+    with pytest.raises(ValueError, match="maximum_height.*finite"):
+        launch_module._segmentation_parameters(
+            object(),
+            "canonical.yaml",
+            "true",
+            _LaunchValue(""),
             _LaunchValue(""),
             _LaunchValue(value),
         )
@@ -1035,6 +1161,14 @@ def test_detection_launch_forwards_vertical_ground_cleanup_override() -> None:
 
     assert "vertical_ground_cleanup_enabled_override" in declared_arguments
     assert "vertical_ground_cleanup_enabled_override" in forwarded_arguments
+    assert (
+        "vertical_ground_cleanup_maximum_height_m_override"
+        in declared_arguments
+    )
+    assert (
+        "vertical_ground_cleanup_maximum_height_m_override"
+        in forwarded_arguments
+    )
 
 
 def test_live_only_cli_needs_no_result_bag_path() -> None:
@@ -2277,6 +2411,18 @@ def test_stage_c_launch_fails_closed_for_vertical_cleanup_override(
             _target_tracking_config_provenance(paths[2]),
             execution_mode,
             vertical_ground_cleanup_enabled_override=False,
+        )
+
+    with pytest.raises(
+        ValueError, match="vertical ground cleanup maximum-height override"
+    ):
+        _pipeline_launch_command(
+            "stage-c",
+            _segmentation_config_provenance(paths[0]),
+            _vehicle_detection_config_provenance(paths[1]),
+            _target_tracking_config_provenance(paths[2]),
+            execution_mode,
+            vertical_ground_cleanup_maximum_height_m_override=0.4,
         )
 
 

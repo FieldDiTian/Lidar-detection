@@ -207,6 +207,8 @@ def test_laguna_range_image_and_paper_parameters(parameters):
     assert merge["vertical_ground_cleanup"] == {
         "enabled": True,
         "minimum_vertical_span_m": pytest.approx(0.03),
+        "maximum_ground_height_m": pytest.approx(0.40),
+        "minimum_elevated_cluster_points": 3,
     }
     assert merge["front_left"] == {
         "enabled": True,

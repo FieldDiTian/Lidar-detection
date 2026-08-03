@@ -16,6 +16,9 @@ GROUND_PAIR_DISTANCE_PARAMETER = (
 VERTICAL_GROUND_CLEANUP_ENABLED_PARAMETER = (
     "merge.vertical_ground_cleanup.enabled"
 )
+VERTICAL_GROUND_CLEANUP_MAXIMUM_HEIGHT_PARAMETER = (
+    "merge.vertical_ground_cleanup.maximum_ground_height_m"
+)
 
 
 def _static_lidar_transform(name, child_frame, xyz, yaw):
@@ -92,12 +95,40 @@ def _vertical_ground_cleanup_override_parameters(value_text):
     ]
 
 
+def _vertical_ground_cleanup_maximum_height_override_parameters(value_text):
+    """Return an opt-in signed finite base_link-height override."""
+
+    stripped = str(value_text).strip()
+    if not stripped:
+        return []
+    try:
+        value = float(stripped)
+    except ValueError as error:
+        raise ValueError(
+            "vertical_ground_cleanup_maximum_height_m_override must be a "
+            "finite number"
+        ) from error
+    if not math.isfinite(value):
+        raise ValueError(
+            "vertical_ground_cleanup_maximum_height_m_override must be a "
+            "finite number"
+        )
+    return [
+        {
+            VERTICAL_GROUND_CLEANUP_MAXIMUM_HEIGHT_PARAMETER: ParameterValue(
+                value, value_type=float
+            )
+        }
+    ]
+
+
 def _segmentation_parameters(
     context,
     params_file,
     use_sim_time,
     ground_pair_distance_override,
     vertical_ground_cleanup_enabled_override,
+    vertical_ground_cleanup_maximum_height_override,
 ):
     parameters = [params_file, {"use_sim_time": use_sim_time}]
     parameters.extend(
@@ -110,6 +141,11 @@ def _segmentation_parameters(
             vertical_ground_cleanup_enabled_override.perform(context)
         )
     )
+    parameters.extend(
+        _vertical_ground_cleanup_maximum_height_override_parameters(
+            vertical_ground_cleanup_maximum_height_override.perform(context)
+        )
+    )
     return parameters
 
 
@@ -119,6 +155,7 @@ def _launch_segmentation_node(
     use_sim_time,
     ground_pair_distance_override,
     vertical_ground_cleanup_enabled_override,
+    vertical_ground_cleanup_maximum_height_override,
 ):
     return [
         Node(
@@ -132,6 +169,7 @@ def _launch_segmentation_node(
                 use_sim_time,
                 ground_pair_distance_override,
                 vertical_ground_cleanup_enabled_override,
+                vertical_ground_cleanup_maximum_height_override,
             ),
         )
     ]
@@ -145,6 +183,9 @@ def generate_launch_description():
     )
     vertical_ground_cleanup_enabled_override = LaunchConfiguration(
         "vertical_ground_cleanup_enabled_override"
+    )
+    vertical_ground_cleanup_maximum_height_override = LaunchConfiguration(
+        "vertical_ground_cleanup_maximum_height_m_override"
     )
 
     return LaunchDescription(
@@ -181,6 +222,14 @@ def generate_launch_description():
                     "override; empty preserves params_file"
                 ),
             ),
+            DeclareLaunchArgument(
+                "vertical_ground_cleanup_maximum_height_m_override",
+                default_value="",
+                description=(
+                    "Optional finite signed Stage-A base_link maximum ground "
+                    "height override; empty preserves params_file"
+                ),
+            ),
             _static_lidar_transform(
                 "base_to_luminar_front",
                 "luminar_front",
@@ -206,6 +255,7 @@ def generate_launch_description():
                     use_sim_time,
                     ground_pair_distance_override,
                     vertical_ground_cleanup_enabled_override,
+                    vertical_ground_cleanup_maximum_height_override,
                 ],
             ),
         ]

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -98,6 +99,26 @@ make_two_point_cluster_sensor(std::uint16_t sensor_id, double first_azimuth,
   sensor.segmentation.clusters[0U].input_indices.push_back(1U);
   sensor.segmentation.stats.clustered_input_points = 2U;
   return sensor;
+}
+
+void append_point_to_cluster(lidar_detection::SensorSegmentation &sensor,
+                             std::size_t label, double z) {
+  ASSERT_LT(label, sensor.segmentation.clusters.size());
+  ASSERT_FALSE(sensor.segmentation.clusters[label].input_offsets.empty());
+  const auto input_offset = sensor.points.size();
+  auto point =
+      sensor.points[sensor.segmentation.clusters[label].input_offsets.front()];
+  point.x += 0.05 * static_cast<double>(input_offset + 1U);
+  point.z = z;
+  point.input_index = input_offset;
+  sensor.points.push_back(point);
+  sensor.segmentation.labels_by_input.push_back(
+      static_cast<std::int32_t>(label));
+  sensor.segmentation.classes_by_input.push_back(
+      lidar_detection::InputPointClass::kNonGround);
+  sensor.segmentation.clusters[label].input_offsets.push_back(input_offset);
+  sensor.segmentation.clusters[label].input_indices.push_back(input_offset);
+  ++sensor.segmentation.stats.clustered_input_points;
 }
 
 TEST(MultiSensorMerger, MergesOnlyNearbyClustersAcrossConfiguredSeam) {
@@ -414,6 +435,59 @@ TEST(MultiSensorMerger, VerticalSpanIsEvaluatedAfterThreeSensorSeamMerge) {
   EXPECT_EQ(compact.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
 }
 
+TEST(MultiSensorMerger,
+     VerticalCleanupCountsElevatedSupportAfterSeamMergeInBothModes) {
+  auto config = default_config();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.03;
+  config.vertical_ground_cleanup.maximum_ground_height_m = 0.40;
+  config.vertical_ground_cleanup.minimum_elevated_cluster_points = 3U;
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  auto retained_front = make_sensor(0U, 1.05, 5.0, 0.0);
+  retained_front.points[0U].z = 0.60;
+  auto retained_left =
+      make_two_point_cluster_sensor(1U, -1.05, -1.04, 0.605, 0.61);
+  const auto retained_full =
+      merger.merge({retained_front, retained_left}, true);
+  const auto retained_compact =
+      merger.merge({retained_front, retained_left}, false);
+
+  for (const auto *result : {&retained_full, &retained_compact}) {
+    EXPECT_EQ(result->stats.cluster_unions, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_candidate_clusters, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_clusters, 0U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_points, 0U);
+    EXPECT_EQ(result->stats.output_clusters, 1U);
+    EXPECT_EQ(result->points.size(), 3U);
+  }
+  ASSERT_EQ(retained_full.clusters.size(), 1U);
+  EXPECT_EQ(retained_full.clusters[0U].point_offsets.size(), 3U);
+  EXPECT_EQ(retained_full.clusters[0U].sensor_mask, 0b11U);
+
+  auto rejected_front = make_sensor(0U, 1.05, 5.0, 0.0);
+  rejected_front.points[0U].z = 0.60;
+  auto rejected_left = make_sensor(1U, -1.05, 5.1, 0.0);
+  rejected_left.points[0U].z = 0.61;
+  const auto rejected_full =
+      merger.merge({rejected_front, rejected_left}, true);
+  const auto rejected_compact =
+      merger.merge({rejected_front, rejected_left}, false);
+
+  for (const auto *result : {&rejected_full, &rejected_compact}) {
+    EXPECT_EQ(result->stats.cluster_unions, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_candidate_clusters, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_clusters, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_points, 2U);
+    EXPECT_EQ(result->stats.output_clusters, 0U);
+  }
+  ASSERT_EQ(rejected_full.points.size(), 2U);
+  EXPECT_EQ(rejected_full.points[0U].label, lidar_detection::kGroundLabel);
+  EXPECT_EQ(rejected_full.points[1U].label, lidar_detection::kGroundLabel);
+  EXPECT_TRUE(rejected_full.clusters.empty());
+  EXPECT_TRUE(rejected_compact.points.empty());
+}
+
 TEST(MultiSensorMerger, VerticalCleanupUsesStrictMinimumSpanBoundary) {
   auto config = default_config();
   config.seams.clear();
@@ -429,6 +503,148 @@ TEST(MultiSensorMerger, VerticalCleanupUsesStrictMinimumSpanBoundary) {
   EXPECT_EQ(result.stats.output_clusters, 1U);
   EXPECT_EQ(result.stats.vertical_ground_cleanup_reclassified_clusters, 0U);
   ASSERT_EQ(result.clusters.size(), 1U);
+}
+
+TEST(MultiSensorMerger, VerticalCleanupUsesStrictMaximumHeightBoundary) {
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.03;
+  config.vertical_ground_cleanup.maximum_ground_height_m = 0.40;
+  ASSERT_EQ(config.vertical_ground_cleanup.minimum_elevated_cluster_points, 1U);
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  auto sensor = make_vertical_span_sensor({0.01, 0.01, 0.01});
+  const std::vector<double> maximum_heights{0.399, 0.400, 0.401};
+  for (std::size_t label = 0U; label < maximum_heights.size(); ++label) {
+    sensor.points[2U * label].z = maximum_heights[label] - 0.01;
+    sensor.points[2U * label + 1U].z = maximum_heights[label];
+  }
+
+  const auto full = merger.merge({sensor}, true);
+  const auto compact = merger.merge({sensor}, false);
+
+  for (const auto *result : {&full, &compact}) {
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_candidate_clusters, 3U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_clusters, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_points, 2U);
+    EXPECT_EQ(result->stats.output_clusters, 2U);
+  }
+  ASSERT_EQ(full.points.size(), 6U);
+  EXPECT_EQ(full.points[0U].label, lidar_detection::kGroundLabel);
+  EXPECT_EQ(full.points[1U].label, lidar_detection::kGroundLabel);
+  EXPECT_EQ(full.points[2U].label, 0);
+  EXPECT_EQ(full.points[3U].label, 0);
+  EXPECT_EQ(full.points[4U].label, 1);
+  EXPECT_EQ(full.points[5U].label, 1);
+  ASSERT_EQ(compact.points.size(), 4U);
+  EXPECT_EQ(compact.points[0U].source_index, 2U);
+  EXPECT_EQ(compact.points[1U].source_index, 3U);
+  EXPECT_EQ(compact.points[2U].source_index, 4U);
+  EXPECT_EQ(compact.points[3U].source_index, 5U);
+}
+
+TEST(MultiSensorMerger,
+     VerticalCleanupUsesStrictElevatedPointSupportBoundaryInBothModes) {
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.03;
+  config.vertical_ground_cleanup.maximum_ground_height_m = 0.40;
+  config.vertical_ground_cleanup.minimum_elevated_cluster_points = 3U;
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  auto sensor = make_vertical_span_sensor({0.01, 0.01});
+  sensor.points[0U].z = 0.60;
+  sensor.points[1U].z = 0.61;
+  sensor.points[2U].z = 0.70;
+  sensor.points[3U].z = 0.71;
+  append_point_to_cluster(sensor, 1U, 0.705);
+
+  const auto full = merger.merge({sensor}, true);
+  const auto compact = merger.merge({sensor}, false);
+
+  for (const auto *result : {&full, &compact}) {
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_candidate_clusters, 2U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_clusters, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_points, 2U);
+    EXPECT_EQ(result->stats.output_clusters, 1U);
+  }
+
+  ASSERT_EQ(full.points.size(), 5U);
+  EXPECT_EQ(full.points[0U].label, lidar_detection::kGroundLabel);
+  EXPECT_EQ(full.points[1U].label, lidar_detection::kGroundLabel);
+  EXPECT_EQ(full.points[2U].label, 0);
+  EXPECT_EQ(full.points[3U].label, 0);
+  EXPECT_EQ(full.points[4U].label, 0);
+  ASSERT_EQ(full.clusters.size(), 1U);
+  EXPECT_EQ(full.clusters[0U].point_offsets,
+            (std::vector<std::size_t>{2U, 3U, 4U}));
+
+  ASSERT_EQ(compact.points.size(), 3U);
+  EXPECT_EQ(compact.points[0U].source_index, 2U);
+  EXPECT_EQ(compact.points[1U].source_index, 3U);
+  EXPECT_EQ(compact.points[2U].source_index, 4U);
+}
+
+TEST(MultiSensorMerger,
+     VerticalCleanupStillReclassifiesSupportedLowThinClusterInBothModes) {
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.03;
+  config.vertical_ground_cleanup.maximum_ground_height_m = 0.40;
+  config.vertical_ground_cleanup.minimum_elevated_cluster_points = 3U;
+  const lidar_detection::MultiSensorMerger merger(config);
+
+  auto sensor = make_vertical_span_sensor({0.01});
+  sensor.points[0U].z = 0.20;
+  sensor.points[1U].z = 0.21;
+  append_point_to_cluster(sensor, 0U, 0.205);
+
+  const auto full = merger.merge({sensor}, true);
+  const auto compact = merger.merge({sensor}, false);
+
+  for (const auto *result : {&full, &compact}) {
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_candidate_clusters, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_clusters, 1U);
+    EXPECT_EQ(result->stats.vertical_ground_cleanup_reclassified_points, 3U);
+    EXPECT_EQ(result->stats.output_clusters, 0U);
+  }
+  ASSERT_EQ(full.points.size(), 3U);
+  EXPECT_TRUE(std::all_of(full.points.begin(), full.points.end(),
+                          [](const lidar_detection::MergedPoint &point) {
+                            return point.label == lidar_detection::kGroundLabel;
+                          }));
+  EXPECT_TRUE(compact.points.empty());
+}
+
+TEST(MultiSensorMerger, VerticalCleanupMaximumHeightUsesOutputFrame) {
+  auto config = default_config();
+  config.seams.clear();
+  config.vertical_ground_cleanup.enabled = true;
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.03;
+  config.vertical_ground_cleanup.maximum_ground_height_m = 0.40;
+
+  auto low_sensor = make_vertical_span_sensor({0.01});
+  const auto low_result =
+      lidar_detection::MultiSensorMerger(config).merge({low_sensor}, false);
+  EXPECT_EQ(low_result.stats.vertical_ground_cleanup_reclassified_clusters,
+            1U);
+  EXPECT_TRUE(low_result.points.empty());
+
+  auto elevated_sensor = low_sensor;
+  elevated_sensor.transform_to_output =
+      lidar_detection::RigidTransform3d::from_xyz_rpy(0.0, 0.0, 1.0, 0.0,
+                                                       0.0, 0.0);
+  const auto elevated_result = lidar_detection::MultiSensorMerger(config).merge(
+      {elevated_sensor}, false);
+  EXPECT_EQ(
+      elevated_result.stats.vertical_ground_cleanup_reclassified_clusters,
+      0U);
+  ASSERT_EQ(elevated_result.points.size(), 2U);
+  EXPECT_DOUBLE_EQ(elevated_result.points[0U].z, 0.6);
+  EXPECT_DOUBLE_EQ(elevated_result.points[1U].z, 0.61);
 }
 
 TEST(MultiSensorMerger, VerticalCleanupDoesNotLimitDisjointTargetCount) {
@@ -455,6 +671,29 @@ TEST(MultiSensorMerger, RejectsInvalidVerticalCleanupThreshold) {
 
   config.vertical_ground_cleanup.minimum_vertical_span_m =
       std::numeric_limits<double>::infinity();
+  EXPECT_THROW((void)lidar_detection::MultiSensorMerger(config),
+               std::invalid_argument);
+
+  config.vertical_ground_cleanup.minimum_vertical_span_m = 0.05;
+  config.vertical_ground_cleanup.maximum_ground_height_m =
+      std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW((void)lidar_detection::MultiSensorMerger(config),
+               std::invalid_argument);
+
+  config.vertical_ground_cleanup.maximum_ground_height_m =
+      std::numeric_limits<double>::infinity();
+  EXPECT_THROW((void)lidar_detection::MultiSensorMerger(config),
+               std::invalid_argument);
+
+  config.vertical_ground_cleanup.maximum_ground_height_m =
+      -std::numeric_limits<double>::infinity();
+  EXPECT_THROW((void)lidar_detection::MultiSensorMerger(config),
+               std::invalid_argument);
+
+  config.vertical_ground_cleanup.maximum_ground_height_m = -0.5;
+  EXPECT_NO_THROW((void)lidar_detection::MultiSensorMerger(config));
+
+  config.vertical_ground_cleanup.minimum_elevated_cluster_points = 0U;
   EXPECT_THROW((void)lidar_detection::MultiSensorMerger(config),
                std::invalid_argument);
 }

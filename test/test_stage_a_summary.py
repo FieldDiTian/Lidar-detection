@@ -130,6 +130,8 @@ def make_diagnostic(
             ),
             "merged_vertical_ground_cleanup_enabled": "true",
             "merged_minimum_vertical_span_m": "0.030000",
+            "merged_maximum_ground_height_m": "0.400000",
+            "merged_minimum_elevated_cluster_points": "3",
             "merged_clusters": "8",
             "merged_vertical_ground_cleanup_candidate_clusters": "10",
             "merged_vertical_ground_cleanup_reclassified_clusters": "2",
@@ -214,7 +216,7 @@ def test_performance_and_data_flow_acceptance_is_not_quality_claim():
     )
 
     assert summary["accepted"] is True
-    assert summary["schema_version"] == 3
+    assert summary["schema_version"] == stage_a_summary.REPORT_SCHEMA_VERSION
     assert summary["failures"] == []
     assert summary["data_flow"]["sync_rate"] == pytest.approx(0.99)
     assert summary["data_flow"]["processing_rate"] == pytest.approx(1.0)
@@ -275,6 +277,12 @@ def test_performance_and_data_flow_acceptance_is_not_quality_claim():
         == 2
     )
     assert summary["vertical_ground_cleanup"]["activated"] is True
+    assert (
+        summary["vertical_ground_cleanup"][
+            "minimum_elevated_cluster_points"
+        ]
+        == 3
+    )
     assert (
         summary["checks"]["laguna_vertical_ground_cleanup"]["passed"]
         is True
@@ -532,7 +540,14 @@ def test_ngrir_observed_recovery_must_activate_without_count_cap():
 
 @pytest.mark.parametrize(
     "failure_kind",
-    ("missing", "disabled", "threshold", "accounting"),
+    (
+        "missing",
+        "disabled",
+        "span_threshold",
+        "height_threshold",
+        "minimum_points",
+        "accounting",
+    ),
 )
 def test_vertical_ground_cleanup_contract_fails_closed(failure_kind):
     diagnostic = make_diagnostic()
@@ -543,8 +558,12 @@ def test_vertical_ground_cleanup_contract_fails_closed(failure_kind):
             "disabled"
         )
         diagnostic.values["merged_vertical_ground_cleanup_enabled"] = "false"
-    elif failure_kind == "threshold":
+    elif failure_kind == "span_threshold":
         diagnostic.values["merged_minimum_vertical_span_m"] = "0.049"
+    elif failure_kind == "height_threshold":
+        diagnostic.values["merged_maximum_ground_height_m"] = "0.399"
+    elif failure_kind == "minimum_points":
+        diagnostic.values["merged_minimum_elevated_cluster_points"] = "2"
     else:
         diagnostic.values[
             "merged_vertical_ground_cleanup_candidate_clusters"
@@ -614,6 +633,8 @@ def test_vertical_ground_cleanup_must_activate_without_count_cap():
 def test_candidate_adapter_parameters_are_explicit_threshold_inputs():
     diagnostic = make_diagnostic()
     diagnostic.values["merged_minimum_vertical_span_m"] = "0.040000"
+    diagnostic.values["merged_maximum_ground_height_m"] = "0.350000"
+    diagnostic.values["merged_minimum_elevated_cluster_points"] = "4"
     diagnostic.values[
         "ngrir_observed_recovery_max_range_delta_m"
     ] = "4.000000"
@@ -622,6 +643,8 @@ def test_candidate_adapter_parameters_are_explicit_threshold_inputs():
     ] = "0.750000"
     thresholds = stage_a_summary.Thresholds(
         expected_minimum_vertical_span_m=0.04,
+        expected_maximum_ground_height_m=0.35,
+        expected_minimum_elevated_cluster_points=4,
         expected_ngrir_observed_recovery_max_range_delta_m=4.0,
         expected_ngrir_observed_recovery_max_same_label_3d_distance_m=0.75,
     )
@@ -635,6 +658,8 @@ def test_candidate_adapter_parameters_are_explicit_threshold_inputs():
 
     assert cleanup["all_verified"] is True
     assert cleanup["minimum_vertical_span_m"] == 0.04
+    assert cleanup["maximum_ground_height_m"] == 0.35
+    assert cleanup["minimum_elevated_cluster_points"] == 4
     assert recovery["all_verified"] is True
     assert recovery["max_range_delta_m"] == 4.0
     assert recovery["max_same_label_3d_distance_m"] == 0.75
@@ -774,6 +799,30 @@ def test_threshold_zero_baseline_can_be_requested_explicitly():
     )
 
     assert arguments.expected_minimum_ground_pair_distance_m == 0.0
+
+
+@pytest.mark.parametrize("value", ("nan", "inf", "-inf"))
+def test_maximum_ground_height_cli_rejects_nonfinite(value):
+    with pytest.raises(SystemExit):
+        stage_a_summary.create_argument_parser().parse_args(
+            [
+                "/tmp/example",
+                "--expected-maximum-ground-height-m",
+                value,
+            ]
+        )
+
+
+@pytest.mark.parametrize("value", ("0", "-1"))
+def test_minimum_elevated_cluster_points_cli_rejects_nonpositive(value):
+    with pytest.raises(SystemExit):
+        stage_a_summary.create_argument_parser().parse_args(
+            [
+                "/tmp/example",
+                "--expected-minimum-elevated-cluster-points",
+                value,
+            ]
+        )
 
 
 def test_main_returns_two_for_threshold_rejection(monkeypatch, capsys):

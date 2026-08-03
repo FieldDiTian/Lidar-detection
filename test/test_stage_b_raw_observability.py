@@ -23,6 +23,7 @@ from audit_stage_b_raw_observability import (
     StageAAuthenticPoints,
     StageACloudTiming,
     _nearest_motion_bucket_stamps,
+    _validate_capture_stage_a_overrides,
     _validate_runtime_arguments,
     _stage_a_cloud_timing,
     build_report,
@@ -1092,6 +1093,7 @@ def test_stage_b_capture_authority_binds_runtime_and_fails_closed(
             "segmentation_config": bound_file(config),
             "stage_a_parameter_overrides": {
                 "merge.vertical_ground_cleanup.enabled": False,
+                "merge.vertical_ground_cleanup.maximum_ground_height_m": 0.35,
             },
             "runtime_package": {
                 "executables": {
@@ -1139,6 +1141,12 @@ def test_stage_b_capture_authority_binds_runtime_and_fails_closed(
     assert overrides["effective_values"][
         "merge.vertical_ground_cleanup.enabled"
     ] is False
+    assert overrides["effective_values"][
+        "merge.vertical_ground_cleanup.maximum_ground_height_m"
+    ] == pytest.approx(0.35)
+    assert overrides["effective_values"][
+        "merge.vertical_ground_cleanup.minimum_elevated_cluster_points"
+    ] == 3
 
     with pytest.raises(ValueError, match="output_bag differs from CLI"):
         read_stage_b_capture_authority(
@@ -1172,3 +1180,59 @@ def test_stage_b_capture_authority_binds_runtime_and_fails_closed(
             raw_bag=raw,
             stage_a_reconstruction=reconstruction,
         )
+
+
+def test_stage_a_override_authority_validates_maximum_ground_height(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "laguna_segmentation.yaml"
+    config.write_text(
+        (ROOT / "config/laguna_segmentation.yaml").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    parameter = "merge.vertical_ground_cleanup.maximum_ground_height_m"
+
+    base = _validate_capture_stage_a_overrides(config, {})
+    assert base["effective_values"][parameter] == pytest.approx(0.40)
+    explicit = _validate_capture_stage_a_overrides(
+        config, {parameter: -0.25}
+    )
+    assert explicit["effective_values"][parameter] == pytest.approx(-0.25)
+
+    for invalid in (True, float("nan"), float("inf"), "0.4"):
+        with pytest.raises(ValueError, match="maximum-height.*finite"):
+            _validate_capture_stage_a_overrides(
+                config, {parameter: invalid}
+            )
+    with pytest.raises(ValueError, match="unsupported Stage-A"):
+        _validate_capture_stage_a_overrides(config, {"unknown": 1})
+    with pytest.raises(ValueError, match="unsupported Stage-A"):
+        _validate_capture_stage_a_overrides(
+            config,
+            {
+                "merge.vertical_ground_cleanup."
+                "minimum_elevated_cluster_points": 2
+            },
+        )
+
+
+@pytest.mark.parametrize("invalid", ("0", "-1", "true"))
+def test_stage_a_override_authority_rejects_invalid_minimum_elevated_points(
+    tmp_path: Path, invalid: str
+) -> None:
+    config = tmp_path / "laguna_segmentation.yaml"
+    text = (ROOT / "config/laguna_segmentation.yaml").read_text(
+        encoding="utf-8"
+    )
+    config.write_text(
+        text.replace(
+            "minimum_elevated_cluster_points: 3",
+            f"minimum_elevated_cluster_points: {invalid}",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="minimum elevated cluster points"):
+        _validate_capture_stage_a_overrides(config, {})

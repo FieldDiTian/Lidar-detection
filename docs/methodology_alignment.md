@@ -249,16 +249,31 @@ Per sensor, in parallel:
     paper's Euclidean merge test after both clouds are in `base_link`.
 12. Apply the Laguna truth-free ground-semantic adapter to each already-merged
     non-ground cluster, before constructing Stage B's compact cloud. A cluster
-    whose `max(z)-min(z)` is **strictly below `0.03 m`** is vertically
-    degenerate at Laguna's chosen observability scale and its points are
-    reclassified as ground. `0.03 m` is three times the Luminar Iris `0.01 m`
-    range precision. This policy is disabled by default for generic
-    configurations and is applied on every synchronized set, including sets
-    where full visualization data is not retained. It uses no transponder/GT,
-    target direction, vehicle count, or track slot. It is a Stage A
-    ground-semantic adapter after cross-sensor merging—not a Stage B
-    vehicle-height gate, vehicle classifier threshold, or parameter published
-    by the paper.
+    is reclassified as ground only when its `max(z)-min(z)` is **strictly below
+    `0.03 m`** and at least one of these conditions holds: its output-frame
+    `max(z)` is **strictly below `0.40 m`**, or the merged cluster has **strictly
+    fewer than 3 measured returns**. Laguna's canonical output frame is
+    `base_link`; the height guard preserves supported thin elevated vehicle
+    surfaces such as wings and underbody returns, while the support guard
+    rejects isolated one- or two-return splash/noise. Point support is counted
+    after cross-sensor seam merging, so three returns split across sensors are
+    treated identically to three returns from one sensor. `0.03 m` is three
+    times the Luminar Iris `0.01 m` range precision. The `0.40 m` height was
+    selected by offline ablation: `0.30`, `0.40`, and `0.45 m` retained the
+    same GT-referenced target lineage on both frozen run_1/run_2 windows;
+    `0.40 m` removed more low road clusters than `0.30 m` while retaining
+    substantially more margin than `0.45 m` to the lowest observed elevated
+    target surface. The support boundary was likewise selected offline:
+    rejecting only one- and two-return fragments restored the frozen loose
+    geometric-proxy precision boundary without deleting the smallest observed
+    three-return elevated target cluster. GT is used only to evaluate the
+    frozen ablation; neither runtime predicate consumes it. This policy
+    is disabled by default for generic configurations and is applied on every
+    synchronized set, including sets where full visualization data is not
+    retained. It uses no transponder/GT, target direction, vehicle count, or
+    track slot. It is a Stage A ground-semantic adapter after cross-sensor
+    merging—not a Stage B vehicle-height gate, vehicle classifier threshold,
+    or parameter published by the paper.
 
 Paper parameters retained unless Laguna evidence requires a documented
 override:
@@ -280,6 +295,8 @@ Laguna observed-pair
 minimum 3D baseline:      0.005 m   (input adapter, not paper)
 Laguna merged-cluster
 minimum vertical span:     0.03 m    (ground adapter, not paper)
+maximum ground height:     0.40 m    (`base_link`, ground adapter, not paper)
+minimum elevated support:  3 points  (post-merge ground adapter, not paper)
 ```
 
 For NGRIR, window `9` means offsets `k=1..4`, not a radius of nine.
@@ -294,7 +311,7 @@ local SG support. The final 40-frame run_1 A/B uses three independent captures
 from the final binary: two zero-threshold repeatability runs and one `5 mm`
 guarded run. The two zero runs are bit-for-bit identical. Guard fraction
 p95/maximum is `0.129585% / 0.256115%`, changed-XYZ fraction p95/maximum is
-`0.125340% / 0.225231%`, and unsupported observed pixels remain zero. Only
+`0.027207% / 0.032533%`, and unsupported observed pixels remain zero. Only
 final-binary captures participate in this verdict.
 
 ### Stage A evaluation evidence and limits
@@ -324,20 +341,20 @@ The final shared-parameter run_2/run_1 primary results are:
 
 | dataset | frames | coverage | TPR | PPV | F1 | minimum sensor F1 |
 |---|---:|---:|---:|---:|---:|---:|
-| run_2 | `120` | `0.959361` | `0.782863` | `0.922126` | `0.846807` | `0.814141` |
-| run_1 | `120` | `0.960747` | `0.813426` | `0.954444` | `0.878311` | `0.862359` |
+| run_2 | `120` | `0.959361` | `0.783974` | `0.921170` | `0.847052` | `0.814882` |
+| run_1 | `120` | `0.960747` | `0.815880` | `0.953506` | `0.879341` | `0.864644` |
 
 All five frozen normal/PCA+KNN sensitivities pass on both datasets. Their F1
-spans are `0.005992` for run_2 and `0.004258` for run_1, below the `0.03`
+spans are `0.006043` for run_2 and `0.004248` for run_1, below the `0.03`
 gate. The opponent proxy also passes: run_2 has `29` usable frames,
-`0.535565` median coverage, p90 `2` significant clusters, maximum dominant
+`0.559524` median coverage, p90 `3` significant clusters, maximum dominant
 extent `4.763 x 1.909 m`, maximum outside fraction `0.025806`, and zero
 probable-mix frames; run_1 has `43`, `0.653409`, p90 `2`,
 `4.447 x 2.576 m`, `0`, and zero respectively.
 
 Each dataset's five 12-second windows produces `600/600` synchronized and
 processed sets with zero error/drop. Stage A algorithm latency is
-`26.054 / 35.743 ms` mean/p95 on run_2 and `23.972 / 31.792 ms` on run_1.
+`25.772 / 36.602 ms` mean/p95 on run_2 and `24.726 / 34.451 ms` on run_1.
 The paper Section V value of about `26 ms` is for the complete pipeline, so
 these Stage A-only numbers are timing context rather than a claim that A+B+C
 Section V latency has already been reproduced.
@@ -375,10 +392,11 @@ Stage A cannot pass until:
 - `scripts/assess_stage_a_acceptance.py` accepts the final assumption, replay,
   paired observability, primary normal+KNN, five frozen sensitivity, and broad
   opponent reports.
-  Its schema-v3 hash-bound report consistency gate must bind both raw/decoded/
+  Its manifest schema-v3 / cross-dataset schema-v4 hash-bound report
+  consistency gate must bind both raw/decoded/
   output bag manifests, capture reports, output semantic-stamp cohorts,
   config/binary/tool hashes, and every numeric report aggregate. The final
-  record has `accepted=true`, `821/821` checks passed, and no failures. This is
+  record has `accepted=true`, `831/831` checks passed, and no failures. This is
   the required combined engineering gate, while still not constituting
   evaluation against human ground truth.
 

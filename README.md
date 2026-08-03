@@ -413,7 +413,7 @@ threshold-zero PointCloud2 data, guarded-pair p95/maximum fractions no greater
 than `1%/2%`, changed-XYZ p95/maximum fractions no greater than `1%/2%`, and
 zero observed pixels without local SG support. The accepted final-binary run
 measured guard p95/maximum `0.129585% / 0.256115%`, changed-XYZ p95/maximum
-`0.125340% / 0.225231%`, and zero unsupported observed pixels.
+`0.027207% / 0.032533%`, and zero unsupported observed pixels.
 
 ### Three quality evaluators
 
@@ -520,12 +520,13 @@ python3 scripts/assess_stage_a_acceptance.py \
   --output /tmp/stage_a_acceptance_recheck.json
 ```
 
-This is the machine-readable combined Stage A verdict. The schema-v3
+This is the machine-readable combined Stage A verdict. The manifest uses
+schema v3 and the cross-dataset acceptance report uses schema v4. The
 hash-bound report consistency gate covers both datasets' raw/decoded/output bag
 manifests, `600` replay frames and `120` scored frames per dataset, exact output
 stamp cohorts, capture reports, the final-binary ground-pair A/B, normal+KNN
 primary and five sensitivities, opponent proxy, and config/binary/tool hashes.
-The tracked result is `accepted=true`, `821/821` checks passed, with no
+The tracked result is `accepted=true`, `831/831` checks passed, with no
 failures. It remains engineering acceptance against automated proxies, not
 accuracy against human-labelled point ground truth.
 

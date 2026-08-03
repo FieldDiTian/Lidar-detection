@@ -2,7 +2,7 @@
   "artifact_kind": "stage_a_laguna_cross_dataset_acceptance_manifest",
   "canonical_config": {
     "path": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml",
-    "sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510"
+    "sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9"
   },
   "cohort": {
     "frames_per_window": 120,
@@ -15,8 +15,8 @@
   "datasets": [
     {
       "assumptions": {
-        "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_assumptions.json",
-        "sha256": "bed9da18fb9508429c3bd7dd8ca1dd44d908a0e3f18e575d86c23ed00996265c"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_assumptions.json",
+        "sha256": "47c818170f4292e882bb4051b3aca82725b94fef292a96346012497d3cf21d53"
       },
       "bag_artifacts": {
         "decoded": {
@@ -24,8 +24,8 @@
           "path": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded"
         },
         "output": {
-          "manifest_sha256": "ffa518e62660cb13eb4e649620204425f34c105f57d671330db32cf89a42528c",
-          "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+          "manifest_sha256": "a5db026243d02ed25347652766fde68e42a493cdf672c7ea0e13241c9fe93679",
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
         },
         "raw": {
           "manifest_sha256": "cf877c0f2bcda232d1b2bacb94c7d8cb9ef92c87d978090ef43189bba1fdc974",
@@ -33,51 +33,51 @@
         }
       },
       "capture_report": {
-        "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_capture.json",
-        "sha256": "38e79fbe485fc396c4b29afcb27b9df6eae901782df61801b7b8e67602759b54"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_capture.json",
+        "sha256": "b39f12950f971ad5b53f0324c0959a46c7d749e19df0afb70edcd1302ff5aa38"
       },
       "dataset_id": "laguna_jul26_run2",
       "expected_decoded_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded",
       "expected_raw_bag": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap",
       "normal_primary": {
-        "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_normal_primary.json",
-        "sha256": "6da5bc088bc4a7d74a87f3481c5f69e080b2d714eaec462c018205d10e98920c"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_primary.json",
+        "sha256": "d17d2d3a8c7384fdd217508467976c255fcb3714a6a163df3a46503111b9e23f"
       },
       "normal_sensitivity": [
         {
-          "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_default.json",
-          "sha256": "fa5e90478be1e189a1fea660cbee3fcd6c80171e778230ec3b1dd777c4bd9389"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_default.json",
+          "sha256": "fd40ffc8d4daf793e1311b361b92a79475245560536af6e488ff5a06a4d93325"
         },
         {
-          "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_looser.json",
-          "sha256": "7da535f45735710594411a520d4d9708b2053273475347ca3fdaa30acb08b7b7"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_looser.json",
+          "sha256": "cc04c1dce7b34c32a466191fb661299901e9b2439a75786940e1960458cdc5c6"
         },
         {
-          "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_strict.json",
-          "sha256": "abaa2179acd984abb099874f3898a357420fa780aaa7accd34f94523f5244625"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_strict.json",
+          "sha256": "f375994bd7d3d00e1c4c233c7ab101aae6079db7c0c925b40972042eb5caf54c"
         },
         {
-          "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_n16_r2.json",
-          "sha256": "374a2db941f1a9d8a5d86b11cd29163a60826797d51fe6a2f5a147c50c86b07d"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_n16_r2.json",
+          "sha256": "919062b0909c139fa56886f23c648eef2fce0b4da7686501c2c3c16177191afc"
         },
         {
-          "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_n32_r3.json",
-          "sha256": "eb5fbd7cd368d385ffd4e8c84370b9fbc712d4c0509812bb67613eb186edb867"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_n32_r3.json",
+          "sha256": "299e6cd0785ac73f792f782918d5c6b0f95b72e9c2ad33ff6e2d6a46c65a17e3"
         }
       ],
       "opponent": {
-        "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_opponent.json",
-        "sha256": "978a23f2dd8736c7fb8147385eb4cadfdb7cd4a8b01cf46e2e7715d144ab5c64"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_opponent.json",
+        "sha256": "e5f530b98543d5fbd27f4671a68e0212cb37a290810fc17a85975e2fed1eebd0"
       },
       "summary": {
-        "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_summary.json",
-        "sha256": "0909ebd0bb3146273ed6a918000c4d11f68ce0d7221864aec346295701b55811"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_summary.json",
+        "sha256": "d76b40aee13a90d307dfaf02a1c50504f85810a141d9632e97f355a63653196c"
       }
     },
     {
       "assumptions": {
-        "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_assumptions.json",
-        "sha256": "051bcc9ce0d71a46c3908132b44dd5ecf48c7729de1099e007fbd4761ba7f8b0"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_assumptions.json",
+        "sha256": "375e3f43300d5d02585271136f3a4851d7ac84886efdb6421d380aca80715160"
       },
       "bag_artifacts": {
         "decoded": {
@@ -85,8 +85,8 @@
           "path": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded"
         },
         "output": {
-          "manifest_sha256": "ceada2412e738a49bf24aaa36c336e30b37a1d1f2d06329f4ac43c63bb498a12",
-          "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+          "manifest_sha256": "f6919156f74af6993957d527a1cf549d09e1e3059df574389f9e6af9ffebb42e",
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
         },
         "raw": {
           "manifest_sha256": "c9982d6860100599148c527edbdec8c244e181f26e814b8408640f9bf4802211",
@@ -94,45 +94,45 @@
         }
       },
       "capture_report": {
-        "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_capture.json",
-        "sha256": "10defec8b3c7b9e8da1c2d62c36f703d776990bc12704bc0a3073833b81ee6ff"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_capture.json",
+        "sha256": "4a654fd925236bcec6542627751301085482b3274f4e07bbc99e5817c9b59445"
       },
       "dataset_id": "laguna_jul26_run1",
       "expected_decoded_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
       "expected_raw_bag": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
       "normal_primary": {
-        "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_normal_primary.json",
-        "sha256": "44609e8ccfce3eb960b3d366caf6714a246f8bb5c7e36aebf3b5ed5ada252e52"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_primary.json",
+        "sha256": "1d1a08d96e52417597c616df6b7f73ab8682fbcc6249d59ed6ac02c9d42a846a"
       },
       "normal_sensitivity": [
         {
-          "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_default.json",
-          "sha256": "587b1d9c72526ed8db33e051255e51ea234c577293ad35edb2f87aae2839a7a3"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_default.json",
+          "sha256": "20a0914543642797db275f5e94df1c05f73a6be6e48e1a6ea5653a82541409d0"
         },
         {
-          "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_looser.json",
-          "sha256": "884742cb18acf412091ceb78fac7d6b93fc3a430c0535031d3677742828cef1b"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_looser.json",
+          "sha256": "c5cbf72b69caa3f0c335ec197ac0250ffeaa93d5cb17ad9b4f7f2172c6fc26ea"
         },
         {
-          "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_strict.json",
-          "sha256": "a58c0fd88ce71323927ded86aefb940ef98287c4c571fbd89b602a2e58b911d6"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_strict.json",
+          "sha256": "700a6872463ac616dbbc4cf525e3a197024b9bc89fca9c661226125a7f277b23"
         },
         {
-          "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_n16_r2.json",
-          "sha256": "62e0ca6a2d6f78b7e0f0d270677ee18e2c28feed778661a508e20f57f31d9b5b"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_n16_r2.json",
+          "sha256": "0b87da1a1614a7146967ec4567a8835f4144037825f8c0c198ae3eef1609e82c"
         },
         {
-          "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_n32_r3.json",
-          "sha256": "6642ab9aa8e546e33c3e3cbfa23762d0a7960b853279d2094cdf38af6400e852"
+          "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_n32_r3.json",
+          "sha256": "510df118ecad774f9789524fb9ef31a34156c28b780fbe46c1ca6aa6b964f2fb"
         }
       ],
       "opponent": {
-        "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_opponent.json",
-        "sha256": "b8d43481de355453be2219d25feb861ec4fb4bdf997e98909c609c388c18fe6d"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_opponent.json",
+        "sha256": "67fbbda9acee6496db19523b011a1bac17bb8cf045d906c8dae5e428d8583811"
       },
       "summary": {
-        "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_summary.json",
-        "sha256": "ac5ee6b7084c804395b20d96a03e1ae12842201a74478727fe0e3efc05b901b2"
+        "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_summary.json",
+        "sha256": "6c9a440551a722a1550c0e0126469b3680a3aa7c0588f1ff6b0569d423e3d78b"
       }
     }
   ],
@@ -141,22 +141,22 @@
     "max_range_delta_m": 5.0,
     "max_same_label_3d_distance_m": 1.0
   },
-  "schema_version": 2,
+  "schema_version": 3,
   "shared_evidence": {
     "ground_pair_audit": {
-      "path": "/tmp/run1_stage_a_ground_pair_final_v1_audit.json",
-      "sha256": "3bc1831582326d1a30fca3f11828d9064acfa7fc60d5f8bea8f092f649c67e1f"
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_audit.json",
+      "sha256": "f0db68ca884d8450227873f16b7e62c391c5dcb503dbdca46dd0f8174cf06c50"
     },
     "ground_pair_dataset_id": "laguna_jul26_run1"
   },
   "tooling": {
     "acceptance_assessor": {
       "path": "/home/roar/Documents/Lidar-detection/scripts/assess_stage_a_acceptance.py",
-      "sha256": "64d618ebfbfdf1f31ae16418c91d444e26ea18230cb44b2839f36e8416036832"
+      "sha256": "c7e8bc53bf62bc38fabfa4c84e53630d5d9012a3abd6940e8184fa6ee134c587"
     },
     "acceptance_manifest_builder": {
       "path": "/home/roar/Documents/Lidar-detection/scripts/build_stage_a_acceptance_manifest.py",
-      "sha256": "3297cd8b9444319837f01a2153666ecd92d25da5b261e82ee568c01dd6d118a6"
+      "sha256": "5d0a40baa9db7b78d803748bb3959fd57253161537e362e45e16e9907a86faae"
     },
     "assumption_auditor": {
       "path": "/home/roar/Documents/Lidar-detection/scripts/audit_laguna_assumptions.py",
@@ -176,15 +176,17 @@
     },
     "replay_summarizer": {
       "path": "/home/roar/Documents/Lidar-detection/scripts/summarize_stage_a_replay.py",
-      "sha256": "7b32513fd80149bbef865054a9ff7fcf2b9bd16ed004a6528768589820e70a6b"
+      "sha256": "92c3dde2301a5a6a69b8c844fa4e1ca1fb267ae8da9d3041a6f91e3834ef1026"
     },
     "window_runner": {
       "path": "/home/roar/Documents/Lidar-detection/scripts/run_stage_b_windows.py",
-      "sha256": "a2014b9bfe3c8be3506fb049d9c2f8ff5c1adfdc553892d4c89ad9c089bcf762"
+      "sha256": "f38f690885b2ae93598580e4945180349aca2cdaf08918c111052fbfa467ca6d"
     }
   },
   "vertical_ground_cleanup": {
     "enabled": true,
+    "maximum_ground_height_m": 0.4,
+    "minimum_elevated_cluster_points": 3,
     "minimum_vertical_span_m": 0.03
   }
 }

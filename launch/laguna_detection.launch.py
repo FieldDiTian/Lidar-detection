@@ -19,6 +19,9 @@ def generate_launch_description():
     vertical_ground_cleanup_enabled_override = LaunchConfiguration(
         "vertical_ground_cleanup_enabled_override"
     )
+    vertical_ground_cleanup_maximum_height_override = LaunchConfiguration(
+        "vertical_ground_cleanup_maximum_height_m_override"
+    )
 
     stage_a = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -38,6 +41,9 @@ def generate_launch_description():
             ),
             "vertical_ground_cleanup_enabled_override": (
                 vertical_ground_cleanup_enabled_override
+            ),
+            "vertical_ground_cleanup_maximum_height_m_override": (
+                vertical_ground_cleanup_maximum_height_override
             ),
         }.items(),
     )
@@ -96,6 +102,14 @@ def generate_launch_description():
                 description=(
                     "Optional exact true/false Stage-A vertical-ground-cleanup "
                     "override; empty preserves stage_a_params_file"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "vertical_ground_cleanup_maximum_height_m_override",
+                default_value="",
+                description=(
+                    "Optional finite signed Stage-A base_link maximum ground "
+                    "height override; empty preserves stage_a_params_file"
                 ),
             ),
             stage_a,

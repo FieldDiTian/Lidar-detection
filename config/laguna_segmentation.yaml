@@ -133,11 +133,16 @@ laguna_segmentation:
       seam_band_rad: 0.2617993877991494  # 15 degrees
       vertical_ground_cleanup:
         # Laguna truth-free Stage A semantic adapter. After the three sensor
-        # seam merge, clusters flatter than three Iris 1 cm range-precision
+        # seam merge, low clusters flatter than three Iris 1 cm range-precision
         # intervals are road leakage and return to the ground class before the
-        # full-rate compact Stage B cloud is built.
+        # full-rate compact Stage B cloud is built. The base_link height guard
+        # preserves elevated thin vehicle surfaces such as wings/underbody;
+        # one- or two-return elevated fragments remain below the minimum
+        # observable support and are rejected as splash/noise.
         enabled: true
         minimum_vertical_span_m: 0.03
+        maximum_ground_height_m: 0.40
+        minimum_elevated_cluster_points: 3
       front_left:
         enabled: true
         front_side: maximum

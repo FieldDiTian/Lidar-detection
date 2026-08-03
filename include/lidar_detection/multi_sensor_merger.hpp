@@ -46,6 +46,15 @@ struct VerticalGroundCleanupConfig {
   // existing Stage A semantics.
   bool enabled{false};
   double minimum_vertical_span_m{0.05};
+  // Signed height in the merger output frame. A geometrically flat cluster
+  // below this value is low road leakage. Elevated thin clusters instead use
+  // the post-merge point-support threshold below.
+  double maximum_ground_height_m{0.40};
+  // Elevated thin clusters need this many measured returns to remain
+  // non-ground. The generic default of one preserves the original height-only
+  // cleanup behavior; dataset-specific configurations may require stronger
+  // support to reject isolated elevated speckle.
+  std::size_t minimum_elevated_cluster_points{1U};
 };
 
 struct MultiSensorMergeConfig {

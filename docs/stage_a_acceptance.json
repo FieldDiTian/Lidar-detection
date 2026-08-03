@@ -31,12 +31,16 @@
     "canonical_config_vertical_ground_cleanup": {
       "actual": {
         "enabled": true,
+        "maximum_ground_height_m": 0.4,
+        "minimum_elevated_cluster_points": 3,
         "minimum_vertical_span_m": 0.03
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "enabled": true,
+        "maximum_ground_height_m": 0.4,
+        "minimum_elevated_cluster_points": 3,
         "minimum_vertical_span_m": 0.03
       }
     },
@@ -175,10 +179,10 @@
       "threshold": true
     },
     "ground_pair_baseline_capture_hash_recomputed": {
-      "actual": "d1719d0d847c379c5f2f00fbd2544f6079ceb6f1a586de114ec59a160de9c9f0",
+      "actual": "72c66f656ca6f2c7043c2cdec11516a61348cd0dde35d31395e8e535e7f2693f",
       "operator": "==",
       "passed": true,
-      "threshold": "d1719d0d847c379c5f2f00fbd2544f6079ceb6f1a586de114ec59a160de9c9f0"
+      "threshold": "72c66f656ca6f2c7043c2cdec11516a61348cd0dde35d31395e8e535e7f2693f"
     },
     "ground_pair_baseline_capture_hash_well_formed": {
       "actual": true,
@@ -187,10 +191,10 @@
       "threshold": true
     },
     "ground_pair_baseline_capture_output_bag": {
-      "actual": "/tmp/run1_stage_a_ground_pair_baseline_final_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_current",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_ground_pair_baseline_final_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_current"
     },
     "ground_pair_baseline_capture_override": {
       "actual": 0.0,
@@ -281,10 +285,10 @@
       ]
     },
     "ground_pair_baseline_capture_report_output": {
-      "actual": "/tmp/run1_stage_a_ground_pair_baseline_final_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_current",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_ground_pair_baseline_final_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_current"
     },
     "ground_pair_baseline_capture_report_override": {
       "actual": {
@@ -299,17 +303,17 @@
     "ground_pair_baseline_capture_report_runtime": {
       "actual": {
         "config_path": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml",
-        "config_sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+        "config_sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
         "executable_path": "/home/roar/Documents/Lidar-detection/build/lidar_detection/segmentation_node",
-        "executable_sha256": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+        "executable_sha256": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "config_path": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml",
-        "config_sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+        "config_sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
         "executable_path": "/home/roar/Documents/Lidar-detection/build/lidar_detection/segmentation_node",
-        "executable_sha256": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+        "executable_sha256": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
       }
     },
     "ground_pair_baseline_capture_report_timing_frames": {
@@ -3243,10 +3247,10 @@
       ]
     },
     "ground_pair_baseline_manifest_sha256_recomputed": {
-      "actual": "8bf1f85936640a6115d19ab0f962b4b2b9549abed8231004b8f6bddee3831432",
+      "actual": "2383513835237102c86dffc24c8c40bd30a878a20cd8ea527774ccef98c59652",
       "operator": "==",
       "passed": true,
-      "threshold": "8bf1f85936640a6115d19ab0f962b4b2b9549abed8231004b8f6bddee3831432"
+      "threshold": "2383513835237102c86dffc24c8c40bd30a878a20cd8ea527774ccef98c59652"
     },
     "ground_pair_baseline_manifest_sha256_well_formed": {
       "actual": true,
@@ -3267,10 +3271,10 @@
       "threshold": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml"
     },
     "ground_pair_canonical_config_sha256": {
-      "actual": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+      "actual": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
       "operator": "==",
       "passed": true,
-      "threshold": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510"
+      "threshold": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9"
     },
     "ground_pair_capture_cohort_sha256_well_formed": {
       "actual": true,
@@ -3361,22 +3365,22 @@
       "threshold": "/home/roar/Documents/Lidar-detection/build/lidar_detection/segmentation_node"
     },
     "ground_pair_executable_sha256": {
-      "actual": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930",
+      "actual": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6",
       "operator": "==",
       "passed": true,
-      "threshold": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+      "threshold": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
     },
     "ground_pair_executable_sha256_recomputed": {
-      "actual": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930",
+      "actual": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6",
       "operator": "==",
       "passed": true,
-      "threshold": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+      "threshold": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
     },
     "ground_pair_guarded_capture_hash_recomputed": {
-      "actual": "fcdd446204afc43785b6c8f5fc816808669223c6f6c0cbef416ca16f9bf3d320",
+      "actual": "5ca20876d4f7470a28f9617457ea30f123abd2726e67f5dcdfc440badb0c11f4",
       "operator": "==",
       "passed": true,
-      "threshold": "fcdd446204afc43785b6c8f5fc816808669223c6f6c0cbef416ca16f9bf3d320"
+      "threshold": "5ca20876d4f7470a28f9617457ea30f123abd2726e67f5dcdfc440badb0c11f4"
     },
     "ground_pair_guarded_capture_hash_well_formed": {
       "actual": true,
@@ -3385,10 +3389,10 @@
       "threshold": true
     },
     "ground_pair_guarded_capture_output_bag": {
-      "actual": "/tmp/run1_stage_a_ground_pair_guarded_final_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_guarded",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_ground_pair_guarded_final_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_guarded"
     },
     "ground_pair_guarded_capture_override": {
       "actual": 0.005,
@@ -3479,10 +3483,10 @@
       ]
     },
     "ground_pair_guarded_capture_report_output": {
-      "actual": "/tmp/run1_stage_a_ground_pair_guarded_final_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_guarded",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_ground_pair_guarded_final_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_guarded"
     },
     "ground_pair_guarded_capture_report_override": {
       "actual": {
@@ -3497,17 +3501,17 @@
     "ground_pair_guarded_capture_report_runtime": {
       "actual": {
         "config_path": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml",
-        "config_sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+        "config_sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
         "executable_path": "/home/roar/Documents/Lidar-detection/build/lidar_detection/segmentation_node",
-        "executable_sha256": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+        "executable_sha256": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "config_path": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml",
-        "config_sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+        "config_sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
         "executable_path": "/home/roar/Documents/Lidar-detection/build/lidar_detection/segmentation_node",
-        "executable_sha256": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+        "executable_sha256": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
       }
     },
     "ground_pair_guarded_capture_report_timing_frames": {
@@ -6441,10 +6445,10 @@
       ]
     },
     "ground_pair_guarded_manifest_sha256_recomputed": {
-      "actual": "e8d8a5c6b851212d4dd526b8fe88c67e11febb64c49a660f002b08660120d514",
+      "actual": "0f6e87896afbee68ca17a89c8b64a448c7f81f4e56de53df9ffa6c1af932ad91",
       "operator": "==",
       "passed": true,
-      "threshold": "e8d8a5c6b851212d4dd526b8fe88c67e11febb64c49a660f002b08660120d514"
+      "threshold": "0f6e87896afbee68ca17a89c8b64a448c7f81f4e56de53df9ffa6c1af932ad91"
     },
     "ground_pair_guarded_manifest_sha256_well_formed": {
       "actual": true,
@@ -6533,10 +6537,10 @@
       "threshold": "/home/roar/Documents/Lidar-detection/config/laguna_replay_reliable_qos.yaml"
     },
     "ground_pair_source_window_qos_profile_sha256_recomputed": {
-      "actual": "eca78d03e9aa961992a8f007db4eb524cd73de4a1aa0825070a0f5148bd7ce13",
+      "actual": "62d12a211a3bb1efb1249ea1967692f9a0bc02333335b21e49a18fd6045d3ec9",
       "operator": "==",
       "passed": true,
-      "threshold": "eca78d03e9aa961992a8f007db4eb524cd73de4a1aa0825070a0f5148bd7ce13"
+      "threshold": "62d12a211a3bb1efb1249ea1967692f9a0bc02333335b21e49a18fd6045d3ec9"
     },
     "ground_pair_source_window_source_bag_recomputed": {
       "actual": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
@@ -6637,10 +6641,10 @@
       }
     },
     "ground_pair_zero_threshold_reference_capture_hash_recomputed": {
-      "actual": "6bf10672ef61b34b8c963363a02f15f1855da0bef69e471ea28dd049b0533976",
+      "actual": "186a8fbdeda5862749062c711a76b4ec662f1a13f463474e3447816a6365d0f3",
       "operator": "==",
       "passed": true,
-      "threshold": "6bf10672ef61b34b8c963363a02f15f1855da0bef69e471ea28dd049b0533976"
+      "threshold": "186a8fbdeda5862749062c711a76b4ec662f1a13f463474e3447816a6365d0f3"
     },
     "ground_pair_zero_threshold_reference_capture_hash_well_formed": {
       "actual": true,
@@ -6649,10 +6653,10 @@
       "threshold": true
     },
     "ground_pair_zero_threshold_reference_capture_output_bag": {
-      "actual": "/tmp/run1_stage_a_ground_pair_zero_reference_final_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_reference",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_ground_pair_zero_reference_final_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_reference"
     },
     "ground_pair_zero_threshold_reference_capture_override": {
       "actual": 0.0,
@@ -6743,10 +6747,10 @@
       ]
     },
     "ground_pair_zero_threshold_reference_capture_report_output": {
-      "actual": "/tmp/run1_stage_a_ground_pair_zero_reference_final_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_reference",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_ground_pair_zero_reference_final_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_reference"
     },
     "ground_pair_zero_threshold_reference_capture_report_override": {
       "actual": {
@@ -6761,17 +6765,17 @@
     "ground_pair_zero_threshold_reference_capture_report_runtime": {
       "actual": {
         "config_path": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml",
-        "config_sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+        "config_sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
         "executable_path": "/home/roar/Documents/Lidar-detection/build/lidar_detection/segmentation_node",
-        "executable_sha256": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+        "executable_sha256": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "config_path": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml",
-        "config_sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+        "config_sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
         "executable_path": "/home/roar/Documents/Lidar-detection/build/lidar_detection/segmentation_node",
-        "executable_sha256": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+        "executable_sha256": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
       }
     },
     "ground_pair_zero_threshold_reference_capture_report_timing_frames": {
@@ -9705,10 +9709,10 @@
       ]
     },
     "ground_pair_zero_threshold_reference_manifest_sha256_recomputed": {
-      "actual": "c2d8690da070f5534baa664ddfaf4619c6de1875ccc9c6f4fb84cdc2a6cc43a5",
+      "actual": "fd716a6a664604f6b25c2105a47551ddf4647535eb78e418c00923abcec4dedb",
       "operator": "==",
       "passed": true,
-      "threshold": "c2d8690da070f5534baa664ddfaf4619c6de1875ccc9c6f4fb84cdc2a6cc43a5"
+      "threshold": "fd716a6a664604f6b25c2105a47551ddf4647535eb78e418c00923abcec4dedb"
     },
     "ground_pair_zero_threshold_reference_manifest_sha256_well_formed": {
       "actual": true,
@@ -10067,10 +10071,10 @@
       "threshold": 0
     },
     "laguna_jul26_run1.broad_replay_schema": {
-      "actual": 3,
+      "actual": 4,
       "operator": "==",
       "passed": true,
-      "threshold": 3
+      "threshold": 4
     },
     "laguna_jul26_run1.broad_replay_source_path_present": {
       "actual": true,
@@ -10108,6 +10112,18 @@
       "passed": true,
       "threshold": true
     },
+    "laguna_jul26_run1.broad_replay_vertical_ground_cleanup_maximum_ground_height_m": {
+      "actual": 0.4,
+      "operator": "==",
+      "passed": true,
+      "threshold": 0.4
+    },
+    "laguna_jul26_run1.broad_replay_vertical_ground_cleanup_minimum_elevated_cluster_points": {
+      "actual": 3,
+      "operator": "==",
+      "passed": true,
+      "threshold": 3
+    },
     "laguna_jul26_run1.broad_replay_vertical_ground_cleanup_minimum_span_m": {
       "actual": 0.03,
       "operator": "==",
@@ -10115,10 +10131,10 @@
       "threshold": 0.03
     },
     "laguna_jul26_run1.broad_replay_vertical_ground_cleanup_policy": {
-      "actual": "post_merge_vertical_span_lt_minimum_reclassify_ground",
+      "actual": "post_merge_thin_cluster_low_or_under_supported_reclassify_ground",
       "operator": "==",
       "passed": true,
-      "threshold": "post_merge_vertical_span_lt_minimum_reclassify_ground"
+      "threshold": "post_merge_thin_cluster_low_or_under_supported_reclassify_ground"
     },
     "laguna_jul26_run1.broad_replay_vertical_ground_cleanup_policy_frames": {
       "actual": 600,
@@ -10127,7 +10143,7 @@
       "threshold": 600
     },
     "laguna_jul26_run1.broad_replay_vertical_ground_cleanup_reclassified_clusters": {
-      "actual": 720288,
+      "actual": 676348,
       "operator": ">=",
       "passed": true,
       "threshold": 1
@@ -10157,10 +10173,10 @@
       "threshold": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml"
     },
     "laguna_jul26_run1.capture_canonical_config_sha256": {
-      "actual": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+      "actual": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
       "operator": "==",
       "passed": true,
-      "threshold": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510"
+      "threshold": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9"
     },
     "laguna_jul26_run1.capture_completed": {
       "actual": true,
@@ -10257,10 +10273,10 @@
       "threshold": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap"
     },
     "laguna_jul26_run1.capture_matches_normal_source": {
-      "actual": "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run1.capture_matches_opponent_raw_source": {
       "actual": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
@@ -10269,16 +10285,16 @@
       "threshold": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap"
     },
     "laguna_jul26_run1.capture_matches_opponent_stage_a_source": {
-      "actual": "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run1.capture_matches_summary_source": {
-      "actual": "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run1.capture_normal_primary_frames": {
       "actual": 120,
@@ -10353,10 +10369,10 @@
       "threshold": true
     },
     "laguna_jul26_run1.capture_segmentation_executable_sha256_recomputed": {
-      "actual": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930",
+      "actual": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6",
       "operator": "==",
       "passed": true,
-      "threshold": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+      "threshold": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
     },
     "laguna_jul26_run1.capture_stage_a_parameter_overrides": {
       "actual": {},
@@ -13433,10 +13449,10 @@
       }
     },
     "laguna_jul26_run1.ground_pair_ab_baseline_hash_matches_repeatability_current": {
-      "actual": "69f465c2df0971bb76620056af1324fd21dbecf40606e4889316b465b37fae74",
+      "actual": "239c915e3e50d94ef514b0387fa8ba900414ab315f35f0ced70de70998aa119c",
       "operator": "==",
       "passed": true,
-      "threshold": "69f465c2df0971bb76620056af1324fd21dbecf40606e4889316b465b37fae74"
+      "threshold": "239c915e3e50d94ef514b0387fa8ba900414ab315f35f0ced70de70998aa119c"
     },
     "laguna_jul26_run1.ground_pair_all_reported_checks_passed": {
       "actual": true,
@@ -13523,13 +13539,13 @@
       "threshold": 0.0
     },
     "laguna_jul26_run1.ground_pair_changed_xyz_maximum_fraction": {
-      "actual": 0.002252305649730909,
+      "actual": 0.00032532828581568676,
       "operator": "<=",
       "passed": true,
       "threshold": 0.02
     },
     "laguna_jul26_run1.ground_pair_changed_xyz_p95_fraction": {
-      "actual": 0.001253399048615001,
+      "actual": 0.0002720696619991145,
       "operator": "<=",
       "passed": true,
       "threshold": 0.01
@@ -13677,10 +13693,10 @@
       "threshold": true
     },
     "laguna_jul26_run1.ground_pair_zero_threshold_sequence_hashes_identical": {
-      "actual": "69f465c2df0971bb76620056af1324fd21dbecf40606e4889316b465b37fae74",
+      "actual": "239c915e3e50d94ef514b0387fa8ba900414ab315f35f0ced70de70998aa119c",
       "operator": "==",
       "passed": true,
-      "threshold": "69f465c2df0971bb76620056af1324fd21dbecf40606e4889316b465b37fae74"
+      "threshold": "239c915e3e50d94ef514b0387fa8ba900414ab315f35f0ced70de70998aa119c"
     },
     "laguna_jul26_run1.live_decoded_metadata_matches_manifest": {
       "actual": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
@@ -13739,25 +13755,25 @@
       "threshold": 20
     },
     "laguna_jul26_run1.normal_minimum_sensor_f1": {
-      "actual": 0.8623593534393881,
+      "actual": 0.8646442145701209,
       "operator": ">=",
       "passed": true,
       "threshold": 0.8
     },
     "laguna_jul26_run1.normal_non_ground_f1": {
-      "actual": 0.8783108310784153,
+      "actual": 0.8793407621910229,
       "operator": ">=",
       "passed": true,
       "threshold": 0.8
     },
     "laguna_jul26_run1.normal_non_ground_ppv": {
-      "actual": 0.9544443426041289,
+      "actual": 0.9535062952872599,
       "operator": ">=",
       "passed": true,
       "threshold": 0.9
     },
     "laguna_jul26_run1.normal_non_ground_tpr": {
-      "actual": 0.8134259827255195,
+      "actual": 0.81588005946481,
       "operator": ">=",
       "passed": true,
       "threshold": 0.75
@@ -13781,10 +13797,10 @@
       "threshold": "{\"ground_maximum_abs_normal_xy_component\":0.35,\"ground_minimum_abs_normal_z\":0.9,\"knn_max_radius_m\":3.0,\"knn_minimum_neighbors\":5,\"knn_minimum_vote_fraction\":0.67,\"knn_neighbors\":11,\"maximum_geometry_range_m\":120.0,\"maximum_surface_variation\":0.08,\"minimum_geometry_range_m\":2.0,\"minimum_middle_eigenvalue_ratio\":0.01,\"non_ground_maximum_abs_normal_z\":0.7,\"non_ground_minimum_abs_normal_xy_component\":0.55,\"normal_max_radius_m\":2.5,\"normal_neighbors\":24,\"range_edges_m\":[0.0,15.0,30.0,50.0,70.0,90.0,120.0]}"
     },
     "laguna_jul26_run1.normal_primary_matches_broad_replay_source": {
-      "actual": "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run1.normal_primary_matches_frozen_output_stamps": {
       "actual": [
@@ -14038,57 +14054,57 @@
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 635803,
-            "false_positive": 111312,
-            "true_negative": 734870,
-            "true_positive": 2772650
+            "false_negative": 630626,
+            "false_positive": 113612,
+            "true_negative": 732570,
+            "true_positive": 2777827
           },
           "coverage": 0.9557231952241638,
           "eligible_points": 4451744,
           "evaluated_points": 4254635,
-          "f1": 0.8812673671396435,
+          "f1": 0.881864958954852,
           "positive_class": "non_ground",
-          "ppv": 0.9614030975442811,
+          "ppv": 0.9607074539701512,
           "predicted_invalid_points": 0,
           "reference_ground_points": 846182,
           "reference_non_ground_points": 3408453,
-          "tpr": 0.8134628818411168
+          "tpr": 0.814981752718902
         },
         "1": {
           "confusion": {
-            "false_negative": 604344,
-            "false_positive": 158631,
-            "true_negative": 610084,
-            "true_positive": 2390132
+            "false_negative": 590245,
+            "false_positive": 162496,
+            "true_negative": 606219,
+            "true_positive": 2404231
           },
           "coverage": 0.9642139262525241,
           "eligible_points": 3902859,
           "evaluated_points": 3763191,
-          "f1": 0.8623593534393881,
+          "f1": 0.8646442145701209,
           "positive_class": "non_ground",
-          "ppv": 0.9377615729669647,
+          "ppv": 0.9366913582940453,
           "predicted_invalid_points": 0,
           "reference_ground_points": 768715,
           "reference_non_ground_points": 2994476,
-          "tpr": 0.7981803828115503
+          "tpr": 0.8028887190947598
         },
         "2": {
           "confusion": {
-            "false_negative": 434177,
-            "false_positive": 78473,
-            "true_negative": 3287552,
-            "true_positive": 2136941
+            "false_negative": 431430,
+            "false_positive": 80906,
+            "true_negative": 3285119,
+            "true_positive": 2139688
           },
           "coverage": 0.9621787142736755,
           "eligible_points": 6170520,
           "evaluated_points": 5937143,
-          "f1": 0.8928974046345036,
+          "f1": 0.8930787159161485,
           "positive_class": "non_ground",
-          "ppv": 0.9645786295473442,
+          "ppv": 0.9635656045184307,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3366025,
           "reference_non_ground_points": 2571118,
-          "tpr": 0.8311329935071047
+          "tpr": 0.8322014003246837
         }
       },
       "operator": "==",
@@ -14096,57 +14112,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 635803,
-            "false_positive": 111312,
-            "true_negative": 734870,
-            "true_positive": 2772650
+            "false_negative": 630626,
+            "false_positive": 113612,
+            "true_negative": 732570,
+            "true_positive": 2777827
           },
           "coverage": 0.9557231952241638,
           "eligible_points": 4451744,
           "evaluated_points": 4254635,
-          "f1": 0.8812673671396435,
+          "f1": 0.881864958954852,
           "positive_class": "non_ground",
-          "ppv": 0.9614030975442811,
+          "ppv": 0.9607074539701512,
           "predicted_invalid_points": 0,
           "reference_ground_points": 846182,
           "reference_non_ground_points": 3408453,
-          "tpr": 0.8134628818411168
+          "tpr": 0.814981752718902
         },
         "1": {
           "confusion": {
-            "false_negative": 604344,
-            "false_positive": 158631,
-            "true_negative": 610084,
-            "true_positive": 2390132
+            "false_negative": 590245,
+            "false_positive": 162496,
+            "true_negative": 606219,
+            "true_positive": 2404231
           },
           "coverage": 0.9642139262525241,
           "eligible_points": 3902859,
           "evaluated_points": 3763191,
-          "f1": 0.8623593534393881,
+          "f1": 0.8646442145701209,
           "positive_class": "non_ground",
-          "ppv": 0.9377615729669647,
+          "ppv": 0.9366913582940453,
           "predicted_invalid_points": 0,
           "reference_ground_points": 768715,
           "reference_non_ground_points": 2994476,
-          "tpr": 0.7981803828115503
+          "tpr": 0.8028887190947598
         },
         "2": {
           "confusion": {
-            "false_negative": 434177,
-            "false_positive": 78473,
-            "true_negative": 3287552,
-            "true_positive": 2136941
+            "false_negative": 431430,
+            "false_positive": 80906,
+            "true_negative": 3285119,
+            "true_positive": 2139688
           },
           "coverage": 0.9621787142736755,
           "eligible_points": 6170520,
           "evaluated_points": 5937143,
-          "f1": 0.8928974046345036,
+          "f1": 0.8930787159161485,
           "positive_class": "non_ground",
-          "ppv": 0.9645786295473442,
+          "ppv": 0.9635656045184307,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3366025,
           "reference_non_ground_points": 2571118,
-          "tpr": 0.8311329935071047
+          "tpr": 0.8322014003246837
         }
       }
     },
@@ -14159,41 +14175,41 @@
     "laguna_jul26_run1.normal_primary_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 1674324,
-          "false_positive": 348416,
-          "true_negative": 4632506,
-          "true_positive": 7299723
+          "false_negative": 1652301,
+          "false_positive": 357014,
+          "true_negative": 4623908,
+          "true_positive": 7321746
         },
         "coverage": 0.9607470449647827,
         "eligible_points": 14525123,
         "evaluated_points": 13954969,
-        "f1": 0.8783108310784153,
+        "f1": 0.8793407621910229,
         "positive_class": "non_ground",
-        "ppv": 0.9544443426041289,
+        "ppv": 0.9535062952872599,
         "predicted_invalid_points": 0,
         "reference_ground_points": 4980922,
         "reference_non_ground_points": 8974047,
-        "tpr": 0.8134259827255195
+        "tpr": 0.81588005946481
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 1674324,
-          "false_positive": 348416,
-          "true_negative": 4632506,
-          "true_positive": 7299723
+          "false_negative": 1652301,
+          "false_positive": 357014,
+          "true_negative": 4623908,
+          "true_positive": 7321746
         },
         "coverage": 0.9607470449647827,
         "eligible_points": 14525123,
         "evaluated_points": 13954969,
-        "f1": 0.8783108310784153,
+        "f1": 0.8793407621910229,
         "positive_class": "non_ground",
-        "ppv": 0.9544443426041289,
+        "ppv": 0.9535062952872599,
         "predicted_invalid_points": 0,
         "reference_ground_points": 4980922,
         "reference_non_ground_points": 8974047,
-        "tpr": 0.8134259827255195
+        "tpr": 0.81588005946481
       }
     },
     "laguna_jul26_run1.normal_primary_schema": {
@@ -14230,57 +14246,57 @@
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 635803,
-            "false_positive": 111312,
-            "true_negative": 734870,
-            "true_positive": 2772650
+            "false_negative": 630626,
+            "false_positive": 113612,
+            "true_negative": 732570,
+            "true_positive": 2777827
           },
           "coverage": 0.9557231952241638,
           "eligible_points": 4451744,
           "evaluated_points": 4254635,
-          "f1": 0.8812673671396435,
+          "f1": 0.881864958954852,
           "positive_class": "non_ground",
-          "ppv": 0.9614030975442811,
+          "ppv": 0.9607074539701512,
           "predicted_invalid_points": 0,
           "reference_ground_points": 846182,
           "reference_non_ground_points": 3408453,
-          "tpr": 0.8134628818411168
+          "tpr": 0.814981752718902
         },
         "1": {
           "confusion": {
-            "false_negative": 604344,
-            "false_positive": 158631,
-            "true_negative": 610084,
-            "true_positive": 2390132
+            "false_negative": 590245,
+            "false_positive": 162496,
+            "true_negative": 606219,
+            "true_positive": 2404231
           },
           "coverage": 0.9642139262525241,
           "eligible_points": 3902859,
           "evaluated_points": 3763191,
-          "f1": 0.8623593534393881,
+          "f1": 0.8646442145701209,
           "positive_class": "non_ground",
-          "ppv": 0.9377615729669647,
+          "ppv": 0.9366913582940453,
           "predicted_invalid_points": 0,
           "reference_ground_points": 768715,
           "reference_non_ground_points": 2994476,
-          "tpr": 0.7981803828115503
+          "tpr": 0.8028887190947598
         },
         "2": {
           "confusion": {
-            "false_negative": 434177,
-            "false_positive": 78473,
-            "true_negative": 3287552,
-            "true_positive": 2136941
+            "false_negative": 431430,
+            "false_positive": 80906,
+            "true_negative": 3285119,
+            "true_positive": 2139688
           },
           "coverage": 0.9621787142736755,
           "eligible_points": 6170520,
           "evaluated_points": 5937143,
-          "f1": 0.8928974046345036,
+          "f1": 0.8930787159161485,
           "positive_class": "non_ground",
-          "ppv": 0.9645786295473442,
+          "ppv": 0.9635656045184307,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3366025,
           "reference_non_ground_points": 2571118,
-          "tpr": 0.8311329935071047
+          "tpr": 0.8322014003246837
         }
       },
       "operator": "==",
@@ -14288,57 +14304,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 635803,
-            "false_positive": 111312,
-            "true_negative": 734870,
-            "true_positive": 2772650
+            "false_negative": 630626,
+            "false_positive": 113612,
+            "true_negative": 732570,
+            "true_positive": 2777827
           },
           "coverage": 0.9557231952241638,
           "eligible_points": 4451744,
           "evaluated_points": 4254635,
-          "f1": 0.8812673671396435,
+          "f1": 0.881864958954852,
           "positive_class": "non_ground",
-          "ppv": 0.9614030975442811,
+          "ppv": 0.9607074539701512,
           "predicted_invalid_points": 0,
           "reference_ground_points": 846182,
           "reference_non_ground_points": 3408453,
-          "tpr": 0.8134628818411168
+          "tpr": 0.814981752718902
         },
         "1": {
           "confusion": {
-            "false_negative": 604344,
-            "false_positive": 158631,
-            "true_negative": 610084,
-            "true_positive": 2390132
+            "false_negative": 590245,
+            "false_positive": 162496,
+            "true_negative": 606219,
+            "true_positive": 2404231
           },
           "coverage": 0.9642139262525241,
           "eligible_points": 3902859,
           "evaluated_points": 3763191,
-          "f1": 0.8623593534393881,
+          "f1": 0.8646442145701209,
           "positive_class": "non_ground",
-          "ppv": 0.9377615729669647,
+          "ppv": 0.9366913582940453,
           "predicted_invalid_points": 0,
           "reference_ground_points": 768715,
           "reference_non_ground_points": 2994476,
-          "tpr": 0.7981803828115503
+          "tpr": 0.8028887190947598
         },
         "2": {
           "confusion": {
-            "false_negative": 434177,
-            "false_positive": 78473,
-            "true_negative": 3287552,
-            "true_positive": 2136941
+            "false_negative": 431430,
+            "false_positive": 80906,
+            "true_negative": 3285119,
+            "true_positive": 2139688
           },
           "coverage": 0.9621787142736755,
           "eligible_points": 6170520,
           "evaluated_points": 5937143,
-          "f1": 0.8928974046345036,
+          "f1": 0.8930787159161485,
           "positive_class": "non_ground",
-          "ppv": 0.9645786295473442,
+          "ppv": 0.9635656045184307,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3366025,
           "reference_non_ground_points": 2571118,
-          "tpr": 0.8311329935071047
+          "tpr": 0.8322014003246837
         }
       }
     },
@@ -14351,98 +14367,98 @@
     "laguna_jul26_run1.normal_sensitivity_0_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 1674324,
-          "false_positive": 348416,
-          "true_negative": 4632506,
-          "true_positive": 7299723
+          "false_negative": 1652301,
+          "false_positive": 357014,
+          "true_negative": 4623908,
+          "true_positive": 7321746
         },
         "coverage": 0.9607470449647827,
         "eligible_points": 14525123,
         "evaluated_points": 13954969,
-        "f1": 0.8783108310784153,
+        "f1": 0.8793407621910229,
         "positive_class": "non_ground",
-        "ppv": 0.9544443426041289,
+        "ppv": 0.9535062952872599,
         "predicted_invalid_points": 0,
         "reference_ground_points": 4980922,
         "reference_non_ground_points": 8974047,
-        "tpr": 0.8134259827255195
+        "tpr": 0.81588005946481
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 1674324,
-          "false_positive": 348416,
-          "true_negative": 4632506,
-          "true_positive": 7299723
+          "false_negative": 1652301,
+          "false_positive": 357014,
+          "true_negative": 4623908,
+          "true_positive": 7321746
         },
         "coverage": 0.9607470449647827,
         "eligible_points": 14525123,
         "evaluated_points": 13954969,
-        "f1": 0.8783108310784153,
+        "f1": 0.8793407621910229,
         "positive_class": "non_ground",
-        "ppv": 0.9544443426041289,
+        "ppv": 0.9535062952872599,
         "predicted_invalid_points": 0,
         "reference_ground_points": 4980922,
         "reference_non_ground_points": 8974047,
-        "tpr": 0.8134259827255195
+        "tpr": 0.81588005946481
       }
     },
     "laguna_jul26_run1.normal_sensitivity_1_recomputed_by_sensor": {
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 608607,
-            "false_positive": 136307,
-            "true_negative": 784107,
-            "true_positive": 2752968
+            "false_negative": 603536,
+            "false_positive": 138854,
+            "true_negative": 781560,
+            "true_positive": 2758039
           },
           "coverage": 0.9618677534018129,
           "eligible_points": 4451744,
           "evaluated_points": 4281989,
-          "f1": 0.880829967124471,
+          "f1": 0.8813783181443127,
           "positive_class": "non_ground",
-          "ppv": 0.9528231130646961,
+          "ppv": 0.9520679569455965,
           "predicted_invalid_points": 0,
           "reference_ground_points": 920414,
           "reference_non_ground_points": 3361575,
-          "tpr": 0.8189518306151135
+          "tpr": 0.8204603496872745
         },
         "1": {
           "confusion": {
-            "false_negative": 594705,
-            "false_positive": 177482,
-            "true_negative": 634702,
-            "true_positive": 2378077
+            "false_negative": 580665,
+            "false_positive": 181579,
+            "true_negative": 630605,
+            "true_positive": 2392117
           },
           "coverage": 0.9697931695713322,
           "eligible_points": 3902859,
           "evaluated_points": 3784966,
-          "f1": 0.8603221110998761,
+          "f1": 0.8625715273728661,
           "positive_class": "non_ground",
-          "ppv": 0.9305506153448228,
+          "ppv": 0.9294481554931119,
           "predicted_invalid_points": 0,
           "reference_ground_points": 812184,
           "reference_non_ground_points": 2972782,
-          "tpr": 0.799950013152663
+          "tpr": 0.8046728619858435
         },
         "2": {
           "confusion": {
-            "false_negative": 423480,
-            "false_positive": 95817,
-            "true_negative": 3314430,
-            "true_positive": 2124357
+            "false_negative": 420844,
+            "false_positive": 98507,
+            "true_negative": 3311740,
+            "true_positive": 2126993
           },
           "coverage": 0.9655724314968592,
           "eligible_points": 6170520,
           "evaluated_points": 5958084,
-          "f1": 0.891087289857343,
+          "f1": 0.8911974997784569,
           "positive_class": "non_ground",
-          "ppv": 0.9568425717984266,
+          "ppv": 0.9557371377218603,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3410247,
           "reference_non_ground_points": 2547837,
-          "tpr": 0.8337884252407042
+          "tpr": 0.8348230283177456
         }
       },
       "operator": "==",
@@ -14450,57 +14466,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 608607,
-            "false_positive": 136307,
-            "true_negative": 784107,
-            "true_positive": 2752968
+            "false_negative": 603536,
+            "false_positive": 138854,
+            "true_negative": 781560,
+            "true_positive": 2758039
           },
           "coverage": 0.9618677534018129,
           "eligible_points": 4451744,
           "evaluated_points": 4281989,
-          "f1": 0.880829967124471,
+          "f1": 0.8813783181443127,
           "positive_class": "non_ground",
-          "ppv": 0.9528231130646961,
+          "ppv": 0.9520679569455965,
           "predicted_invalid_points": 0,
           "reference_ground_points": 920414,
           "reference_non_ground_points": 3361575,
-          "tpr": 0.8189518306151135
+          "tpr": 0.8204603496872745
         },
         "1": {
           "confusion": {
-            "false_negative": 594705,
-            "false_positive": 177482,
-            "true_negative": 634702,
-            "true_positive": 2378077
+            "false_negative": 580665,
+            "false_positive": 181579,
+            "true_negative": 630605,
+            "true_positive": 2392117
           },
           "coverage": 0.9697931695713322,
           "eligible_points": 3902859,
           "evaluated_points": 3784966,
-          "f1": 0.8603221110998761,
+          "f1": 0.8625715273728661,
           "positive_class": "non_ground",
-          "ppv": 0.9305506153448228,
+          "ppv": 0.9294481554931119,
           "predicted_invalid_points": 0,
           "reference_ground_points": 812184,
           "reference_non_ground_points": 2972782,
-          "tpr": 0.799950013152663
+          "tpr": 0.8046728619858435
         },
         "2": {
           "confusion": {
-            "false_negative": 423480,
-            "false_positive": 95817,
-            "true_negative": 3314430,
-            "true_positive": 2124357
+            "false_negative": 420844,
+            "false_positive": 98507,
+            "true_negative": 3311740,
+            "true_positive": 2126993
           },
           "coverage": 0.9655724314968592,
           "eligible_points": 6170520,
           "evaluated_points": 5958084,
-          "f1": 0.891087289857343,
+          "f1": 0.8911974997784569,
           "positive_class": "non_ground",
-          "ppv": 0.9568425717984266,
+          "ppv": 0.9557371377218603,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3410247,
           "reference_non_ground_points": 2547837,
-          "tpr": 0.8337884252407042
+          "tpr": 0.8348230283177456
         }
       }
     },
@@ -14513,98 +14529,98 @@
     "laguna_jul26_run1.normal_sensitivity_1_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 1626792,
-          "false_positive": 409606,
-          "true_negative": 4733239,
-          "true_positive": 7255402
+          "false_negative": 1605045,
+          "false_positive": 418940,
+          "true_negative": 4723905,
+          "true_positive": 7277149
         },
         "coverage": 0.9655711004994587,
         "eligible_points": 14525123,
         "evaluated_points": 14025039,
-        "f1": 0.8769339976631699,
+        "f1": 0.8779134727040189,
         "positive_class": "non_ground",
-        "ppv": 0.946561569146438,
+        "ppv": 0.945564558829816,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5142845,
         "reference_non_ground_points": 8882194,
-        "tpr": 0.816847954458099
+        "tpr": 0.8192963360178803
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 1626792,
-          "false_positive": 409606,
-          "true_negative": 4733239,
-          "true_positive": 7255402
+          "false_negative": 1605045,
+          "false_positive": 418940,
+          "true_negative": 4723905,
+          "true_positive": 7277149
         },
         "coverage": 0.9655711004994587,
         "eligible_points": 14525123,
         "evaluated_points": 14025039,
-        "f1": 0.8769339976631699,
+        "f1": 0.8779134727040189,
         "positive_class": "non_ground",
-        "ppv": 0.946561569146438,
+        "ppv": 0.945564558829816,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5142845,
         "reference_non_ground_points": 8882194,
-        "tpr": 0.816847954458099
+        "tpr": 0.8192963360178803
       }
     },
     "laguna_jul26_run1.normal_sensitivity_2_recomputed_by_sensor": {
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 638437,
-            "false_positive": 92089,
-            "true_negative": 664202,
-            "true_positive": 2762989
+            "false_negative": 633223,
+            "false_positive": 94048,
+            "true_negative": 662243,
+            "true_positive": 2768203
           },
           "coverage": 0.9339524015756522,
           "eligible_points": 4451744,
           "evaluated_points": 4157717,
-          "f1": 0.8832373478862956,
+          "f1": 0.8838907242503086,
           "positive_class": "non_ground",
-          "ppv": 0.9677455397015423,
+          "ppv": 0.9671419452731435,
           "predicted_invalid_points": 0,
           "reference_ground_points": 756291,
           "reference_non_ground_points": 3401426,
-          "tpr": 0.8123031340384885
+          "tpr": 0.8138360205396208
         },
         "1": {
           "confusion": {
-            "false_negative": 585907,
-            "false_positive": 164812,
-            "true_negative": 587566,
-            "true_positive": 2361616
+            "false_negative": 572305,
+            "false_positive": 168771,
+            "true_negative": 583607,
+            "true_positive": 2375218
           },
           "coverage": 0.9479976089323238,
           "eligible_points": 3902859,
           "evaluated_points": 3699901,
-          "f1": 0.862856097908074,
+          "f1": 0.8650506454324419,
           "positive_class": "non_ground",
-          "ppv": 0.9347648141961694,
+          "ppv": 0.9336589112610156,
           "predicted_invalid_points": 0,
           "reference_ground_points": 752378,
           "reference_non_ground_points": 2947523,
-          "tpr": 0.8012205502722116
+          "tpr": 0.8058352725322245
         },
         "2": {
           "confusion": {
-            "false_negative": 420357,
-            "false_positive": 68834,
-            "true_negative": 3265440,
-            "true_positive": 2121014
+            "false_negative": 417576,
+            "false_positive": 70845,
+            "true_negative": 3263429,
+            "true_positive": 2123795
           },
           "coverage": 0.9522122932913272,
           "eligible_points": 6170520,
           "evaluated_points": 5875645,
-          "f1": 0.8966036025810684,
+          "f1": 0.8968708054098692,
           "positive_class": "non_ground",
-          "ppv": 0.9685667681044529,
+          "ppv": 0.9677190792111691,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3334274,
           "reference_non_ground_points": 2541371,
-          "tpr": 0.8345943980630928
+          "tpr": 0.8356886892940858
         }
       },
       "operator": "==",
@@ -14612,57 +14628,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 638437,
-            "false_positive": 92089,
-            "true_negative": 664202,
-            "true_positive": 2762989
+            "false_negative": 633223,
+            "false_positive": 94048,
+            "true_negative": 662243,
+            "true_positive": 2768203
           },
           "coverage": 0.9339524015756522,
           "eligible_points": 4451744,
           "evaluated_points": 4157717,
-          "f1": 0.8832373478862956,
+          "f1": 0.8838907242503086,
           "positive_class": "non_ground",
-          "ppv": 0.9677455397015423,
+          "ppv": 0.9671419452731435,
           "predicted_invalid_points": 0,
           "reference_ground_points": 756291,
           "reference_non_ground_points": 3401426,
-          "tpr": 0.8123031340384885
+          "tpr": 0.8138360205396208
         },
         "1": {
           "confusion": {
-            "false_negative": 585907,
-            "false_positive": 164812,
-            "true_negative": 587566,
-            "true_positive": 2361616
+            "false_negative": 572305,
+            "false_positive": 168771,
+            "true_negative": 583607,
+            "true_positive": 2375218
           },
           "coverage": 0.9479976089323238,
           "eligible_points": 3902859,
           "evaluated_points": 3699901,
-          "f1": 0.862856097908074,
+          "f1": 0.8650506454324419,
           "positive_class": "non_ground",
-          "ppv": 0.9347648141961694,
+          "ppv": 0.9336589112610156,
           "predicted_invalid_points": 0,
           "reference_ground_points": 752378,
           "reference_non_ground_points": 2947523,
-          "tpr": 0.8012205502722116
+          "tpr": 0.8058352725322245
         },
         "2": {
           "confusion": {
-            "false_negative": 420357,
-            "false_positive": 68834,
-            "true_negative": 3265440,
-            "true_positive": 2121014
+            "false_negative": 417576,
+            "false_positive": 70845,
+            "true_negative": 3263429,
+            "true_positive": 2123795
           },
           "coverage": 0.9522122932913272,
           "eligible_points": 6170520,
           "evaluated_points": 5875645,
-          "f1": 0.8966036025810684,
+          "f1": 0.8968708054098692,
           "positive_class": "non_ground",
-          "ppv": 0.9685667681044529,
+          "ppv": 0.9677190792111691,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3334274,
           "reference_non_ground_points": 2541371,
-          "tpr": 0.8345943980630928
+          "tpr": 0.8356886892940858
         }
       }
     },
@@ -14675,98 +14691,98 @@
     "laguna_jul26_run1.normal_sensitivity_2_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 1644701,
-          "false_positive": 325735,
-          "true_negative": 4517208,
-          "true_positive": 7245619
+          "false_negative": 1623104,
+          "false_positive": 333664,
+          "true_negative": 4509279,
+          "true_positive": 7267216
         },
         "coverage": 0.9454834220680954,
         "eligible_points": 14525123,
         "evaluated_points": 13733263,
-        "f1": 0.8803016023765262,
+        "f1": 0.8813447171824973,
         "positive_class": "non_ground",
-        "ppv": 0.956977972500031,
+        "ppv": 0.9561019250402585,
         "predicted_invalid_points": 0,
         "reference_ground_points": 4842943,
         "reference_non_ground_points": 8890320,
-        "tpr": 0.8150009223515015
+        "tpr": 0.8174301937388081
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 1644701,
-          "false_positive": 325735,
-          "true_negative": 4517208,
-          "true_positive": 7245619
+          "false_negative": 1623104,
+          "false_positive": 333664,
+          "true_negative": 4509279,
+          "true_positive": 7267216
         },
         "coverage": 0.9454834220680954,
         "eligible_points": 14525123,
         "evaluated_points": 13733263,
-        "f1": 0.8803016023765262,
+        "f1": 0.8813447171824973,
         "positive_class": "non_ground",
-        "ppv": 0.956977972500031,
+        "ppv": 0.9561019250402585,
         "predicted_invalid_points": 0,
         "reference_ground_points": 4842943,
         "reference_non_ground_points": 8890320,
-        "tpr": 0.8150009223515015
+        "tpr": 0.8174301937388081
       }
     },
     "laguna_jul26_run1.normal_sensitivity_3_recomputed_by_sensor": {
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 657064,
-            "false_positive": 92587,
-            "true_negative": 721701,
-            "true_positive": 2795783
+            "false_negative": 651702,
+            "false_positive": 94815,
+            "true_negative": 719473,
+            "true_positive": 2801145
           },
           "coverage": 0.9585310835483801,
           "eligible_points": 4451744,
           "evaluated_points": 4267135,
-          "f1": 0.8817812101367923,
+          "f1": 0.8824161767714784,
           "positive_class": "non_ground",
-          "ppv": 0.967944896256366,
+          "ppv": 0.9672595615961547,
           "predicted_invalid_points": 0,
           "reference_ground_points": 814288,
           "reference_non_ground_points": 3452847,
-          "tpr": 0.8097037024808803
+          "tpr": 0.8112566238816837
         },
         "1": {
           "confusion": {
-            "false_negative": 628549,
-            "false_positive": 132741,
-            "true_negative": 584810,
-            "true_positive": 2408531
+            "false_negative": 614225,
+            "false_positive": 136694,
+            "true_negative": 580857,
+            "true_positive": 2422855
           },
           "coverage": 0.9620206622888503,
           "eligible_points": 3902859,
           "evaluated_points": 3754631,
-          "f1": 0.8635277945887961,
+          "f1": 0.8658265538058714,
           "positive_class": "non_ground",
-          "ppv": 0.947765921947749,
+          "ppv": 0.9465944977025249,
           "predicted_invalid_points": 0,
           "reference_ground_points": 717551,
           "reference_non_ground_points": 3037080,
-          "tpr": 0.7930416716056212
+          "tpr": 0.7977580439105983
         },
         "2": {
           "confusion": {
-            "false_negative": 465911,
-            "false_positive": 94843,
-            "true_negative": 3257150,
-            "true_positive": 2116358
+            "false_negative": 463012,
+            "false_positive": 97501,
+            "true_negative": 3254492,
+            "true_positive": 2119257
           },
           "coverage": 0.9617118168322929,
           "eligible_points": 6170520,
           "evaluated_points": 5934262,
-          "f1": 0.8830171045192731,
+          "f1": 0.8832027825640489,
           "positive_class": "non_ground",
-          "ppv": 0.9571079246074871,
+          "ppv": 0.9560163987228195,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3351993,
           "reference_non_ground_points": 2582269,
-          "tpr": 0.8195730189225058
+          "tpr": 0.8206956750051989
         }
       },
       "operator": "==",
@@ -14774,57 +14790,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 657064,
-            "false_positive": 92587,
-            "true_negative": 721701,
-            "true_positive": 2795783
+            "false_negative": 651702,
+            "false_positive": 94815,
+            "true_negative": 719473,
+            "true_positive": 2801145
           },
           "coverage": 0.9585310835483801,
           "eligible_points": 4451744,
           "evaluated_points": 4267135,
-          "f1": 0.8817812101367923,
+          "f1": 0.8824161767714784,
           "positive_class": "non_ground",
-          "ppv": 0.967944896256366,
+          "ppv": 0.9672595615961547,
           "predicted_invalid_points": 0,
           "reference_ground_points": 814288,
           "reference_non_ground_points": 3452847,
-          "tpr": 0.8097037024808803
+          "tpr": 0.8112566238816837
         },
         "1": {
           "confusion": {
-            "false_negative": 628549,
-            "false_positive": 132741,
-            "true_negative": 584810,
-            "true_positive": 2408531
+            "false_negative": 614225,
+            "false_positive": 136694,
+            "true_negative": 580857,
+            "true_positive": 2422855
           },
           "coverage": 0.9620206622888503,
           "eligible_points": 3902859,
           "evaluated_points": 3754631,
-          "f1": 0.8635277945887961,
+          "f1": 0.8658265538058714,
           "positive_class": "non_ground",
-          "ppv": 0.947765921947749,
+          "ppv": 0.9465944977025249,
           "predicted_invalid_points": 0,
           "reference_ground_points": 717551,
           "reference_non_ground_points": 3037080,
-          "tpr": 0.7930416716056212
+          "tpr": 0.7977580439105983
         },
         "2": {
           "confusion": {
-            "false_negative": 465911,
-            "false_positive": 94843,
-            "true_negative": 3257150,
-            "true_positive": 2116358
+            "false_negative": 463012,
+            "false_positive": 97501,
+            "true_negative": 3254492,
+            "true_positive": 2119257
           },
           "coverage": 0.9617118168322929,
           "eligible_points": 6170520,
           "evaluated_points": 5934262,
-          "f1": 0.8830171045192731,
+          "f1": 0.8832027825640489,
           "positive_class": "non_ground",
-          "ppv": 0.9571079246074871,
+          "ppv": 0.9560163987228195,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3351993,
           "reference_non_ground_points": 2582269,
-          "tpr": 0.8195730189225058
+          "tpr": 0.8206956750051989
         }
       }
     },
@@ -14837,98 +14853,98 @@
     "laguna_jul26_run1.normal_sensitivity_3_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 1751524,
-          "false_positive": 320171,
-          "true_negative": 4563661,
-          "true_positive": 7320672
+          "false_negative": 1728939,
+          "false_positive": 329010,
+          "true_negative": 4554822,
+          "true_positive": 7343257
         },
         "coverage": 0.960819953125354,
         "eligible_points": 14525123,
         "evaluated_points": 13956028,
-        "f1": 0.8760431899907611,
+        "f1": 0.8770967453539716,
         "positive_class": "non_ground",
-        "ppv": 0.9580974245904542,
+        "ppv": 0.9571169772897632,
         "predicted_invalid_points": 0,
         "reference_ground_points": 4883832,
         "reference_non_ground_points": 9072196,
-        "tpr": 0.8069349471726581
+        "tpr": 0.8094244216064115
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 1751524,
-          "false_positive": 320171,
-          "true_negative": 4563661,
-          "true_positive": 7320672
+          "false_negative": 1728939,
+          "false_positive": 329010,
+          "true_negative": 4554822,
+          "true_positive": 7343257
         },
         "coverage": 0.960819953125354,
         "eligible_points": 14525123,
         "evaluated_points": 13956028,
-        "f1": 0.8760431899907611,
+        "f1": 0.8770967453539716,
         "positive_class": "non_ground",
-        "ppv": 0.9580974245904542,
+        "ppv": 0.9571169772897632,
         "predicted_invalid_points": 0,
         "reference_ground_points": 4883832,
         "reference_non_ground_points": 9072196,
-        "tpr": 0.8069349471726581
+        "tpr": 0.8094244216064115
       }
     },
     "laguna_jul26_run1.normal_sensitivity_4_recomputed_by_sensor": {
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 613689,
-            "false_positive": 127380,
-            "true_negative": 754736,
-            "true_positive": 2752362
+            "false_negative": 608666,
+            "false_positive": 129772,
+            "true_negative": 752344,
+            "true_positive": 2757385
           },
           "coverage": 0.9542702814896813,
           "eligible_points": 4451744,
           "evaluated_points": 4248167,
-          "f1": 0.8813490937019527,
+          "f1": 0.8819105329616415,
           "positive_class": "non_ground",
-          "ppv": 0.9557668707821743,
+          "ppv": 0.955051976736977,
           "predicted_invalid_points": 0,
           "reference_ground_points": 882116,
           "reference_non_ground_points": 3366051,
-          "tpr": 0.8176827980324719
+          "tpr": 0.8191750511207346
         },
         "1": {
           "confusion": {
-            "false_negative": 589927,
-            "false_positive": 176483,
-            "true_negative": 626261,
-            "true_positive": 2376321
+            "false_negative": 576103,
+            "false_positive": 180476,
+            "true_negative": 622268,
+            "true_positive": 2390145
           },
           "coverage": 0.9657002725437942,
           "eligible_points": 3902859,
           "evaluated_points": 3768992,
-          "f1": 0.8611337599283355,
+          "f1": 0.8633561675380075,
           "positive_class": "non_ground",
-          "ppv": 0.9308669995816365,
+          "ppv": 0.9297928399402323,
           "predicted_invalid_points": 0,
           "reference_ground_points": 802744,
           "reference_non_ground_points": 2966248,
-          "tpr": 0.801120135605654
+          "tpr": 0.8057805685836114
         },
         "2": {
           "confusion": {
-            "false_negative": 380071,
-            "false_positive": 88238,
-            "true_negative": 3354041,
-            "true_positive": 2125772
+            "false_negative": 377498,
+            "false_positive": 90740,
+            "true_negative": 3351539,
+            "true_positive": 2128345
           },
           "coverage": 0.9639579808508846,
           "eligible_points": 6170520,
           "evaluated_points": 5948122,
-          "f1": 0.9007789013768014,
+          "f1": 0.9009005004943991,
           "positive_class": "non_ground",
-          "ppv": 0.9601456181318061,
+          "ppv": 0.9591092725154737,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3442279,
           "reference_non_ground_points": 2505843,
-          "tpr": 0.8483260922571765
+          "tpr": 0.8493528924198364
         }
       },
       "operator": "==",
@@ -14936,57 +14952,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 613689,
-            "false_positive": 127380,
-            "true_negative": 754736,
-            "true_positive": 2752362
+            "false_negative": 608666,
+            "false_positive": 129772,
+            "true_negative": 752344,
+            "true_positive": 2757385
           },
           "coverage": 0.9542702814896813,
           "eligible_points": 4451744,
           "evaluated_points": 4248167,
-          "f1": 0.8813490937019527,
+          "f1": 0.8819105329616415,
           "positive_class": "non_ground",
-          "ppv": 0.9557668707821743,
+          "ppv": 0.955051976736977,
           "predicted_invalid_points": 0,
           "reference_ground_points": 882116,
           "reference_non_ground_points": 3366051,
-          "tpr": 0.8176827980324719
+          "tpr": 0.8191750511207346
         },
         "1": {
           "confusion": {
-            "false_negative": 589927,
-            "false_positive": 176483,
-            "true_negative": 626261,
-            "true_positive": 2376321
+            "false_negative": 576103,
+            "false_positive": 180476,
+            "true_negative": 622268,
+            "true_positive": 2390145
           },
           "coverage": 0.9657002725437942,
           "eligible_points": 3902859,
           "evaluated_points": 3768992,
-          "f1": 0.8611337599283355,
+          "f1": 0.8633561675380075,
           "positive_class": "non_ground",
-          "ppv": 0.9308669995816365,
+          "ppv": 0.9297928399402323,
           "predicted_invalid_points": 0,
           "reference_ground_points": 802744,
           "reference_non_ground_points": 2966248,
-          "tpr": 0.801120135605654
+          "tpr": 0.8057805685836114
         },
         "2": {
           "confusion": {
-            "false_negative": 380071,
-            "false_positive": 88238,
-            "true_negative": 3354041,
-            "true_positive": 2125772
+            "false_negative": 377498,
+            "false_positive": 90740,
+            "true_negative": 3351539,
+            "true_positive": 2128345
           },
           "coverage": 0.9639579808508846,
           "eligible_points": 6170520,
           "evaluated_points": 5948122,
-          "f1": 0.9007789013768014,
+          "f1": 0.9009005004943991,
           "positive_class": "non_ground",
-          "ppv": 0.9601456181318061,
+          "ppv": 0.9591092725154737,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3442279,
           "reference_non_ground_points": 2505843,
-          "tpr": 0.8483260922571765
+          "tpr": 0.8493528924198364
         }
       }
     },
@@ -14999,41 +15015,41 @@
     "laguna_jul26_run1.normal_sensitivity_4_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 1583687,
-          "false_positive": 392101,
-          "true_negative": 4735038,
-          "true_positive": 7254455
+          "false_negative": 1562267,
+          "false_positive": 400988,
+          "true_negative": 4726151,
+          "true_positive": 7275875
         },
         "coverage": 0.9614569873177666,
         "eligible_points": 14525123,
         "evaluated_points": 13965281,
-        "f1": 0.8801441191097343,
+        "f1": 0.8811229545495142,
         "positive_class": "non_ground",
-        "ppv": 0.9487218821126793,
+        "ppv": 0.9477666854286705,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5127139,
         "reference_non_ground_points": 8838142,
-        "tpr": 0.8208122250129043
+        "tpr": 0.8232358113277655
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 1583687,
-          "false_positive": 392101,
-          "true_negative": 4735038,
-          "true_positive": 7254455
+          "false_negative": 1562267,
+          "false_positive": 400988,
+          "true_negative": 4726151,
+          "true_positive": 7275875
         },
         "coverage": 0.9614569873177666,
         "eligible_points": 14525123,
         "evaluated_points": 13965281,
-        "f1": 0.8801441191097343,
+        "f1": 0.8811229545495142,
         "positive_class": "non_ground",
-        "ppv": 0.9487218821126793,
+        "ppv": 0.9477666854286705,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5127139,
         "reference_non_ground_points": 8838142,
-        "tpr": 0.8208122250129043
+        "tpr": 0.8232358113277655
       }
     },
     "laguna_jul26_run1.normal_sensitivity_exact_report_count": {
@@ -15068,20 +15084,20 @@
     },
     "laguna_jul26_run1.normal_sensitivity_matches_broad_replay_source": {
       "actual": [
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
       ],
       "operator": "==",
       "passed": true,
       "threshold": [
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
       ]
     },
     "laguna_jul26_run1.normal_sensitivity_matches_frozen_output_stamps": {
@@ -16405,17 +16421,17 @@
     "laguna_jul26_run1.opponent_aggregate_recomputed_dominant_share": {
       "actual": {
         "acceptance_role": "advisory_only",
-        "median": 0.9848484848484849,
+        "median": 0.9694656488549618,
         "minimum": 0.616822429906542,
-        "p10": 0.7787037037037037
+        "p10": 0.7783333333333333
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "acceptance_role": "advisory_only",
-        "median": 0.9848484848484849,
+        "median": 0.9694656488549618,
         "minimum": 0.616822429906542,
-        "p10": 0.7787037037037037
+        "p10": 0.7783333333333333
       }
     },
     "laguna_jul26_run1.opponent_aggregate_recomputed_geometry": {
@@ -17031,10 +17047,10 @@
       "threshold": 0
     },
     "laguna_jul26_run1.opponent_matches_broad_replay_source": {
-      "actual": "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run1.opponent_matches_frozen_output_stamps": {
       "actual": [
@@ -17481,10 +17497,10 @@
       ]
     },
     "laguna_jul26_run1.output_bag_artifact_hash_recomputed": {
-      "actual": "ceada2412e738a49bf24aaa36c336e30b37a1d1f2d06329f4ac43c63bb498a12",
+      "actual": "f6919156f74af6993957d527a1cf549d09e1e3059df574389f9e6af9ffebb42e",
       "operator": "==",
       "passed": true,
-      "threshold": "ceada2412e738a49bf24aaa36c336e30b37a1d1f2d06329f4ac43c63bb498a12"
+      "threshold": "f6919156f74af6993957d527a1cf549d09e1e3059df574389f9e6af9ffebb42e"
     },
     "laguna_jul26_run1.output_bag_artifact_hash_well_formed": {
       "actual": true,
@@ -17493,10 +17509,10 @@
       "threshold": true
     },
     "laguna_jul26_run1.output_bag_artifact_path": {
-      "actual": "/tmp/run1_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run1_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run1.output_bag_artifact_path_absolute": {
       "actual": true,
@@ -17673,10 +17689,10 @@
       "threshold": 1
     },
     "laguna_jul26_run1.replay_schema_with_strict_paper_semantics": {
-      "actual": 3,
+      "actual": 4,
       "operator": "==",
       "passed": true,
-      "threshold": 3
+      "threshold": 4
     },
     "laguna_jul26_run1.replay_vertical_ground_cleanup_accounting_frames": {
       "actual": 600,
@@ -17708,6 +17724,18 @@
       "passed": true,
       "threshold": true
     },
+    "laguna_jul26_run1.replay_vertical_ground_cleanup_maximum_ground_height_m": {
+      "actual": 0.4,
+      "operator": "==",
+      "passed": true,
+      "threshold": 0.4
+    },
+    "laguna_jul26_run1.replay_vertical_ground_cleanup_minimum_elevated_cluster_points": {
+      "actual": 3,
+      "operator": "==",
+      "passed": true,
+      "threshold": 3
+    },
     "laguna_jul26_run1.replay_vertical_ground_cleanup_minimum_span_m": {
       "actual": 0.03,
       "operator": "==",
@@ -17715,10 +17743,10 @@
       "threshold": 0.03
     },
     "laguna_jul26_run1.replay_vertical_ground_cleanup_policy": {
-      "actual": "post_merge_vertical_span_lt_minimum_reclassify_ground",
+      "actual": "post_merge_thin_cluster_low_or_under_supported_reclassify_ground",
       "operator": "==",
       "passed": true,
-      "threshold": "post_merge_vertical_span_lt_minimum_reclassify_ground"
+      "threshold": "post_merge_thin_cluster_low_or_under_supported_reclassify_ground"
     },
     "laguna_jul26_run1.replay_vertical_ground_cleanup_policy_frames": {
       "actual": 600,
@@ -17727,7 +17755,7 @@
       "threshold": 600
     },
     "laguna_jul26_run1.replay_vertical_ground_cleanup_reclassified_clusters": {
-      "actual": 720288,
+      "actual": 676348,
       "operator": ">=",
       "passed": true,
       "threshold": 1
@@ -17745,7 +17773,7 @@
       "threshold": "nearest_same_column_non_empty_arithmetic_mean"
     },
     "laguna_jul26_run1.sensitivity_f1_span": {
-      "actual": 0.004258412385765076,
+      "actual": 0.004247971828525654,
       "operator": "<=",
       "passed": true,
       "threshold": 0.03
@@ -17757,25 +17785,25 @@
       "threshold": 0.9
     },
     "laguna_jul26_run1.sensitivity_worst_f1": {
-      "actual": 0.8760431899907611,
+      "actual": 0.8770967453539716,
       "operator": ">=",
       "passed": true,
       "threshold": 0.8
     },
     "laguna_jul26_run1.sensitivity_worst_ppv": {
-      "actual": 0.946561569146438,
+      "actual": 0.945564558829816,
       "operator": ">=",
       "passed": true,
       "threshold": 0.9
     },
     "laguna_jul26_run1.sensitivity_worst_sensor_f1": {
-      "actual": 0.8603221110998761,
+      "actual": 0.8625715273728661,
       "operator": ">=",
       "passed": true,
       "threshold": 0.8
     },
     "laguna_jul26_run1.sensitivity_worst_tpr": {
-      "actual": 0.8069349471726581,
+      "actual": 0.8094244216064115,
       "operator": ">=",
       "passed": true,
       "threshold": 0.75
@@ -18143,10 +18171,10 @@
       "threshold": 0
     },
     "laguna_jul26_run2.broad_replay_schema": {
-      "actual": 3,
+      "actual": 4,
       "operator": "==",
       "passed": true,
-      "threshold": 3
+      "threshold": 4
     },
     "laguna_jul26_run2.broad_replay_source_path_present": {
       "actual": true,
@@ -18184,6 +18212,18 @@
       "passed": true,
       "threshold": true
     },
+    "laguna_jul26_run2.broad_replay_vertical_ground_cleanup_maximum_ground_height_m": {
+      "actual": 0.4,
+      "operator": "==",
+      "passed": true,
+      "threshold": 0.4
+    },
+    "laguna_jul26_run2.broad_replay_vertical_ground_cleanup_minimum_elevated_cluster_points": {
+      "actual": 3,
+      "operator": "==",
+      "passed": true,
+      "threshold": 3
+    },
     "laguna_jul26_run2.broad_replay_vertical_ground_cleanup_minimum_span_m": {
       "actual": 0.03,
       "operator": "==",
@@ -18191,10 +18231,10 @@
       "threshold": 0.03
     },
     "laguna_jul26_run2.broad_replay_vertical_ground_cleanup_policy": {
-      "actual": "post_merge_vertical_span_lt_minimum_reclassify_ground",
+      "actual": "post_merge_thin_cluster_low_or_under_supported_reclassify_ground",
       "operator": "==",
       "passed": true,
-      "threshold": "post_merge_vertical_span_lt_minimum_reclassify_ground"
+      "threshold": "post_merge_thin_cluster_low_or_under_supported_reclassify_ground"
     },
     "laguna_jul26_run2.broad_replay_vertical_ground_cleanup_policy_frames": {
       "actual": 600,
@@ -18203,7 +18243,7 @@
       "threshold": 600
     },
     "laguna_jul26_run2.broad_replay_vertical_ground_cleanup_reclassified_clusters": {
-      "actual": 831985,
+      "actual": 802352,
       "operator": ">=",
       "passed": true,
       "threshold": 1
@@ -18233,10 +18273,10 @@
       "threshold": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml"
     },
     "laguna_jul26_run2.capture_canonical_config_sha256": {
-      "actual": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510",
+      "actual": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9",
       "operator": "==",
       "passed": true,
-      "threshold": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510"
+      "threshold": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9"
     },
     "laguna_jul26_run2.capture_completed": {
       "actual": true,
@@ -18333,10 +18373,10 @@
       "threshold": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap"
     },
     "laguna_jul26_run2.capture_matches_normal_source": {
-      "actual": "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run2.capture_matches_opponent_raw_source": {
       "actual": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap",
@@ -18345,16 +18385,16 @@
       "threshold": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap"
     },
     "laguna_jul26_run2.capture_matches_opponent_stage_a_source": {
-      "actual": "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run2.capture_matches_summary_source": {
-      "actual": "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run2.capture_normal_primary_frames": {
       "actual": 120,
@@ -18429,10 +18469,10 @@
       "threshold": true
     },
     "laguna_jul26_run2.capture_segmentation_executable_sha256_recomputed": {
-      "actual": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930",
+      "actual": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6",
       "operator": "==",
       "passed": true,
-      "threshold": "d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930"
+      "threshold": "cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6"
     },
     "laguna_jul26_run2.capture_stage_a_parameter_overrides": {
       "actual": {},
@@ -21689,10 +21729,10 @@
       }
     },
     "laguna_jul26_run2.ground_pair_ab_baseline_hash_matches_repeatability_current": {
-      "actual": "69f465c2df0971bb76620056af1324fd21dbecf40606e4889316b465b37fae74",
+      "actual": "239c915e3e50d94ef514b0387fa8ba900414ab315f35f0ced70de70998aa119c",
       "operator": "==",
       "passed": true,
-      "threshold": "69f465c2df0971bb76620056af1324fd21dbecf40606e4889316b465b37fae74"
+      "threshold": "239c915e3e50d94ef514b0387fa8ba900414ab315f35f0ced70de70998aa119c"
     },
     "laguna_jul26_run2.ground_pair_all_reported_checks_passed": {
       "actual": true,
@@ -21779,13 +21819,13 @@
       "threshold": 0.0
     },
     "laguna_jul26_run2.ground_pair_changed_xyz_maximum_fraction": {
-      "actual": 0.002252305649730909,
+      "actual": 0.00032532828581568676,
       "operator": "<=",
       "passed": true,
       "threshold": 0.02
     },
     "laguna_jul26_run2.ground_pair_changed_xyz_p95_fraction": {
-      "actual": 0.001253399048615001,
+      "actual": 0.0002720696619991145,
       "operator": "<=",
       "passed": true,
       "threshold": 0.01
@@ -21933,10 +21973,10 @@
       "threshold": true
     },
     "laguna_jul26_run2.ground_pair_zero_threshold_sequence_hashes_identical": {
-      "actual": "69f465c2df0971bb76620056af1324fd21dbecf40606e4889316b465b37fae74",
+      "actual": "239c915e3e50d94ef514b0387fa8ba900414ab315f35f0ced70de70998aa119c",
       "operator": "==",
       "passed": true,
-      "threshold": "69f465c2df0971bb76620056af1324fd21dbecf40606e4889316b465b37fae74"
+      "threshold": "239c915e3e50d94ef514b0387fa8ba900414ab315f35f0ced70de70998aa119c"
     },
     "laguna_jul26_run2.live_decoded_metadata_matches_manifest": {
       "actual": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded",
@@ -21995,25 +22035,25 @@
       "threshold": 20
     },
     "laguna_jul26_run2.normal_minimum_sensor_f1": {
-      "actual": 0.8141412308347488,
+      "actual": 0.8148819309427585,
       "operator": ">=",
       "passed": true,
       "threshold": 0.8
     },
     "laguna_jul26_run2.normal_non_ground_f1": {
-      "actual": 0.8468068630066209,
+      "actual": 0.8470524040260178,
       "operator": ">=",
       "passed": true,
       "threshold": 0.8
     },
     "laguna_jul26_run2.normal_non_ground_ppv": {
-      "actual": 0.9221260900986646,
+      "actual": 0.9211699234086548,
       "operator": ">=",
       "passed": true,
       "threshold": 0.9
     },
     "laguna_jul26_run2.normal_non_ground_tpr": {
-      "actual": 0.7828626674515856,
+      "actual": 0.783973719141341,
       "operator": ">=",
       "passed": true,
       "threshold": 0.75
@@ -22037,10 +22077,10 @@
       "threshold": "{\"ground_maximum_abs_normal_xy_component\":0.35,\"ground_minimum_abs_normal_z\":0.9,\"knn_max_radius_m\":3.0,\"knn_minimum_neighbors\":5,\"knn_minimum_vote_fraction\":0.67,\"knn_neighbors\":11,\"maximum_geometry_range_m\":120.0,\"maximum_surface_variation\":0.08,\"minimum_geometry_range_m\":2.0,\"minimum_middle_eigenvalue_ratio\":0.01,\"non_ground_maximum_abs_normal_z\":0.7,\"non_ground_minimum_abs_normal_xy_component\":0.55,\"normal_max_radius_m\":2.5,\"normal_neighbors\":24,\"range_edges_m\":[0.0,15.0,30.0,50.0,70.0,90.0,120.0]}"
     },
     "laguna_jul26_run2.normal_primary_matches_broad_replay_source": {
-      "actual": "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run2.normal_primary_matches_frozen_output_stamps": {
       "actual": [
@@ -22294,57 +22334,57 @@
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 796061,
-            "false_positive": 173328,
-            "true_negative": 765511,
-            "true_positive": 2691520
+            "false_negative": 792655,
+            "false_positive": 176175,
+            "true_negative": 762664,
+            "true_positive": 2694926
           },
           "coverage": 0.9491290648020387,
           "eligible_points": 4663665,
           "evaluated_points": 4426420,
-          "f1": 0.8473986879664456,
+          "f1": 0.8476366643276075,
           "positive_class": "non_ground",
-          "ppv": 0.9394983608205392,
+          "ppv": 0.9386385222951056,
           "predicted_invalid_points": 0,
           "reference_ground_points": 938839,
           "reference_non_ground_points": 3487581,
-          "tpr": 0.7717440827897617
+          "tpr": 0.7727206909316228
         },
         "1": {
           "confusion": {
-            "false_negative": 853881,
-            "false_positive": 268603,
-            "true_negative": 676517,
-            "true_positive": 2458481
+            "false_negative": 848113,
+            "false_positive": 271502,
+            "true_negative": 673618,
+            "true_positive": 2464249
           },
           "coverage": 0.9447846225916212,
           "eligible_points": 4506299,
           "evaluated_points": 4257482,
-          "f1": 0.8141412308347488,
+          "f1": 0.8148819309427585,
           "positive_class": "non_ground",
-          "ppv": 0.9015054175082249,
+          "ppv": 0.9007577809530181,
           "predicted_invalid_points": 0,
           "reference_ground_points": 945120,
           "reference_non_ground_points": 3312362,
-          "tpr": 0.7422138643058941
+          "tpr": 0.743955219870292
         },
         "2": {
           "confusion": {
-            "false_negative": 428890,
-            "false_positive": 191023,
-            "true_negative": 3421751,
-            "true_positive": 2344979
+            "false_negative": 427427,
+            "false_positive": 194624,
+            "true_negative": 3418150,
+            "true_positive": 2346442
           },
           "coverage": 0.9767035460281408,
           "eligible_points": 6538978,
           "evaluated_points": 6386643,
-          "f1": 0.8832527193221832,
+          "f1": 0.8829616919115661,
           "positive_class": "non_ground",
-          "ppv": 0.924675532590274,
+          "ppv": 0.9234085222501108,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3612774,
           "reference_non_ground_points": 2773869,
-          "tpr": 0.8453820277742028
+          "tpr": 0.8459094499415798
         }
       },
       "operator": "==",
@@ -22352,57 +22392,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 796061,
-            "false_positive": 173328,
-            "true_negative": 765511,
-            "true_positive": 2691520
+            "false_negative": 792655,
+            "false_positive": 176175,
+            "true_negative": 762664,
+            "true_positive": 2694926
           },
           "coverage": 0.9491290648020387,
           "eligible_points": 4663665,
           "evaluated_points": 4426420,
-          "f1": 0.8473986879664456,
+          "f1": 0.8476366643276075,
           "positive_class": "non_ground",
-          "ppv": 0.9394983608205392,
+          "ppv": 0.9386385222951056,
           "predicted_invalid_points": 0,
           "reference_ground_points": 938839,
           "reference_non_ground_points": 3487581,
-          "tpr": 0.7717440827897617
+          "tpr": 0.7727206909316228
         },
         "1": {
           "confusion": {
-            "false_negative": 853881,
-            "false_positive": 268603,
-            "true_negative": 676517,
-            "true_positive": 2458481
+            "false_negative": 848113,
+            "false_positive": 271502,
+            "true_negative": 673618,
+            "true_positive": 2464249
           },
           "coverage": 0.9447846225916212,
           "eligible_points": 4506299,
           "evaluated_points": 4257482,
-          "f1": 0.8141412308347488,
+          "f1": 0.8148819309427585,
           "positive_class": "non_ground",
-          "ppv": 0.9015054175082249,
+          "ppv": 0.9007577809530181,
           "predicted_invalid_points": 0,
           "reference_ground_points": 945120,
           "reference_non_ground_points": 3312362,
-          "tpr": 0.7422138643058941
+          "tpr": 0.743955219870292
         },
         "2": {
           "confusion": {
-            "false_negative": 428890,
-            "false_positive": 191023,
-            "true_negative": 3421751,
-            "true_positive": 2344979
+            "false_negative": 427427,
+            "false_positive": 194624,
+            "true_negative": 3418150,
+            "true_positive": 2346442
           },
           "coverage": 0.9767035460281408,
           "eligible_points": 6538978,
           "evaluated_points": 6386643,
-          "f1": 0.8832527193221832,
+          "f1": 0.8829616919115661,
           "positive_class": "non_ground",
-          "ppv": 0.924675532590274,
+          "ppv": 0.9234085222501108,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3612774,
           "reference_non_ground_points": 2773869,
-          "tpr": 0.8453820277742028
+          "tpr": 0.8459094499415798
         }
       }
     },
@@ -22415,41 +22455,41 @@
     "laguna_jul26_run2.normal_primary_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 2078832,
-          "false_positive": 632954,
-          "true_negative": 4863779,
-          "true_positive": 7494980
+          "false_negative": 2068195,
+          "false_positive": 642301,
+          "true_negative": 4854432,
+          "true_positive": 7505617
         },
         "coverage": 0.9593609168586911,
         "eligible_points": 15708942,
         "evaluated_points": 15070545,
-        "f1": 0.8468068630066209,
+        "f1": 0.8470524040260178,
         "positive_class": "non_ground",
-        "ppv": 0.9221260900986646,
+        "ppv": 0.9211699234086548,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5496733,
         "reference_non_ground_points": 9573812,
-        "tpr": 0.7828626674515856
+        "tpr": 0.783973719141341
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 2078832,
-          "false_positive": 632954,
-          "true_negative": 4863779,
-          "true_positive": 7494980
+          "false_negative": 2068195,
+          "false_positive": 642301,
+          "true_negative": 4854432,
+          "true_positive": 7505617
         },
         "coverage": 0.9593609168586911,
         "eligible_points": 15708942,
         "evaluated_points": 15070545,
-        "f1": 0.8468068630066209,
+        "f1": 0.8470524040260178,
         "positive_class": "non_ground",
-        "ppv": 0.9221260900986646,
+        "ppv": 0.9211699234086548,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5496733,
         "reference_non_ground_points": 9573812,
-        "tpr": 0.7828626674515856
+        "tpr": 0.783973719141341
       }
     },
     "laguna_jul26_run2.normal_primary_schema": {
@@ -22486,57 +22526,57 @@
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 796061,
-            "false_positive": 173328,
-            "true_negative": 765511,
-            "true_positive": 2691520
+            "false_negative": 792655,
+            "false_positive": 176175,
+            "true_negative": 762664,
+            "true_positive": 2694926
           },
           "coverage": 0.9491290648020387,
           "eligible_points": 4663665,
           "evaluated_points": 4426420,
-          "f1": 0.8473986879664456,
+          "f1": 0.8476366643276075,
           "positive_class": "non_ground",
-          "ppv": 0.9394983608205392,
+          "ppv": 0.9386385222951056,
           "predicted_invalid_points": 0,
           "reference_ground_points": 938839,
           "reference_non_ground_points": 3487581,
-          "tpr": 0.7717440827897617
+          "tpr": 0.7727206909316228
         },
         "1": {
           "confusion": {
-            "false_negative": 853881,
-            "false_positive": 268603,
-            "true_negative": 676517,
-            "true_positive": 2458481
+            "false_negative": 848113,
+            "false_positive": 271502,
+            "true_negative": 673618,
+            "true_positive": 2464249
           },
           "coverage": 0.9447846225916212,
           "eligible_points": 4506299,
           "evaluated_points": 4257482,
-          "f1": 0.8141412308347488,
+          "f1": 0.8148819309427585,
           "positive_class": "non_ground",
-          "ppv": 0.9015054175082249,
+          "ppv": 0.9007577809530181,
           "predicted_invalid_points": 0,
           "reference_ground_points": 945120,
           "reference_non_ground_points": 3312362,
-          "tpr": 0.7422138643058941
+          "tpr": 0.743955219870292
         },
         "2": {
           "confusion": {
-            "false_negative": 428890,
-            "false_positive": 191023,
-            "true_negative": 3421751,
-            "true_positive": 2344979
+            "false_negative": 427427,
+            "false_positive": 194624,
+            "true_negative": 3418150,
+            "true_positive": 2346442
           },
           "coverage": 0.9767035460281408,
           "eligible_points": 6538978,
           "evaluated_points": 6386643,
-          "f1": 0.8832527193221832,
+          "f1": 0.8829616919115661,
           "positive_class": "non_ground",
-          "ppv": 0.924675532590274,
+          "ppv": 0.9234085222501108,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3612774,
           "reference_non_ground_points": 2773869,
-          "tpr": 0.8453820277742028
+          "tpr": 0.8459094499415798
         }
       },
       "operator": "==",
@@ -22544,57 +22584,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 796061,
-            "false_positive": 173328,
-            "true_negative": 765511,
-            "true_positive": 2691520
+            "false_negative": 792655,
+            "false_positive": 176175,
+            "true_negative": 762664,
+            "true_positive": 2694926
           },
           "coverage": 0.9491290648020387,
           "eligible_points": 4663665,
           "evaluated_points": 4426420,
-          "f1": 0.8473986879664456,
+          "f1": 0.8476366643276075,
           "positive_class": "non_ground",
-          "ppv": 0.9394983608205392,
+          "ppv": 0.9386385222951056,
           "predicted_invalid_points": 0,
           "reference_ground_points": 938839,
           "reference_non_ground_points": 3487581,
-          "tpr": 0.7717440827897617
+          "tpr": 0.7727206909316228
         },
         "1": {
           "confusion": {
-            "false_negative": 853881,
-            "false_positive": 268603,
-            "true_negative": 676517,
-            "true_positive": 2458481
+            "false_negative": 848113,
+            "false_positive": 271502,
+            "true_negative": 673618,
+            "true_positive": 2464249
           },
           "coverage": 0.9447846225916212,
           "eligible_points": 4506299,
           "evaluated_points": 4257482,
-          "f1": 0.8141412308347488,
+          "f1": 0.8148819309427585,
           "positive_class": "non_ground",
-          "ppv": 0.9015054175082249,
+          "ppv": 0.9007577809530181,
           "predicted_invalid_points": 0,
           "reference_ground_points": 945120,
           "reference_non_ground_points": 3312362,
-          "tpr": 0.7422138643058941
+          "tpr": 0.743955219870292
         },
         "2": {
           "confusion": {
-            "false_negative": 428890,
-            "false_positive": 191023,
-            "true_negative": 3421751,
-            "true_positive": 2344979
+            "false_negative": 427427,
+            "false_positive": 194624,
+            "true_negative": 3418150,
+            "true_positive": 2346442
           },
           "coverage": 0.9767035460281408,
           "eligible_points": 6538978,
           "evaluated_points": 6386643,
-          "f1": 0.8832527193221832,
+          "f1": 0.8829616919115661,
           "positive_class": "non_ground",
-          "ppv": 0.924675532590274,
+          "ppv": 0.9234085222501108,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3612774,
           "reference_non_ground_points": 2773869,
-          "tpr": 0.8453820277742028
+          "tpr": 0.8459094499415798
         }
       }
     },
@@ -22607,98 +22647,98 @@
     "laguna_jul26_run2.normal_sensitivity_0_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 2078832,
-          "false_positive": 632954,
-          "true_negative": 4863779,
-          "true_positive": 7494980
+          "false_negative": 2068195,
+          "false_positive": 642301,
+          "true_negative": 4854432,
+          "true_positive": 7505617
         },
         "coverage": 0.9593609168586911,
         "eligible_points": 15708942,
         "evaluated_points": 15070545,
-        "f1": 0.8468068630066209,
+        "f1": 0.8470524040260178,
         "positive_class": "non_ground",
-        "ppv": 0.9221260900986646,
+        "ppv": 0.9211699234086548,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5496733,
         "reference_non_ground_points": 9573812,
-        "tpr": 0.7828626674515856
+        "tpr": 0.783973719141341
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 2078832,
-          "false_positive": 632954,
-          "true_negative": 4863779,
-          "true_positive": 7494980
+          "false_negative": 2068195,
+          "false_positive": 642301,
+          "true_negative": 4854432,
+          "true_positive": 7505617
         },
         "coverage": 0.9593609168586911,
         "eligible_points": 15708942,
         "evaluated_points": 15070545,
-        "f1": 0.8468068630066209,
+        "f1": 0.8470524040260178,
         "positive_class": "non_ground",
-        "ppv": 0.9221260900986646,
+        "ppv": 0.9211699234086548,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5496733,
         "reference_non_ground_points": 9573812,
-        "tpr": 0.7828626674515856
+        "tpr": 0.783973719141341
       }
     },
     "laguna_jul26_run2.normal_sensitivity_1_recomputed_by_sensor": {
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 763038,
-            "false_positive": 210196,
-            "true_negative": 820465,
-            "true_positive": 2658468
+            "false_negative": 759859,
+            "false_positive": 213494,
+            "true_negative": 817167,
+            "true_positive": 2661647
           },
           "coverage": 0.9546498301228754,
           "eligible_points": 4663665,
           "evaluated_points": 4452167,
-          "f1": 0.8452769956932802,
+          "f1": 0.8454172514355657,
           "positive_class": "non_ground",
-          "ppv": 0.9267268665831899,
+          "ppv": 0.9257448591216918,
           "predicted_invalid_points": 0,
           "reference_ground_points": 1030661,
           "reference_non_ground_points": 3421506,
-          "tpr": 0.7769876773561116
+          "tpr": 0.7779168003797158
         },
         "1": {
           "confusion": {
-            "false_negative": 815359,
-            "false_positive": 362016,
-            "true_negative": 737611,
-            "true_positive": 2374397
+            "false_negative": 809839,
+            "false_positive": 365202,
+            "true_negative": 734425,
+            "true_positive": 2379917
           },
           "coverage": 0.9518638243933658,
           "eligible_points": 4506299,
           "evaluated_points": 4289383,
-          "f1": 0.801326118104293,
+          "f1": 0.8020108258387919,
           "positive_class": "non_ground",
-          "ppv": 0.8677041806189344,
+          "ppv": 0.8669631444028474,
           "predicted_invalid_points": 0,
           "reference_ground_points": 1099627,
           "reference_non_ground_points": 3189756,
-          "tpr": 0.7443820154268853
+          "tpr": 0.7461125553177108
         },
         "2": {
           "confusion": {
-            "false_negative": 414741,
-            "false_positive": 218939,
-            "true_negative": 3457684,
-            "true_positive": 2328189
+            "false_negative": 413357,
+            "false_positive": 222748,
+            "true_negative": 3453875,
+            "true_positive": 2329573
           },
           "coverage": 0.9817364426061688,
           "eligible_points": 6538978,
           "evaluated_points": 6419553,
-          "f1": 0.8802130335811063,
+          "f1": 0.8798725499508899,
           "positive_class": "non_ground",
-          "ppv": 0.914044759431014,
+          "ppv": 0.9127272784261854,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3676623,
           "reference_non_ground_points": 2742930,
-          "tpr": 0.8487963600966849
+          "tpr": 0.8493009300273795
         }
       },
       "operator": "==",
@@ -22706,57 +22746,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 763038,
-            "false_positive": 210196,
-            "true_negative": 820465,
-            "true_positive": 2658468
+            "false_negative": 759859,
+            "false_positive": 213494,
+            "true_negative": 817167,
+            "true_positive": 2661647
           },
           "coverage": 0.9546498301228754,
           "eligible_points": 4663665,
           "evaluated_points": 4452167,
-          "f1": 0.8452769956932802,
+          "f1": 0.8454172514355657,
           "positive_class": "non_ground",
-          "ppv": 0.9267268665831899,
+          "ppv": 0.9257448591216918,
           "predicted_invalid_points": 0,
           "reference_ground_points": 1030661,
           "reference_non_ground_points": 3421506,
-          "tpr": 0.7769876773561116
+          "tpr": 0.7779168003797158
         },
         "1": {
           "confusion": {
-            "false_negative": 815359,
-            "false_positive": 362016,
-            "true_negative": 737611,
-            "true_positive": 2374397
+            "false_negative": 809839,
+            "false_positive": 365202,
+            "true_negative": 734425,
+            "true_positive": 2379917
           },
           "coverage": 0.9518638243933658,
           "eligible_points": 4506299,
           "evaluated_points": 4289383,
-          "f1": 0.801326118104293,
+          "f1": 0.8020108258387919,
           "positive_class": "non_ground",
-          "ppv": 0.8677041806189344,
+          "ppv": 0.8669631444028474,
           "predicted_invalid_points": 0,
           "reference_ground_points": 1099627,
           "reference_non_ground_points": 3189756,
-          "tpr": 0.7443820154268853
+          "tpr": 0.7461125553177108
         },
         "2": {
           "confusion": {
-            "false_negative": 414741,
-            "false_positive": 218939,
-            "true_negative": 3457684,
-            "true_positive": 2328189
+            "false_negative": 413357,
+            "false_positive": 222748,
+            "true_negative": 3453875,
+            "true_positive": 2329573
           },
           "coverage": 0.9817364426061688,
           "eligible_points": 6538978,
           "evaluated_points": 6419553,
-          "f1": 0.8802130335811063,
+          "f1": 0.8798725499508899,
           "positive_class": "non_ground",
-          "ppv": 0.914044759431014,
+          "ppv": 0.9127272784261854,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3676623,
           "reference_non_ground_points": 2742930,
-          "tpr": 0.8487963600966849
+          "tpr": 0.8493009300273795
         }
       }
     },
@@ -22769,98 +22809,98 @@
     "laguna_jul26_run2.normal_sensitivity_1_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 1993138,
-          "false_positive": 791151,
-          "true_negative": 5015760,
-          "true_positive": 7361054
+          "false_negative": 1983055,
+          "false_positive": 801444,
+          "true_negative": 5005467,
+          "true_positive": 7371137
         },
         "coverage": 0.9651256590036427,
         "eligible_points": 15708942,
         "evaluated_points": 15161103,
-        "f1": 0.8409559088600584,
+        "f1": 0.841128826167829,
         "positive_class": "non_ground",
-        "ppv": 0.902952514074413,
+        "ppv": 0.9019350190594624,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5806911,
         "reference_non_ground_points": 9354192,
-        "tpr": 0.7869256906422276
+        "tpr": 0.7880036030904647
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 1993138,
-          "false_positive": 791151,
-          "true_negative": 5015760,
-          "true_positive": 7361054
+          "false_negative": 1983055,
+          "false_positive": 801444,
+          "true_negative": 5005467,
+          "true_positive": 7371137
         },
         "coverage": 0.9651256590036427,
         "eligible_points": 15708942,
         "evaluated_points": 15161103,
-        "f1": 0.8409559088600584,
+        "f1": 0.841128826167829,
         "positive_class": "non_ground",
-        "ppv": 0.902952514074413,
+        "ppv": 0.9019350190594624,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5806911,
         "reference_non_ground_points": 9354192,
-        "tpr": 0.7869256906422276
+        "tpr": 0.7880036030904647
       }
     },
     "laguna_jul26_run2.normal_sensitivity_2_recomputed_by_sensor": {
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 789661,
-            "false_positive": 167037,
-            "true_negative": 663408,
-            "true_positive": 2664041
+            "false_negative": 786049,
+            "false_positive": 169241,
+            "true_negative": 661204,
+            "true_positive": 2667653
           },
           "coverage": 0.9186223710322247,
           "eligible_points": 4663665,
           "evaluated_points": 4284147,
-          "f1": 0.8477754193464211,
+          "f1": 0.8481399854640165,
           "positive_class": "non_ground",
-          "ppv": 0.9409987997504837,
+          "ppv": 0.9403428538394455,
           "predicted_invalid_points": 0,
           "reference_ground_points": 830445,
           "reference_non_ground_points": 3453702,
-          "tpr": 0.7713580963267821
+          "tpr": 0.7724039306228505
         },
         "1": {
           "confusion": {
-            "false_negative": 846190,
-            "false_positive": 270906,
-            "true_negative": 629870,
-            "true_positive": 2406016
+            "false_negative": 840481,
+            "false_positive": 273745,
+            "true_negative": 627031,
+            "true_positive": 2411725
           },
           "coverage": 0.9215948608825113,
           "eligible_points": 4506299,
           "evaluated_points": 4152982,
-          "f1": 0.8115918563404264,
+          "f1": 0.8123464466569075,
           "positive_class": "non_ground",
-          "ppv": 0.8987994420457526,
+          "ppv": 0.8980643984107065,
           "predicted_invalid_points": 0,
           "reference_ground_points": 900776,
           "reference_non_ground_points": 3252206,
-          "tpr": 0.739810454811288
+          "tpr": 0.7415658786682024
         },
         "2": {
           "confusion": {
-            "false_negative": 406248,
-            "false_positive": 191437,
-            "true_negative": 3415720,
-            "true_positive": 2313915
+            "false_negative": 404987,
+            "false_positive": 194942,
+            "true_negative": 3412215,
+            "true_positive": 2315176
           },
           "coverage": 0.9676313332144565,
           "eligible_points": 6538978,
           "evaluated_points": 6327320,
-          "f1": 0.8856217999565593,
+          "f1": 0.8852969849994675,
           "positive_class": "non_ground",
-          "ppv": 0.9235887811373412,
+          "ppv": 0.922337515606836,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3607157,
           "reference_non_ground_points": 2720163,
-          "tpr": 0.8506530674816178
+          "tpr": 0.8511166426423711
         }
       },
       "operator": "==",
@@ -22868,57 +22908,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 789661,
-            "false_positive": 167037,
-            "true_negative": 663408,
-            "true_positive": 2664041
+            "false_negative": 786049,
+            "false_positive": 169241,
+            "true_negative": 661204,
+            "true_positive": 2667653
           },
           "coverage": 0.9186223710322247,
           "eligible_points": 4663665,
           "evaluated_points": 4284147,
-          "f1": 0.8477754193464211,
+          "f1": 0.8481399854640165,
           "positive_class": "non_ground",
-          "ppv": 0.9409987997504837,
+          "ppv": 0.9403428538394455,
           "predicted_invalid_points": 0,
           "reference_ground_points": 830445,
           "reference_non_ground_points": 3453702,
-          "tpr": 0.7713580963267821
+          "tpr": 0.7724039306228505
         },
         "1": {
           "confusion": {
-            "false_negative": 846190,
-            "false_positive": 270906,
-            "true_negative": 629870,
-            "true_positive": 2406016
+            "false_negative": 840481,
+            "false_positive": 273745,
+            "true_negative": 627031,
+            "true_positive": 2411725
           },
           "coverage": 0.9215948608825113,
           "eligible_points": 4506299,
           "evaluated_points": 4152982,
-          "f1": 0.8115918563404264,
+          "f1": 0.8123464466569075,
           "positive_class": "non_ground",
-          "ppv": 0.8987994420457526,
+          "ppv": 0.8980643984107065,
           "predicted_invalid_points": 0,
           "reference_ground_points": 900776,
           "reference_non_ground_points": 3252206,
-          "tpr": 0.739810454811288
+          "tpr": 0.7415658786682024
         },
         "2": {
           "confusion": {
-            "false_negative": 406248,
-            "false_positive": 191437,
-            "true_negative": 3415720,
-            "true_positive": 2313915
+            "false_negative": 404987,
+            "false_positive": 194942,
+            "true_negative": 3412215,
+            "true_positive": 2315176
           },
           "coverage": 0.9676313332144565,
           "eligible_points": 6538978,
           "evaluated_points": 6327320,
-          "f1": 0.8856217999565593,
+          "f1": 0.8852969849994675,
           "positive_class": "non_ground",
-          "ppv": 0.9235887811373412,
+          "ppv": 0.922337515606836,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3607157,
           "reference_non_ground_points": 2720163,
-          "tpr": 0.8506530674816178
+          "tpr": 0.8511166426423711
         }
       }
     },
@@ -22931,98 +22971,98 @@
     "laguna_jul26_run2.normal_sensitivity_2_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 2042099,
-          "false_positive": 629380,
-          "true_negative": 4708998,
-          "true_positive": 7383972
+          "false_negative": 2031517,
+          "false_positive": 637928,
+          "true_negative": 4700450,
+          "true_positive": 7394554
         },
         "coverage": 0.9398754543749668,
         "eligible_points": 15708942,
         "evaluated_points": 14764449,
-        "f1": 0.8468137965344381,
+        "f1": 0.8470981529798031,
         "positive_class": "non_ground",
-        "ppv": 0.9214585856205992,
+        "ppv": 0.9205814591305651,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5338378,
         "reference_non_ground_points": 9426071,
-        "tpr": 0.783356289168626
+        "tpr": 0.7844789202203124
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 2042099,
-          "false_positive": 629380,
-          "true_negative": 4708998,
-          "true_positive": 7383972
+          "false_negative": 2031517,
+          "false_positive": 637928,
+          "true_negative": 4700450,
+          "true_positive": 7394554
         },
         "coverage": 0.9398754543749668,
         "eligible_points": 15708942,
         "evaluated_points": 14764449,
-        "f1": 0.8468137965344381,
+        "f1": 0.8470981529798031,
         "positive_class": "non_ground",
-        "ppv": 0.9214585856205992,
+        "ppv": 0.9205814591305651,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5338378,
         "reference_non_ground_points": 9426071,
-        "tpr": 0.783356289168626
+        "tpr": 0.7844789202203124
       }
     },
     "laguna_jul26_run2.normal_sensitivity_3_recomputed_by_sensor": {
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 805498,
-            "false_positive": 159394,
-            "true_negative": 758821,
-            "true_positive": 2703918
+            "false_negative": 801971,
+            "false_positive": 162275,
+            "true_negative": 755940,
+            "true_positive": 2707445
           },
           "coverage": 0.9493887318235765,
           "eligible_points": 4663665,
           "evaluated_points": 4427631,
-          "f1": 0.8485904309739879,
+          "f1": 0.8488437932660473,
           "positive_class": "non_ground",
-          "ppv": 0.9443322977028001,
+          "ppv": 0.9434526713407579,
           "predicted_invalid_points": 0,
           "reference_ground_points": 918215,
           "reference_non_ground_points": 3509416,
-          "tpr": 0.7704752015719994
+          "tpr": 0.7714802120922684
         },
         "1": {
           "confusion": {
-            "false_negative": 885089,
-            "false_positive": 247813,
-            "true_negative": 638205,
-            "true_positive": 2466822
+            "false_negative": 879236,
+            "false_positive": 250521,
+            "true_negative": 635497,
+            "true_positive": 2472675
           },
           "coverage": 0.9404455851686717,
           "eligible_points": 4506299,
           "evaluated_points": 4237929,
-          "f1": 0.8132541976933827,
+          "f1": 0.8140350449794547,
           "positive_class": "non_ground",
-          "ppv": 0.9087122209799844,
+          "ppv": 0.9080047855534453,
           "predicted_invalid_points": 0,
           "reference_ground_points": 886018,
           "reference_non_ground_points": 3351911,
-          "tpr": 0.7359449579657694
+          "tpr": 0.7376911260472011
         },
         "2": {
           "confusion": {
-            "false_negative": 456734,
-            "false_positive": 200387,
-            "true_negative": 3393705,
-            "true_positive": 2332485
+            "false_negative": 455216,
+            "false_positive": 203941,
+            "true_negative": 3390151,
+            "true_positive": 2334003
           },
           "coverage": 0.9761939862773663,
           "eligible_points": 6538978,
           "evaluated_points": 6383311,
-          "f1": 0.8765295444967025,
+          "f1": 0.8762649087328471,
           "positive_class": "non_ground",
-          "ppv": 0.9208854612471534,
+          "ppv": 0.9196432230183171,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3594092,
           "reference_non_ground_points": 2789219,
-          "tpr": 0.8362502191473671
+          "tpr": 0.8367944575166023
         }
       },
       "operator": "==",
@@ -23030,57 +23070,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 805498,
-            "false_positive": 159394,
-            "true_negative": 758821,
-            "true_positive": 2703918
+            "false_negative": 801971,
+            "false_positive": 162275,
+            "true_negative": 755940,
+            "true_positive": 2707445
           },
           "coverage": 0.9493887318235765,
           "eligible_points": 4663665,
           "evaluated_points": 4427631,
-          "f1": 0.8485904309739879,
+          "f1": 0.8488437932660473,
           "positive_class": "non_ground",
-          "ppv": 0.9443322977028001,
+          "ppv": 0.9434526713407579,
           "predicted_invalid_points": 0,
           "reference_ground_points": 918215,
           "reference_non_ground_points": 3509416,
-          "tpr": 0.7704752015719994
+          "tpr": 0.7714802120922684
         },
         "1": {
           "confusion": {
-            "false_negative": 885089,
-            "false_positive": 247813,
-            "true_negative": 638205,
-            "true_positive": 2466822
+            "false_negative": 879236,
+            "false_positive": 250521,
+            "true_negative": 635497,
+            "true_positive": 2472675
           },
           "coverage": 0.9404455851686717,
           "eligible_points": 4506299,
           "evaluated_points": 4237929,
-          "f1": 0.8132541976933827,
+          "f1": 0.8140350449794547,
           "positive_class": "non_ground",
-          "ppv": 0.9087122209799844,
+          "ppv": 0.9080047855534453,
           "predicted_invalid_points": 0,
           "reference_ground_points": 886018,
           "reference_non_ground_points": 3351911,
-          "tpr": 0.7359449579657694
+          "tpr": 0.7376911260472011
         },
         "2": {
           "confusion": {
-            "false_negative": 456734,
-            "false_positive": 200387,
-            "true_negative": 3393705,
-            "true_positive": 2332485
+            "false_negative": 455216,
+            "false_positive": 203941,
+            "true_negative": 3390151,
+            "true_positive": 2334003
           },
           "coverage": 0.9761939862773663,
           "eligible_points": 6538978,
           "evaluated_points": 6383311,
-          "f1": 0.8765295444967025,
+          "f1": 0.8762649087328471,
           "positive_class": "non_ground",
-          "ppv": 0.9208854612471534,
+          "ppv": 0.9196432230183171,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3594092,
           "reference_non_ground_points": 2789219,
-          "tpr": 0.8362502191473671
+          "tpr": 0.8367944575166023
         }
       }
     },
@@ -23093,98 +23133,98 @@
     "laguna_jul26_run2.normal_sensitivity_3_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 2147321,
-          "false_positive": 607594,
-          "true_negative": 4790731,
-          "true_positive": 7503225
+          "false_negative": 2136423,
+          "false_positive": 616737,
+          "true_negative": 4781588,
+          "true_positive": 7514123
         },
         "coverage": 0.9579811931319118,
         "eligible_points": 15708942,
         "evaluated_points": 15048871,
-        "f1": 0.8448928334055407,
+        "f1": 0.8451663496126234,
         "positive_class": "non_ground",
-        "ppv": 0.9250884528430483,
+        "ppv": 0.9241486140457467,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5398325,
         "reference_non_ground_points": 9650546,
-        "tpr": 0.777492278675217
+        "tpr": 0.7786215412060623
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 2147321,
-          "false_positive": 607594,
-          "true_negative": 4790731,
-          "true_positive": 7503225
+          "false_negative": 2136423,
+          "false_positive": 616737,
+          "true_negative": 4781588,
+          "true_positive": 7514123
         },
         "coverage": 0.9579811931319118,
         "eligible_points": 15708942,
         "evaluated_points": 15048871,
-        "f1": 0.8448928334055407,
+        "f1": 0.8451663496126234,
         "positive_class": "non_ground",
-        "ppv": 0.9250884528430483,
+        "ppv": 0.9241486140457467,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5398325,
         "reference_non_ground_points": 9650546,
-        "tpr": 0.777492278675217
+        "tpr": 0.7786215412060623
       }
     },
     "laguna_jul26_run2.normal_sensitivity_4_recomputed_by_sensor": {
       "actual": {
         "0": {
           "confusion": {
-            "false_negative": 784624,
-            "false_positive": 189762,
-            "true_negative": 780690,
-            "true_positive": 2679747
+            "false_negative": 781331,
+            "false_positive": 192799,
+            "true_negative": 777653,
+            "true_positive": 2683040
           },
           "coverage": 0.9509308666038405,
           "eligible_points": 4663665,
           "evaluated_points": 4434823,
-          "f1": 0.8461628575217718,
+          "f1": 0.8463568241430489,
           "positive_class": "non_ground",
-          "ppv": 0.9338695226256478,
+          "ppv": 0.9329590425611448,
           "predicted_invalid_points": 0,
           "reference_ground_points": 970452,
           "reference_non_ground_points": 3464371,
-          "tpr": 0.7735161736430654
+          "tpr": 0.7744667069433383
         },
         "1": {
           "confusion": {
-            "false_negative": 839687,
-            "false_positive": 287050,
-            "true_negative": 694572,
-            "true_positive": 2448872
+            "false_negative": 833948,
+            "false_positive": 289991,
+            "true_negative": 691631,
+            "true_positive": 2454611
           },
           "coverage": 0.9476026779403675,
           "eligible_points": 4506299,
           "evaluated_points": 4270181,
-          "f1": 0.8129735988876055,
+          "f1": 0.8137064467532028,
           "positive_class": "non_ground",
-          "ppv": 0.8950810732177307,
+          "ppv": 0.8943413289067049,
           "predicted_invalid_points": 0,
           "reference_ground_points": 981622,
           "reference_non_ground_points": 3288559,
-          "tpr": 0.7446641522928431
+          "tpr": 0.7464092935538027
         },
         "2": {
           "confusion": {
-            "false_negative": 410136,
-            "false_positive": 189399,
-            "true_negative": 3440154,
-            "true_positive": 2343701
+            "false_negative": 408707,
+            "false_positive": 192990,
+            "true_negative": 3436563,
+            "true_positive": 2345130
           },
           "coverage": 0.9762060676760191,
           "eligible_points": 6538978,
           "evaluated_points": 6383390,
-          "f1": 0.8866006914778822,
+          "f1": 0.8862997186107143,
           "positive_class": "non_ground",
-          "ppv": 0.9252303501638309,
+          "ppv": 0.9239634059855326,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3629553,
           "reference_non_ground_points": 2753837,
-          "tpr": 0.8510674379057294
+          "tpr": 0.8515863502451307
         }
       },
       "operator": "==",
@@ -23192,57 +23232,57 @@
       "threshold": {
         "0": {
           "confusion": {
-            "false_negative": 784624,
-            "false_positive": 189762,
-            "true_negative": 780690,
-            "true_positive": 2679747
+            "false_negative": 781331,
+            "false_positive": 192799,
+            "true_negative": 777653,
+            "true_positive": 2683040
           },
           "coverage": 0.9509308666038405,
           "eligible_points": 4663665,
           "evaluated_points": 4434823,
-          "f1": 0.8461628575217718,
+          "f1": 0.8463568241430489,
           "positive_class": "non_ground",
-          "ppv": 0.9338695226256478,
+          "ppv": 0.9329590425611448,
           "predicted_invalid_points": 0,
           "reference_ground_points": 970452,
           "reference_non_ground_points": 3464371,
-          "tpr": 0.7735161736430654
+          "tpr": 0.7744667069433383
         },
         "1": {
           "confusion": {
-            "false_negative": 839687,
-            "false_positive": 287050,
-            "true_negative": 694572,
-            "true_positive": 2448872
+            "false_negative": 833948,
+            "false_positive": 289991,
+            "true_negative": 691631,
+            "true_positive": 2454611
           },
           "coverage": 0.9476026779403675,
           "eligible_points": 4506299,
           "evaluated_points": 4270181,
-          "f1": 0.8129735988876055,
+          "f1": 0.8137064467532028,
           "positive_class": "non_ground",
-          "ppv": 0.8950810732177307,
+          "ppv": 0.8943413289067049,
           "predicted_invalid_points": 0,
           "reference_ground_points": 981622,
           "reference_non_ground_points": 3288559,
-          "tpr": 0.7446641522928431
+          "tpr": 0.7464092935538027
         },
         "2": {
           "confusion": {
-            "false_negative": 410136,
-            "false_positive": 189399,
-            "true_negative": 3440154,
-            "true_positive": 2343701
+            "false_negative": 408707,
+            "false_positive": 192990,
+            "true_negative": 3436563,
+            "true_positive": 2345130
           },
           "coverage": 0.9762060676760191,
           "eligible_points": 6538978,
           "evaluated_points": 6383390,
-          "f1": 0.8866006914778822,
+          "f1": 0.8862997186107143,
           "positive_class": "non_ground",
-          "ppv": 0.9252303501638309,
+          "ppv": 0.9239634059855326,
           "predicted_invalid_points": 0,
           "reference_ground_points": 3629553,
           "reference_non_ground_points": 2753837,
-          "tpr": 0.8510674379057294
+          "tpr": 0.8515863502451307
         }
       }
     },
@@ -23255,41 +23295,41 @@
     "laguna_jul26_run2.normal_sensitivity_4_recomputed_overall": {
       "actual": {
         "confusion": {
-          "false_negative": 2034447,
-          "false_positive": 666211,
-          "true_negative": 4915416,
-          "true_positive": 7472320
+          "false_negative": 2023986,
+          "false_positive": 675780,
+          "true_negative": 4905847,
+          "true_positive": 7482781
         },
         "coverage": 0.9604971486940368,
         "eligible_points": 15708942,
         "evaluated_points": 15088394,
-        "f1": 0.8469474417490711,
+        "f1": 0.8471714762386523,
         "positive_class": "non_ground",
-        "ppv": 0.9181411239939984,
+        "ppv": 0.9171692164831519,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5581627,
         "reference_non_ground_points": 9506767,
-        "tpr": 0.7860001197042065
+        "tpr": 0.7871004937851112
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "confusion": {
-          "false_negative": 2034447,
-          "false_positive": 666211,
-          "true_negative": 4915416,
-          "true_positive": 7472320
+          "false_negative": 2023986,
+          "false_positive": 675780,
+          "true_negative": 4905847,
+          "true_positive": 7482781
         },
         "coverage": 0.9604971486940368,
         "eligible_points": 15708942,
         "evaluated_points": 15088394,
-        "f1": 0.8469474417490711,
+        "f1": 0.8471714762386523,
         "positive_class": "non_ground",
-        "ppv": 0.9181411239939984,
+        "ppv": 0.9171692164831519,
         "predicted_invalid_points": 0,
         "reference_ground_points": 5581627,
         "reference_non_ground_points": 9506767,
-        "tpr": 0.7860001197042065
+        "tpr": 0.7871004937851112
       }
     },
     "laguna_jul26_run2.normal_sensitivity_exact_report_count": {
@@ -23324,20 +23364,20 @@
     },
     "laguna_jul26_run2.normal_sensitivity_matches_broad_replay_source": {
       "actual": [
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
       ],
       "operator": "==",
       "passed": true,
       "threshold": [
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
-        "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
+        "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
       ]
     },
     "laguna_jul26_run2.normal_sensitivity_matches_frozen_output_stamps": {
@@ -24661,17 +24701,17 @@
     "laguna_jul26_run2.opponent_aggregate_recomputed_dominant_share": {
       "actual": {
         "acceptance_role": "advisory_only",
-        "median": 0.9173553719008265,
-        "minimum": 0.4416475972540046,
-        "p10": 0.6614825581395349
+        "median": 0.8571428571428571,
+        "minimum": 0.4298440979955457,
+        "p10": 0.6275513883880274
       },
       "operator": "==",
       "passed": true,
       "threshold": {
         "acceptance_role": "advisory_only",
-        "median": 0.9173553719008265,
-        "minimum": 0.4416475972540046,
-        "p10": 0.6614825581395349
+        "median": 0.8571428571428571,
+        "minimum": 0.4298440979955457,
+        "p10": 0.6275513883880274
       }
     },
     "laguna_jul26_run2.opponent_aggregate_recomputed_geometry": {
@@ -24690,16 +24730,16 @@
     },
     "laguna_jul26_run2.opponent_aggregate_recomputed_non_ground_coverage": {
       "actual": {
-        "median": 0.5355648535564853,
-        "minimum": 0.23684210526315788,
-        "p10": 0.42210192475940506
+        "median": 0.5595238095238095,
+        "minimum": 0.40714285714285714,
+        "p10": 0.48256286512573027
       },
       "operator": "==",
       "passed": true,
       "threshold": {
-        "median": 0.5355648535564853,
-        "minimum": 0.23684210526315788,
-        "p10": 0.42210192475940506
+        "median": 0.5595238095238095,
+        "minimum": 0.40714285714285714,
+        "p10": 0.48256286512573027
       }
     },
     "laguna_jul26_run2.opponent_aggregate_recomputed_point_time_alignment": {
@@ -24790,16 +24830,16 @@
     },
     "laguna_jul26_run2.opponent_aggregate_recomputed_significant_vehicle_cluster_count": {
       "actual": {
-        "maximum": 4.0,
+        "maximum": 3.0,
         "median": 2.0,
-        "p90": 2.0
+        "p90": 3.0
       },
       "operator": "==",
       "passed": true,
       "threshold": {
-        "maximum": 4.0,
+        "maximum": 3.0,
         "median": 2.0,
-        "p90": 2.0
+        "p90": 3.0
       }
     },
     "laguna_jul26_run2.opponent_aggregate_recomputed_total_stage_a_frames": {
@@ -25148,7 +25188,7 @@
     },
     "laguna_jul26_run2.opponent_hard_check_recomputed_median_non_ground_coverage": {
       "actual": {
-        "actual": 0.5355648535564853,
+        "actual": 0.5595238095238095,
         "operator": ">=",
         "passed": true,
         "threshold": 0.5
@@ -25156,7 +25196,7 @@
       "operator": "==",
       "passed": true,
       "threshold": {
-        "actual": 0.5355648535564853,
+        "actual": 0.5595238095238095,
         "operator": ">=",
         "passed": true,
         "threshold": 0.5
@@ -25164,7 +25204,7 @@
     },
     "laguna_jul26_run2.opponent_hard_check_recomputed_p90_significant_vehicle_clusters": {
       "actual": {
-        "actual": 2.0,
+        "actual": 3.0,
         "operator": "<=",
         "passed": true,
         "threshold": 3.0
@@ -25172,7 +25212,7 @@
       "operator": "==",
       "passed": true,
       "threshold": {
-        "actual": 2.0,
+        "actual": 3.0,
         "operator": "<=",
         "passed": true,
         "threshold": 3.0
@@ -25287,10 +25327,10 @@
       "threshold": 0
     },
     "laguna_jul26_run2.opponent_matches_broad_replay_source": {
-      "actual": "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run2.opponent_matches_frozen_output_stamps": {
       "actual": [
@@ -25737,10 +25777,10 @@
       ]
     },
     "laguna_jul26_run2.output_bag_artifact_hash_recomputed": {
-      "actual": "ffa518e62660cb13eb4e649620204425f34c105f57d671330db32cf89a42528c",
+      "actual": "a5db026243d02ed25347652766fde68e42a493cdf672c7ea0e13241c9fe93679",
       "operator": "==",
       "passed": true,
-      "threshold": "ffa518e62660cb13eb4e649620204425f34c105f57d671330db32cf89a42528c"
+      "threshold": "a5db026243d02ed25347652766fde68e42a493cdf672c7ea0e13241c9fe93679"
     },
     "laguna_jul26_run2.output_bag_artifact_hash_well_formed": {
       "actual": true,
@@ -25749,10 +25789,10 @@
       "threshold": true
     },
     "laguna_jul26_run2.output_bag_artifact_path": {
-      "actual": "/tmp/run2_stage_a_final_dr5_d1_z003_v1",
+      "actual": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1",
       "operator": "==",
       "passed": true,
-      "threshold": "/tmp/run2_stage_a_final_dr5_d1_z003_v1"
+      "threshold": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1"
     },
     "laguna_jul26_run2.output_bag_artifact_path_absolute": {
       "actual": true,
@@ -25929,10 +25969,10 @@
       "threshold": 1
     },
     "laguna_jul26_run2.replay_schema_with_strict_paper_semantics": {
-      "actual": 3,
+      "actual": 4,
       "operator": "==",
       "passed": true,
-      "threshold": 3
+      "threshold": 4
     },
     "laguna_jul26_run2.replay_vertical_ground_cleanup_accounting_frames": {
       "actual": 600,
@@ -25964,6 +26004,18 @@
       "passed": true,
       "threshold": true
     },
+    "laguna_jul26_run2.replay_vertical_ground_cleanup_maximum_ground_height_m": {
+      "actual": 0.4,
+      "operator": "==",
+      "passed": true,
+      "threshold": 0.4
+    },
+    "laguna_jul26_run2.replay_vertical_ground_cleanup_minimum_elevated_cluster_points": {
+      "actual": 3,
+      "operator": "==",
+      "passed": true,
+      "threshold": 3
+    },
     "laguna_jul26_run2.replay_vertical_ground_cleanup_minimum_span_m": {
       "actual": 0.03,
       "operator": "==",
@@ -25971,10 +26023,10 @@
       "threshold": 0.03
     },
     "laguna_jul26_run2.replay_vertical_ground_cleanup_policy": {
-      "actual": "post_merge_vertical_span_lt_minimum_reclassify_ground",
+      "actual": "post_merge_thin_cluster_low_or_under_supported_reclassify_ground",
       "operator": "==",
       "passed": true,
-      "threshold": "post_merge_vertical_span_lt_minimum_reclassify_ground"
+      "threshold": "post_merge_thin_cluster_low_or_under_supported_reclassify_ground"
     },
     "laguna_jul26_run2.replay_vertical_ground_cleanup_policy_frames": {
       "actual": 600,
@@ -25983,7 +26035,7 @@
       "threshold": 600
     },
     "laguna_jul26_run2.replay_vertical_ground_cleanup_reclassified_clusters": {
-      "actual": 831985,
+      "actual": 802352,
       "operator": ">=",
       "passed": true,
       "threshold": 1
@@ -26001,7 +26053,7 @@
       "threshold": "nearest_same_column_non_empty_arithmetic_mean"
     },
     "laguna_jul26_run2.sensitivity_f1_span": {
-      "actual": 0.005991532889012663,
+      "actual": 0.006042650070823274,
       "operator": "<=",
       "passed": true,
       "threshold": 0.03
@@ -26013,25 +26065,25 @@
       "threshold": 0.9
     },
     "laguna_jul26_run2.sensitivity_worst_f1": {
-      "actual": 0.8409559088600584,
+      "actual": 0.841128826167829,
       "operator": ">=",
       "passed": true,
       "threshold": 0.8
     },
     "laguna_jul26_run2.sensitivity_worst_ppv": {
-      "actual": 0.902952514074413,
+      "actual": 0.9019350190594624,
       "operator": ">=",
       "passed": true,
       "threshold": 0.9
     },
     "laguna_jul26_run2.sensitivity_worst_sensor_f1": {
-      "actual": 0.801326118104293,
+      "actual": 0.8020108258387919,
       "operator": ">=",
       "passed": true,
       "threshold": 0.8
     },
     "laguna_jul26_run2.sensitivity_worst_tpr": {
-      "actual": 0.777492278675217,
+      "actual": 0.7786215412060623,
       "operator": ">=",
       "passed": true,
       "threshold": 0.75
@@ -26093,10 +26145,10 @@
       "threshold": true
     },
     "manifest_schema_version": {
-      "actual": 2,
+      "actual": 3,
       "operator": "==",
       "passed": true,
-      "threshold": 2
+      "threshold": 3
     },
     "manifest_vertical_ground_cleanup_enabled": {
       "actual": true,
@@ -26107,14 +26159,30 @@
     "manifest_vertical_ground_cleanup_fields": {
       "actual": [
         "enabled",
+        "maximum_ground_height_m",
+        "minimum_elevated_cluster_points",
         "minimum_vertical_span_m"
       ],
       "operator": "==",
       "passed": true,
       "threshold": [
         "enabled",
+        "maximum_ground_height_m",
+        "minimum_elevated_cluster_points",
         "minimum_vertical_span_m"
       ]
+    },
+    "manifest_vertical_ground_cleanup_maximum_ground_height_m": {
+      "actual": 0.4,
+      "operator": "==",
+      "passed": true,
+      "threshold": 0.4
+    },
+    "manifest_vertical_ground_cleanup_minimum_elevated_cluster_points": {
+      "actual": 3,
+      "operator": "==",
+      "passed": true,
+      "threshold": 3
     },
     "manifest_vertical_ground_cleanup_span_bounded": {
       "actual": true,
@@ -26200,30 +26268,30 @@
     "laguna_jul26_run1": {
       "accepted": true,
       "normal_sensitivity_summary": {
-        "f1_maximum": 0.8803016023765262,
-        "f1_minimum": 0.8760431899907611,
-        "f1_span": 0.004258412385765076,
+        "f1_maximum": 0.8813447171824973,
+        "f1_minimum": 0.8770967453539716,
+        "f1_span": 0.004247971828525654,
         "worst_metrics": {
           "coverage": 0.9454834220680954,
-          "f1": 0.8760431899907611,
-          "ppv": 0.946561569146438,
-          "sensor_f1": 0.8603221110998761,
-          "tpr": 0.8069349471726581
+          "f1": 0.8770967453539716,
+          "ppv": 0.945564558829816,
+          "sensor_f1": 0.8625715273728661,
+          "tpr": 0.8094244216064115
         }
       }
     },
     "laguna_jul26_run2": {
       "accepted": true,
       "normal_sensitivity_summary": {
-        "f1_maximum": 0.8469474417490711,
-        "f1_minimum": 0.8409559088600584,
-        "f1_span": 0.005991532889012663,
+        "f1_maximum": 0.8471714762386523,
+        "f1_minimum": 0.841128826167829,
+        "f1_span": 0.006042650070823274,
         "worst_metrics": {
           "coverage": 0.9398754543749668,
-          "f1": 0.8409559088600584,
-          "ppv": 0.902952514074413,
-          "sensor_f1": 0.801326118104293,
-          "tpr": 0.777492278675217
+          "f1": 0.841128826167829,
+          "ppv": 0.9019350190594624,
+          "sensor_f1": 0.8020108258387919,
+          "tpr": 0.7786215412060623
         }
       }
     }
@@ -26233,17 +26301,17 @@
     {
       "path": "/home/roar/Documents/Lidar-detection/config/laguna_segmentation.yaml",
       "role": "canonical_config",
-      "sha256": "9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510"
+      "sha256": "a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9"
     },
     {
       "path": "/home/roar/Documents/Lidar-detection/scripts/assess_stage_a_acceptance.py",
       "role": "tooling.acceptance_assessor",
-      "sha256": "64d618ebfbfdf1f31ae16418c91d444e26ea18230cb44b2839f36e8416036832"
+      "sha256": "c7e8bc53bf62bc38fabfa4c84e53630d5d9012a3abd6940e8184fa6ee134c587"
     },
     {
       "path": "/home/roar/Documents/Lidar-detection/scripts/build_stage_a_acceptance_manifest.py",
       "role": "tooling.acceptance_manifest_builder",
-      "sha256": "3297cd8b9444319837f01a2153666ecd92d25da5b261e82ee568c01dd6d118a6"
+      "sha256": "5d0a40baa9db7b78d803748bb3959fd57253161537e362e45e16e9907a86faae"
     },
     {
       "path": "/home/roar/Documents/Lidar-detection/scripts/audit_laguna_assumptions.py",
@@ -26258,12 +26326,12 @@
     {
       "path": "/home/roar/Documents/Lidar-detection/scripts/run_stage_b_windows.py",
       "role": "tooling.window_runner",
-      "sha256": "a2014b9bfe3c8be3506fb049d9c2f8ff5c1adfdc553892d4c89ad9c089bcf762"
+      "sha256": "f38f690885b2ae93598580e4945180349aca2cdaf08918c111052fbfa467ca6d"
     },
     {
       "path": "/home/roar/Documents/Lidar-detection/scripts/summarize_stage_a_replay.py",
       "role": "tooling.replay_summarizer",
-      "sha256": "7b32513fd80149bbef865054a9ff7fcf2b9bd16ed004a6528768589820e70a6b"
+      "sha256": "92c3dde2301a5a6a69b8c844fa4e1ca1fb267ae8da9d3041a6f91e3834ef1026"
     },
     {
       "path": "/home/roar/Documents/Lidar-detection/scripts/evaluate_stage_a_normal_knn.py",
@@ -26276,138 +26344,140 @@
       "sha256": "d5832054cb9c57d520458da78290bee8f072338aa5ec095b52e8a3cb28cbe09b"
     },
     {
-      "path": "/tmp/run1_stage_a_ground_pair_final_v1_audit.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_audit.json",
       "role": "ground_pair_audit",
-      "sha256": "3bc1831582326d1a30fca3f11828d9064acfa7fc60d5f8bea8f092f649c67e1f"
+      "sha256": "f0db68ca884d8450227873f16b7e62c391c5dcb503dbdca46dd0f8174cf06c50"
     },
     {
-      "path": "/tmp/run1_stage_a_ground_pair_zero_reference_final_v1_capture.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_reference_capture.json",
       "role": "ground_pair_capture_report.zero_threshold_reference",
-      "sha256": "6bf10672ef61b34b8c963363a02f15f1855da0bef69e471ea28dd049b0533976"
+      "sha256": "186a8fbdeda5862749062c711a76b4ec662f1a13f463474e3447816a6365d0f3"
     },
     {
-      "path": "/tmp/run1_stage_a_ground_pair_baseline_final_v1_capture.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_zero_current_capture.json",
       "role": "ground_pair_capture_report.baseline",
-      "sha256": "d1719d0d847c379c5f2f00fbd2544f6079ceb6f1a586de114ec59a160de9c9f0"
+      "sha256": "72c66f656ca6f2c7043c2cdec11516a61348cd0dde35d31395e8e535e7f2693f"
     },
     {
-      "path": "/tmp/run1_stage_a_ground_pair_guarded_final_v1_capture.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_guarded_capture.json",
       "role": "ground_pair_capture_report.guarded",
-      "sha256": "fcdd446204afc43785b6c8f5fc816808669223c6f6c0cbef416ca16f9bf3d320"
+      "sha256": "5ca20876d4f7470a28f9617457ea30f123abd2726e67f5dcdfc440badb0c11f4"
     },
     {
       "path": "/home/roar/Documents/Lidar-detection/config/laguna_replay_reliable_qos.yaml",
       "role": "ground_pair_qos_profile",
-      "sha256": "eca78d03e9aa961992a8f007db4eb524cd73de4a1aa0825070a0f5148bd7ce13"
+      "sha256": "62d12a211a3bb1efb1249ea1967692f9a0bc02333335b21e49a18fd6045d3ec9"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_assumptions.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_assumptions.json",
       "role": "laguna_jul26_run2.assumptions",
-      "sha256": "bed9da18fb9508429c3bd7dd8ca1dd44d908a0e3f18e575d86c23ed00996265c"
+      "sha256": "47c818170f4292e882bb4051b3aca82725b94fef292a96346012497d3cf21d53"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_capture.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_capture.json",
       "role": "laguna_jul26_run2.capture_report",
-      "sha256": "38e79fbe485fc396c4b29afcb27b9df6eae901782df61801b7b8e67602759b54"
+      "sha256": "b39f12950f971ad5b53f0324c0959a46c7d749e19df0afb70edcd1302ff5aa38"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_summary.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_summary.json",
       "role": "laguna_jul26_run2.summary",
-      "sha256": "0909ebd0bb3146273ed6a918000c4d11f68ce0d7221864aec346295701b55811"
+      "sha256": "d76b40aee13a90d307dfaf02a1c50504f85810a141d9632e97f355a63653196c"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_normal_primary.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_primary.json",
       "role": "laguna_jul26_run2.normal_primary",
-      "sha256": "6da5bc088bc4a7d74a87f3481c5f69e080b2d714eaec462c018205d10e98920c"
+      "sha256": "d17d2d3a8c7384fdd217508467976c255fcb3714a6a163df3a46503111b9e23f"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_default.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_default.json",
       "role": "laguna_jul26_run2.normal_sensitivity[0]",
-      "sha256": "fa5e90478be1e189a1fea660cbee3fcd6c80171e778230ec3b1dd777c4bd9389"
+      "sha256": "fd40ffc8d4daf793e1311b361b92a79475245560536af6e488ff5a06a4d93325"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_looser.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_looser.json",
       "role": "laguna_jul26_run2.normal_sensitivity[1]",
-      "sha256": "7da535f45735710594411a520d4d9708b2053273475347ca3fdaa30acb08b7b7"
+      "sha256": "cc04c1dce7b34c32a466191fb661299901e9b2439a75786940e1960458cdc5c6"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_strict.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_strict.json",
       "role": "laguna_jul26_run2.normal_sensitivity[2]",
-      "sha256": "abaa2179acd984abb099874f3898a357420fa780aaa7accd34f94523f5244625"
+      "sha256": "f375994bd7d3d00e1c4c233c7ab101aae6079db7c0c925b40972042eb5caf54c"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_n16_r2.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_n16_r2.json",
       "role": "laguna_jul26_run2.normal_sensitivity[3]",
-      "sha256": "374a2db941f1a9d8a5d86b11cd29163a60826797d51fe6a2f5a147c50c86b07d"
+      "sha256": "919062b0909c139fa56886f23c648eef2fce0b4da7686501c2c3c16177191afc"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_sensitivity_n32_r3.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_normal_sensitivity_n32_r3.json",
       "role": "laguna_jul26_run2.normal_sensitivity[4]",
-      "sha256": "eb5fbd7cd368d385ffd4e8c84370b9fbc712d4c0509812bb67613eb186edb867"
+      "sha256": "299e6cd0785ac73f792f782918d5c6b0f95b72e9c2ad33ff6e2d6a46c65a17e3"
     },
     {
-      "path": "/tmp/run2_stage_a_final_dr5_d1_z003_v1_opponent.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run2_stage_a_min_points_full_v1_opponent.json",
       "role": "laguna_jul26_run2.opponent",
-      "sha256": "978a23f2dd8736c7fb8147385eb4cadfdb7cd4a8b01cf46e2e7715d144ab5c64"
+      "sha256": "e5f530b98543d5fbd27f4671a68e0212cb37a290810fc17a85975e2fed1eebd0"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_assumptions.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_assumptions.json",
       "role": "laguna_jul26_run1.assumptions",
-      "sha256": "051bcc9ce0d71a46c3908132b44dd5ecf48c7729de1099e007fbd4761ba7f8b0"
+      "sha256": "375e3f43300d5d02585271136f3a4851d7ac84886efdb6421d380aca80715160"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_capture.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_capture.json",
       "role": "laguna_jul26_run1.capture_report",
-      "sha256": "10defec8b3c7b9e8da1c2d62c36f703d776990bc12704bc0a3073833b81ee6ff"
+      "sha256": "4a654fd925236bcec6542627751301085482b3274f4e07bbc99e5817c9b59445"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_summary.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_summary.json",
       "role": "laguna_jul26_run1.summary",
-      "sha256": "ac5ee6b7084c804395b20d96a03e1ae12842201a74478727fe0e3efc05b901b2"
+      "sha256": "6c9a440551a722a1550c0e0126469b3680a3aa7c0588f1ff6b0569d423e3d78b"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_normal_primary.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_primary.json",
       "role": "laguna_jul26_run1.normal_primary",
-      "sha256": "44609e8ccfce3eb960b3d366caf6714a246f8bb5c7e36aebf3b5ed5ada252e52"
+      "sha256": "1d1a08d96e52417597c616df6b7f73ab8682fbcc6249d59ed6ac02c9d42a846a"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_default.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_default.json",
       "role": "laguna_jul26_run1.normal_sensitivity[0]",
-      "sha256": "587b1d9c72526ed8db33e051255e51ea234c577293ad35edb2f87aae2839a7a3"
+      "sha256": "20a0914543642797db275f5e94df1c05f73a6be6e48e1a6ea5653a82541409d0"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_looser.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_looser.json",
       "role": "laguna_jul26_run1.normal_sensitivity[1]",
-      "sha256": "884742cb18acf412091ceb78fac7d6b93fc3a430c0535031d3677742828cef1b"
+      "sha256": "c5cbf72b69caa3f0c335ec197ac0250ffeaa93d5cb17ad9b4f7f2172c6fc26ea"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_strict.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_strict.json",
       "role": "laguna_jul26_run1.normal_sensitivity[2]",
-      "sha256": "a58c0fd88ce71323927ded86aefb940ef98287c4c571fbd89b602a2e58b911d6"
+      "sha256": "700a6872463ac616dbbc4cf525e3a197024b9bc89fca9c661226125a7f277b23"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_n16_r2.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_n16_r2.json",
       "role": "laguna_jul26_run1.normal_sensitivity[3]",
-      "sha256": "62e0ca6a2d6f78b7e0f0d270677ee18e2c28feed778661a508e20f57f31d9b5b"
+      "sha256": "0b87da1a1614a7146967ec4567a8835f4144037825f8c0c198ae3eef1609e82c"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_sensitivity_n32_r3.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_normal_sensitivity_n32_r3.json",
       "role": "laguna_jul26_run1.normal_sensitivity[4]",
-      "sha256": "6642ab9aa8e546e33c3e3cbfa23762d0a7960b853279d2094cdf38af6400e852"
+      "sha256": "510df118ecad774f9789524fb9ef31a34156c28b780fbe46c1ca6aa6b964f2fb"
     },
     {
-      "path": "/tmp/run1_stage_a_final_dr5_d1_z003_v1_opponent.json",
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_a_min_points_full_v1/run1_stage_a_min_points_full_v1_opponent.json",
       "role": "laguna_jul26_run1.opponent",
-      "sha256": "b8d43481de355453be2219d25feb861ec4fb4bdf997e98909c609c388c18fe6d"
+      "sha256": "67fbbda9acee6496db19523b011a1bac17bb8cf045d906c8dae5e428d8583811"
     }
   ],
   "manifest": {
     "path": "/home/roar/Documents/Lidar-detection/docs/stage_a_acceptance_manifest.json",
-    "sha256": "74ffd5b40944ff9bb74dc7dc129eebe6f0aa23990fea6cafbb6275501e7143da"
+    "sha256": "0c88d52473f7db47a582a339335b3e6772c9eca23799b668746dfb042c8d89e1"
   },
-  "schema_version": 3,
+  "schema_version": 4,
   "stage": "A - Point Cloud Segmentation",
   "thresholds": {
+    "expected_vertical_cleanup_maximum_ground_height_m": 0.4,
+    "expected_vertical_cleanup_minimum_elevated_cluster_points": 3,
     "frames_per_window": 120,
     "ground_pair_audit_frames": 40,
     "ground_pair_baseline_distance_m": 0.0,

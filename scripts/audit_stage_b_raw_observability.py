@@ -2024,7 +2024,7 @@ def _validate_capture_stage_a_overrides(
 ) -> dict[str, Any]:
     """Validate the runner's explicit Stage-A overrides.
 
-    The two currently supported overrides affect segmentation labels after
+    The currently supported overrides affect segmentation labels after
     the decoded-input/range-pixel boundary used by this visibility audit.
     They are nevertheless provenance-critical and are recorded explicitly.
     Any unknown override fails closed because it could alter reconstruction.
@@ -2035,6 +2035,7 @@ def _validate_capture_stage_a_overrides(
     allowed = {
         "segmentation.minimum_ground_pair_distance_m",
         "merge.vertical_ground_cleanup.enabled",
+        "merge.vertical_ground_cleanup.maximum_ground_height_m",
     }
     unknown = sorted(set(overrides) - allowed)
     if unknown:
@@ -2051,6 +2052,12 @@ def _validate_capture_stage_a_overrides(
     vertical_cleanup = _nested_mapping(merge, "vertical_ground_cleanup")
     base_ground_pair = segmentation.get("minimum_ground_pair_distance_m")
     base_cleanup = vertical_cleanup.get("enabled")
+    base_cleanup_maximum_height = vertical_cleanup.get(
+        "maximum_ground_height_m"
+    )
+    base_cleanup_minimum_elevated_points = vertical_cleanup.get(
+        "minimum_elevated_cluster_points"
+    )
     if not isinstance(base_ground_pair, (int, float)) or not math.isfinite(
         float(base_ground_pair)
     ):
@@ -2062,11 +2069,33 @@ def _validate_capture_stage_a_overrides(
         raise ValueError(
             "capture-bound segmentation config has invalid vertical cleanup"
         )
+    if (
+        not isinstance(base_cleanup_maximum_height, (int, float))
+        or isinstance(base_cleanup_maximum_height, bool)
+        or not math.isfinite(float(base_cleanup_maximum_height))
+    ):
+        raise ValueError(
+            "capture-bound segmentation config has invalid vertical cleanup "
+            "maximum height"
+        )
+    if (
+        isinstance(base_cleanup_minimum_elevated_points, bool)
+        or not isinstance(base_cleanup_minimum_elevated_points, int)
+        or base_cleanup_minimum_elevated_points < 1
+    ):
+        raise ValueError(
+            "capture-bound segmentation config has invalid vertical cleanup "
+            "minimum elevated cluster points"
+        )
     ground_pair = overrides.get(
         "segmentation.minimum_ground_pair_distance_m", base_ground_pair
     )
     cleanup = overrides.get(
         "merge.vertical_ground_cleanup.enabled", base_cleanup
+    )
+    cleanup_maximum_height = overrides.get(
+        "merge.vertical_ground_cleanup.maximum_ground_height_m",
+        base_cleanup_maximum_height,
     )
     if (
         not isinstance(ground_pair, (int, float))
@@ -2081,6 +2110,15 @@ def _validate_capture_stage_a_overrides(
         raise ValueError(
             "capture report vertical cleanup override must be boolean"
         )
+    if (
+        not isinstance(cleanup_maximum_height, (int, float))
+        or isinstance(cleanup_maximum_height, bool)
+        or not math.isfinite(float(cleanup_maximum_height))
+    ):
+        raise ValueError(
+            "capture report vertical cleanup maximum-height override must "
+            "be finite"
+        )
     return {
         "raw_authentic_boundary_affected": False,
         "boundary_note": (
@@ -2090,6 +2128,12 @@ def _validate_capture_stage_a_overrides(
         "effective_values": {
             "segmentation.minimum_ground_pair_distance_m": float(ground_pair),
             "merge.vertical_ground_cleanup.enabled": cleanup,
+            "merge.vertical_ground_cleanup.maximum_ground_height_m": float(
+                cleanup_maximum_height
+            ),
+            "merge.vertical_ground_cleanup.minimum_elevated_cluster_points": (
+                base_cleanup_minimum_elevated_points
+            ),
         },
         "explicit_overrides": dict(overrides),
     }

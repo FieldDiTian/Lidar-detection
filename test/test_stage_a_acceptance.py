@@ -27,6 +27,8 @@ def vertical_cleanup_report(frames: int) -> dict:
         "policy": stage_a_acceptance.VERTICAL_GROUND_CLEANUP_POLICY,
         "enabled": True,
         "minimum_vertical_span_m": 0.03,
+        "maximum_ground_height_m": 0.40,
+        "minimum_elevated_cluster_points": 3,
         "diagnostic_frames": frames,
         "policy_verified_frames": frames,
         "accounting_verified_frames": frames,
@@ -82,7 +84,7 @@ def ngrir_recovery_report(frames: int) -> dict:
 
 def replay_report() -> dict:
     return {
-        "schema_version": 3,
+        "schema_version": stage_a_acceptance.STAGE_A_SUMMARY_SCHEMA_VERSION,
         "accepted": True,
         "vertical_ground_cleanup": vertical_cleanup_report(100),
         "input_adapter": {
@@ -124,7 +126,7 @@ def replay_report() -> dict:
 
 def broad_replay_report(source: str = "/tmp/broad") -> dict:
     return {
-        "schema_version": 3,
+        "schema_version": stage_a_acceptance.STAGE_A_SUMMARY_SCHEMA_VERSION,
         "accepted": True,
         "source_bag": {
             "path": source,
@@ -1029,7 +1031,7 @@ def cross_dataset_manifest_and_evidence() -> tuple[dict, dict]:
     config_path = str((ROOT / "config" / "laguna_segmentation.yaml").resolve())
     config_hash = "d" * 64
     manifest = {
-        "schema_version": 2,
+        "schema_version": stage_a_acceptance.ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
         "artifact_kind": (
             "stage_a_laguna_cross_dataset_acceptance_manifest"
         ),
@@ -1053,6 +1055,8 @@ def cross_dataset_manifest_and_evidence() -> tuple[dict, dict]:
         "vertical_ground_cleanup": {
             "enabled": True,
             "minimum_vertical_span_m": 0.03,
+            "maximum_ground_height_m": 0.40,
+            "minimum_elevated_cluster_points": 3,
         },
         "tooling": {
             name: {
@@ -1081,6 +1085,8 @@ def cross_dataset_manifest_and_evidence() -> tuple[dict, dict]:
         "canonical_vertical_ground_cleanup": {
             "enabled": True,
             "minimum_vertical_span_m": 0.03,
+            "maximum_ground_height_m": 0.40,
+            "minimum_elevated_cluster_points": 3,
         },
         "canonical_extrinsics": {
             "front": {
@@ -1280,6 +1286,10 @@ def cross_dataset_manifest_and_evidence() -> tuple[dict, dict]:
 def test_all_independent_evidence_passes_without_stage_b_map():
     report = accepted_report()
 
+    assert (
+        report["schema_version"]
+        == stage_a_acceptance.SINGLE_DATASET_ACCEPTANCE_SCHEMA_VERSION
+    )
     assert report["accepted"] is True
     assert report["failures"] == []
     assert report["evidence_scope"]["human_labelled_ground_truth_available"] is False
@@ -1302,6 +1312,10 @@ def test_versioned_run2_run1_cross_dataset_cohort_passes():
 
     report = stage_a_acceptance.assess_cross_dataset(manifest, evidence)
 
+    assert (
+        report["schema_version"]
+        == stage_a_acceptance.CROSS_DATASET_ACCEPTANCE_SCHEMA_VERSION
+    )
     assert report["accepted"] is True
     assert set(report["datasets"]) == {
         "laguna_jul26_run2",
@@ -1980,6 +1994,80 @@ def test_vertical_cleanup_span_is_bounded_and_matches_config(
     assert report["checks"][failed_check]["passed"] is False
 
 
+@pytest.mark.parametrize(
+    ("manifest_value", "config_value", "failed_check"),
+    [
+        (
+            0.39,
+            0.39,
+            "manifest_vertical_ground_cleanup_maximum_ground_height_m",
+        ),
+        (
+            0.40,
+            0.39,
+            "canonical_config_vertical_ground_cleanup",
+        ),
+    ],
+)
+def test_vertical_cleanup_maximum_height_is_frozen_and_matches_config(
+    manifest_value, config_value, failed_check
+):
+    manifest, evidence = cross_dataset_manifest_and_evidence()
+    manifest["vertical_ground_cleanup"][
+        "maximum_ground_height_m"
+    ] = manifest_value
+    evidence["canonical_vertical_ground_cleanup"][
+        "maximum_ground_height_m"
+    ] = config_value
+
+    report = stage_a_acceptance.assess_cross_dataset(manifest, evidence)
+
+    assert report["accepted"] is False
+    assert report["checks"][failed_check]["passed"] is False
+
+
+@pytest.mark.parametrize(
+    ("manifest_value", "config_value", "failed_check"),
+    [
+        (
+            2,
+            2,
+            "manifest_vertical_ground_cleanup_minimum_elevated_cluster_points",
+        ),
+        (
+            3,
+            2,
+            "canonical_config_vertical_ground_cleanup",
+        ),
+    ],
+)
+def test_vertical_cleanup_minimum_elevated_points_is_frozen_and_matches_config(
+    manifest_value, config_value, failed_check
+):
+    manifest, evidence = cross_dataset_manifest_and_evidence()
+    manifest["vertical_ground_cleanup"][
+        "minimum_elevated_cluster_points"
+    ] = manifest_value
+    evidence["canonical_vertical_ground_cleanup"][
+        "minimum_elevated_cluster_points"
+    ] = config_value
+
+    report = stage_a_acceptance.assess_cross_dataset(manifest, evidence)
+
+    assert report["accepted"] is False
+    assert report["checks"][failed_check]["passed"] is False
+
+
+def test_previous_manifest_schema_fails_closed():
+    manifest, evidence = cross_dataset_manifest_and_evidence()
+    manifest["schema_version"] = 2
+
+    report = stage_a_acceptance.assess_cross_dataset(manifest, evidence)
+
+    assert report["accepted"] is False
+    assert report["checks"]["manifest_schema_version"]["passed"] is False
+
+
 def test_resolved_path_accepts_absolute_paths_and_preserves_distinction():
     first = stage_a_acceptance._resolved_path("/tmp/a")
     second = stage_a_acceptance._resolved_path("/tmp/b")
@@ -2553,6 +2641,7 @@ def test_formal_input_adapter_must_cover_paper_diagnostic_cohort():
         ("missing", "verified"),
         ("disabled", "enabled"),
         ("threshold", "minimum_span_m"),
+        ("minimum_points", "minimum_elevated_cluster_points"),
         ("accounting", "accounting_frames"),
         ("cluster_accounting", "cluster_accounting"),
         ("no_trigger", "reclassified_clusters"),
@@ -2572,6 +2661,8 @@ def test_vertical_ground_cleanup_reports_fail_closed(
         cleanup["enabled"] = False
     elif failure_kind == "threshold":
         cleanup["minimum_vertical_span_m"] = 0.049
+    elif failure_kind == "minimum_points":
+        cleanup["minimum_elevated_cluster_points"] = 2
     elif failure_kind == "accounting":
         cleanup["accounting_verified_frames"] -= 1
     elif failure_kind == "cluster_accounting":
@@ -2960,7 +3051,12 @@ def test_cli_requires_versioned_manifest_and_hashes_every_input(
     ]
     manifest["vertical_ground_cleanup"] = {
         key: config_vertical_cleanup[key]
-        for key in ("enabled", "minimum_vertical_span_m")
+        for key in (
+            "enabled",
+            "minimum_vertical_span_m",
+            "maximum_ground_height_m",
+            "minimum_elevated_cluster_points",
+        )
     }
     for dataset in evidence["datasets"].values():
         dataset["summary"]["ngrir_observed_recovery"].update(

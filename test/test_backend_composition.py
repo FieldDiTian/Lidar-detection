@@ -32,6 +32,23 @@ def test_each_node_source_retains_main_and_registers_a_component():
         assert "#else\nint main(int argc, char **argv)" in source
 
 
+def test_stage_a_standalone_uses_explicit_five_thread_executor():
+    source = NODE_SOURCES["LagunaSegmentationNode"]
+    standalone_start = source.rindex("#else\nint main(int argc, char **argv)")
+    standalone = source[standalone_start:]
+
+    assert "rclcpp::spin(" not in standalone
+    assert "rclcpp::executors::MultiThreadedExecutor executor(" in standalone
+    assert "rclcpp::ExecutorOptions{},\n" in standalone
+    assert "5U);" in standalone
+    assert "executor.add_node(node);" in standalone
+    assert "executor.spin();" in standalone
+    assert "executor.remove_node(node);" in standalone
+    assert standalone.index("executor.add_node(node);") < standalone.index(
+        "executor.spin();"
+    )
+
+
 def test_cmake_builds_and_registers_three_shared_components():
     assert "find_package(rclcpp_components REQUIRED)" in CMAKE
     expected = {

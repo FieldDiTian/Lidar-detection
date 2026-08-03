@@ -1,6 +1,6 @@
 # Stage A acceptance — Laguna run_2 + run_1 cross-dataset validation
 
-Date: 2026-08-02
+Date: 2026-08-03
 Verdict: **PASS**
 
 > **2026-08-03 full-run closure addendum:** the `600/600` figures below are the
@@ -12,7 +12,7 @@ Verdict: **PASS**
 
 本记录验收论文的 A. Point Cloud Segmentation。最终机器可读记录为
 [`stage_a_acceptance.json`](stage_a_acceptance.json)：`accepted=true`，
-`821/821` 项 hash-bound report consistency checks 通过，`failures=[]`。
+`831/831` 项 hash-bound report consistency checks 通过，`failures=[]`。
 这是一项基于真实三雷达回放、几何代理和 transponder-derived reference 的工程验收，
 不是人工逐点语义真值精度声明。
 
@@ -89,13 +89,18 @@ Stage A 不读取地图。唯一授权给 Stage B 及后续阶段的地图是：
 | cross-sensor merge distance | `1.8 m` | paper Table I |
 | minimum ground-pair 3D distance | `0.005 m` | Laguna observability adapter |
 | post-merge vertical cleanup span | `0.03 m` | Laguna ground-leakage adapter |
+| post-merge low-cluster maximum height | `0.40 m` | Laguna ground-leakage adapter |
+| elevated thin-cluster support | `3 points` | Laguna isolated-speckle adapter |
 
 NGRIR 先生成只用于 BFS 的 synthetic mean。随后仅在原始 observed return 与该 mean
 的 range delta 不超过 `5 m`，并且原始 XYZ 在 `1 m` 内得到**同一最终 BFS label**
 的冻结 original non-ground support 时，才恢复该 return。恢复点保留原始 XYZ/range，
 输出 class `3` (`kNgrirRecovered`)；support 在恢复前冻结，所以恢复点之间不能级联
 互相支持。跨雷达 merge 后，vertical span 严格小于 `0.03 m` 的 cluster 被重新归为
-ground。
+ground 的条件是：其最高点低于 `0.40 m`，或者合并后的 measured-return 支持少于
+`3` 点。点数在跨雷达 seam union 和最终 label remap 后统计，因此 `1+2=3` 点的
+elevated thin cluster 保留，`1+1=2` 点才剔除。该规则不读取 GT、target ID、车辆
+数量或相对方向。
 
 Laguna 还执行 ego-only deskew：每点按 capture time 对齐到三雷达 scan end；目标
 运动不补偿，缺少 odometry bracket 时 fail closed。
@@ -107,12 +112,14 @@ Laguna 还执行 ego-only deskew：每点按 capture time 对齐到三雷达 sca
 
 | dataset | sync / processed | errors / queue drops | max skew | latency mean / p95 / max |
 |---|---:|---:|---:|---:|
-| run_2 | `600 / 600` | `0 / 0` | `0.142 ms` | `26.054 / 35.743 / 46.197 ms` |
-| run_1 | `600 / 600` | `0 / 0` | `0.194 ms` | `23.972 / 31.792 / 42.083 ms` |
+| run_2 | `600 / 600` | `0 / 0` | `0.142 ms` | `25.772 / 36.602 / 57.159 ms` |
+| run_1 | `600 / 600` | `0 / 0` | `0.194 ms` | `24.726 / 34.451 / 47.705 ms` |
 
-两组都低于 Laguna 约 `100 ms` 的输入周期。论文 Section V 报告的是约 `26 ms`
-的**完整 pipeline**平均处理时间；run_2 的 Stage A mean 为 `26.054 ms`、run_1 为
-`23.972 ms`，只能作为 Stage A timing 对照，不能单独宣称复现了论文 A+B+C 的
+standalone 入口使用显式 5-thread executor；回放绑定
+`rmw_fastrtps_cpp` 和仓库内 large-pointcloud Fast DDS profile。两组五个窗口均严格
+transport-closed，没有把 callback starvation 当作数据完整。两组延迟都低于 Laguna
+约 `100 ms` 的输入周期。论文 Section V 报告的是约 `26 ms` 的**完整 pipeline**
+平均处理时间；这里的 Stage A mean 只能作为 timing 对照，不能单独宣称复现论文 A+B+C 的
 `26 ms` 结果。
 
 ## Normal/PCA + KNN 质量代理
@@ -121,8 +128,8 @@ Laguna 还执行 ego-only deskew：每点按 capture time 对齐到三雷达 sca
 
 | dataset | coverage | non-ground TPR | PPV | F1 | minimum sensor F1 |
 |---|---:|---:|---:|---:|---:|
-| run_2 | `0.959361` | `0.782863` | `0.922126` | `0.846807` | `0.814141` |
-| run_1 | `0.960747` | `0.813426` | `0.954444` | `0.878311` | `0.862359` |
+| run_2 | `0.959361` | `0.783974` | `0.921170` | `0.847052` | `0.814882` |
+| run_1 | `0.960747` | `0.815880` | `0.953506` | `0.879341` | `0.864644` |
 
 冻结门限分别是 coverage `>=0.90`、TPR `>=0.75`、PPV `>=0.90`、F1
 `>=0.80`、每雷达 F1 `>=0.80`。default、looser、strict、n16/r2、n32/r3
@@ -130,8 +137,8 @@ Laguna 还执行 ego-only deskew：每点按 capture time 对齐到三雷达 sca
 
 | dataset | worst coverage / TPR / PPV / F1 / sensor F1 | F1 span |
 |---|---:|---:|
-| run_2 | `0.939875 / 0.777492 / 0.902953 / 0.840956 / 0.801326` | `0.005992` |
-| run_1 | `0.945483 / 0.806935 / 0.946562 / 0.876043 / 0.860322` | `0.004258` |
+| run_2 | `0.939875 / 0.778622 / 0.901935 / 0.841129 / 0.802011` | `0.006043` |
+| run_1 | `0.945483 / 0.809424 / 0.945565 / 0.877097 / 0.862572` | `0.004248` |
 
 两组 F1 span 均小于冻结上限 `0.03`。
 
@@ -144,7 +151,7 @@ Stage A 不订阅 GT/reference。Cybertruck 没有真值，不能把未匹配 id
 
 | dataset | Stage A / aligned / usable frames | median coverage | cluster count p90 | max extent X/Y | max outside | probable mix |
 |---|---:|---:|---:|---:|---:|---:|
-| run_2 | `120 / 116 / 29` | `0.535565` | `2` | `4.763 / 1.909 m` | `0.025806` | `0` |
+| run_2 | `120 / 116 / 29` | `0.559524` | `3` | `4.763 / 1.909 m` | `0.025806` | `0` |
 | run_1 | `120 / 114 / 43` | `0.653409` | `2` | `4.447 / 2.576 m` | `0` | `0` |
 
 两组都通过 reference alignment、usable frames、coverage、p90 cluster count、extent、
@@ -159,15 +166,18 @@ guarded run。该 verdict 只使用最终 binary 的独立捕获。
 - `40/40` semantic stamps 对齐；
 - 两个 zero-threshold cloud data sequence bit-for-bit identical；
 - guard fraction p95/max：`0.129585% / 0.256115%`；
-- changed-XYZ fraction p95/max：`0.125340% / 0.225231%`；
+- changed-XYZ fraction p95/max：`0.027207% / 0.032533%`；
 - zero unsupported observed pixels。
 
 所有值通过 `1% / 2%` p95/max scope gate。审计报告是
-`/tmp/run1_stage_a_ground_pair_final_v1_audit.json`。
+`/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/`
+`stage_a_min_points_full_v1/run1_stage_a_min_points_ground_pair_audit.json`。
 
 ## Hash-bound combined verdict
 
-[`stage_a_acceptance.json`](stage_a_acceptance.json) schema version `3` 绑定：
+[`stage_a_acceptance_manifest.json`](stage_a_acceptance_manifest.json) schema version
+`3` 描述输入证据；[`stage_a_acceptance.json`](stage_a_acceptance.json) cross-dataset
+schema version `4` 绑定：
 
 - 两个 raw bag、decoded bag 和 output bag 的 content manifest；
 - 两份 capture report、summary、primary normal、各五份 sensitivity 和 opponent
@@ -178,22 +188,22 @@ guarded run。该 verdict 只使用最终 binary 的独立捕获。
   full-file SHA-256。
 
 最终 canonical config SHA-256 为
-`9b60af3f4c3e827b4920d03179a02a87f344d9ae482b1dacdb01edebb418a510`，
+`a59e5fccc4274b3bcba8fbecf5f01b4f1adfbb61613075353f7ba5d79fc2fcb9`，
 segmentation binary SHA-256 为
-`d5c76aae1f4979aadcf4d4680ed75368b70f341dad172a94877f829f65943930`。
+`cf335a61d4e18ab9ff35f4adedcb280bce1181235eb821e67b041b10bd769ce6`。
 manifest 为
 `/home/roar/Documents/Lidar-detection/docs/stage_a_acceptance_manifest.json`，
 SHA-256
-`74ffd5b40944ff9bb74dc7dc129eebe6f0aa23990fea6cafbb6275501e7143da`。
+`0c88d52473f7db47a582a339335b3e6772c9eca23799b668746dfb042c8d89e1`。
 
 最终完整 `colcon test-result --all --verbose` 结果为：
 
 ```text
-979 tests, 0 errors, 0 failures, 62 skipped
+1360 tests, 0 errors, 0 failures, 34 skipped
 ```
 
-底层 CTest `51/51` 项通过；其中没有 error 或 failure。机器验收报告本身另外完成
-`821/821` 项一致性和数值 gate 检查。
+底层 CTest `58/58` 项通过；其中没有 error 或 failure。机器验收报告本身另外完成
+`831/831` 项一致性和数值 gate 检查。
 
 本记录不预填尚未产生的阶段 commit hash。依照项目顺序，只有这份 PASS、最终
 测试和文档一起进入独立 Stage A commit 后，才允许在该 commit 之上继续新的

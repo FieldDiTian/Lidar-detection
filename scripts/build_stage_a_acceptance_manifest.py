@@ -75,7 +75,9 @@ def _dataset_entry(
             _prefixed(prefix, "_normal_primary.json")
         ),
         "normal_sensitivity": [
-            _reference(_prefixed(prefix, f"_sensitivity_{variant}.json"))
+            _reference(
+                _prefixed(prefix, f"_normal_sensitivity_{variant}.json")
+            )
             for variant in SENSITIVITY_VARIANTS
         ],
         "opponent": _reference(_prefixed(prefix, "_opponent.json")),
@@ -115,7 +117,12 @@ def build_manifest(
         },
         "vertical_ground_cleanup": {
             key: cleanup[key]
-            for key in ("enabled", "minimum_vertical_span_m")
+            for key in (
+                "enabled",
+                "minimum_vertical_span_m",
+                "maximum_ground_height_m",
+                "minimum_elevated_cluster_points",
+            )
         },
         "tooling": {
             name: _reference(repository / relative_path)

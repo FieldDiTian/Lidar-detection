@@ -172,6 +172,9 @@ GROUND_PAIR_DISTANCE_PARAMETER = (
 VERTICAL_GROUND_CLEANUP_ENABLED_PARAMETER = (
     "merge.vertical_ground_cleanup.enabled"
 )
+VERTICAL_GROUND_CLEANUP_MAXIMUM_HEIGHT_PARAMETER = (
+    "merge.vertical_ground_cleanup.maximum_ground_height_m"
+)
 
 
 @dataclass(frozen=True)
@@ -349,6 +352,20 @@ def parse_non_negative_finite_float(value: str) -> float:
         raise argparse.ArgumentTypeError(
             "value must be a finite, non-negative number"
         )
+    return parsed
+
+
+def parse_finite_float(value: str) -> float:
+    """Parse one explicit finite signed ROS double override."""
+
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as error:
+        raise argparse.ArgumentTypeError(
+            "value must be a finite number"
+        ) from error
+    if not math.isfinite(parsed):
+        raise argparse.ArgumentTypeError("value must be a finite number")
     return parsed
 
 
@@ -2538,6 +2555,7 @@ def _stage_b_launch_command(
     vehicle_detection_config: Mapping[str, Any] | None = None,
     minimum_ground_pair_distance_m_override: float | None = None,
     vertical_ground_cleanup_enabled_override: bool | None = None,
+    vertical_ground_cleanup_maximum_height_m_override: float | None = None,
 ) -> tuple[str, ...]:
     """Build the exact integrated Stage-A/Stage-B launch invocation."""
 
@@ -2578,6 +2596,27 @@ def _stage_b_launch_command(
                 else "false"
             )
         )
+    if vertical_ground_cleanup_maximum_height_m_override is not None:
+        if (
+            isinstance(
+                vertical_ground_cleanup_maximum_height_m_override, bool
+            )
+            or not isinstance(
+                vertical_ground_cleanup_maximum_height_m_override,
+                (int, float),
+            )
+            or not math.isfinite(
+                vertical_ground_cleanup_maximum_height_m_override
+            )
+        ):
+            raise ValueError(
+                "vertical ground cleanup maximum-height override must be "
+                "finite"
+            )
+        command.append(
+            "vertical_ground_cleanup_maximum_height_m_override:="
+            + repr(vertical_ground_cleanup_maximum_height_m_override)
+        )
     return tuple(command)
 
 
@@ -2589,6 +2628,7 @@ def _pipeline_launch_command(
     execution_mode: str = "standalone",
     minimum_ground_pair_distance_m_override: float | None = None,
     vertical_ground_cleanup_enabled_override: bool | None = None,
+    vertical_ground_cleanup_maximum_height_m_override: float | None = None,
 ) -> tuple[str, ...]:
     """Build the exact A/B or A/B/C launch invocation."""
 
@@ -2602,6 +2642,7 @@ def _pipeline_launch_command(
             vehicle_detection_config,
             minimum_ground_pair_distance_m_override,
             vertical_ground_cleanup_enabled_override,
+            vertical_ground_cleanup_maximum_height_m_override,
         )
     if pipeline != "stage-c":
         raise ValueError(f"unsupported pipeline: {pipeline}")
@@ -2614,6 +2655,11 @@ def _pipeline_launch_command(
         raise ValueError(
             "vertical ground cleanup enabled override is available only for "
             "the standalone Stage-A/Stage-B replay"
+        )
+    if vertical_ground_cleanup_maximum_height_m_override is not None:
+        raise ValueError(
+            "vertical ground cleanup maximum-height override is available "
+            "only for the standalone Stage-A/Stage-B replay"
         )
     command = [
         "ros2",
@@ -2720,6 +2766,11 @@ def _capture_report(
     vertical_ground_cleanup_enabled_override = getattr(
         arguments, "vertical_ground_cleanup_enabled_override", None
     )
+    vertical_ground_cleanup_maximum_height_m_override = getattr(
+        arguments,
+        "vertical_ground_cleanup_maximum_height_m_override",
+        None,
+    )
     decoded_read_ahead_queue_size = _validated_decoded_read_ahead_queue_size(
         getattr(
             arguments,
@@ -2740,6 +2791,26 @@ def _capture_report(
         stage_a_parameter_overrides[
             VERTICAL_GROUND_CLEANUP_ENABLED_PARAMETER
         ] = vertical_ground_cleanup_enabled_override
+    if vertical_ground_cleanup_maximum_height_m_override is not None:
+        if (
+            isinstance(
+                vertical_ground_cleanup_maximum_height_m_override, bool
+            )
+            or not isinstance(
+                vertical_ground_cleanup_maximum_height_m_override,
+                (int, float),
+            )
+            or not math.isfinite(
+                vertical_ground_cleanup_maximum_height_m_override
+            )
+        ):
+            raise ValueError(
+                "vertical ground cleanup maximum-height override must be "
+                "finite"
+            )
+        stage_a_parameter_overrides[
+            VERTICAL_GROUND_CLEANUP_MAXIMUM_HEIGHT_PARAMETER
+        ] = vertical_ground_cleanup_maximum_height_m_override
     report = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "artifact_kind": (
@@ -2783,6 +2854,7 @@ def _capture_report(
                     execution_mode,
                     minimum_ground_pair_distance_m_override,
                     vertical_ground_cleanup_enabled_override,
+                    vertical_ground_cleanup_maximum_height_m_override,
                 )
             ),
             "parameter_transport": (
@@ -3070,6 +3142,16 @@ def argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--vertical-ground-cleanup-maximum-height-m-override",
+        type=parse_finite_float,
+        help=(
+            "optional standalone Stage-A/Stage-B audit override for "
+            "merge.vertical_ground_cleanup.maximum_ground_height_m; the "
+            "signed height is expressed in base_link and leaves the "
+            "canonical Stage-A parameter file unchanged"
+        ),
+    )
+    parser.add_argument(
         "--stage-b-config",
         type=Path,
         help=(
@@ -3314,6 +3396,11 @@ def run(
                 getattr(
                     arguments,
                     "vertical_ground_cleanup_enabled_override",
+                    None,
+                ),
+                getattr(
+                    arguments,
+                    "vertical_ground_cleanup_maximum_height_m_override",
                     None,
                 ),
             ),
@@ -3632,6 +3719,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "Stage-A parameters can be hashed"
             )
         if (
+            arguments.vertical_ground_cleanup_maximum_height_m_override
+            is not None
+            and arguments.segmentation_config is None
+        ):
+            raise ValueError(
+                "--segmentation-config is required with "
+                "--vertical-ground-cleanup-maximum-height-m-override so "
+                "the canonical Stage-A parameters can be hashed"
+            )
+        if (
             arguments.minimum_ground_pair_distance_m_override is not None
             and (
                 arguments.pipeline != "stage-b"
@@ -3652,6 +3749,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError(
                 "--vertical-ground-cleanup-enabled-override is available "
                 "only with --pipeline stage-b --execution-mode standalone"
+            )
+        if (
+            arguments.vertical_ground_cleanup_maximum_height_m_override
+            is not None
+            and (
+                arguments.pipeline != "stage-b"
+                or arguments.execution_mode != "standalone"
+            )
+        ):
+            raise ValueError(
+                "--vertical-ground-cleanup-maximum-height-m-override is "
+                "available only with --pipeline stage-b "
+                "--execution-mode standalone"
             )
         vehicle_detection_config = _vehicle_detection_config_provenance(
             arguments.stage_b_config

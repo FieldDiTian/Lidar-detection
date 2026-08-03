@@ -26,6 +26,9 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/message_info.hpp>
 #include <rclcpp/rclcpp.hpp>
+#ifndef LIDAR_DETECTION_COMPONENT_BUILD
+#include <rclcpp/executors/multi_threaded_executor.hpp>
+#endif
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/point_field.hpp>
 #include <std_msgs/msg/float64.hpp>
@@ -191,6 +194,19 @@ std::size_t checked_size(std::int64_t value, const std::string &parameter) {
     throw std::invalid_argument(parameter + " must be greater than zero");
   }
   return static_cast<std::size_t>(value);
+}
+
+std::size_t checked_positive_uint32_size(std::int64_t value,
+                                         const std::string &parameter) {
+  const auto maximum =
+      std::min<std::uint64_t>(std::numeric_limits<std::uint32_t>::max(),
+                              std::numeric_limits<std::size_t>::max());
+  if (value <= 0 || static_cast<std::uint64_t>(value) > maximum) {
+    throw std::invalid_argument(parameter +
+                                " must be positive and fit uint32 and size_t");
+  }
+  const auto value_uint32 = static_cast<std::uint32_t>(value);
+  return static_cast<std::size_t>(value_uint32);
 }
 
 std::uint16_t checked_sensor_id(std::int64_t value,
@@ -624,6 +640,15 @@ private:
     merge_config.vertical_ground_cleanup.minimum_vertical_span_m =
         declare_parameter<double>(
             "merge.vertical_ground_cleanup.minimum_vertical_span_m", 0.05);
+    merge_config.vertical_ground_cleanup.maximum_ground_height_m =
+        declare_parameter<double>(
+            "merge.vertical_ground_cleanup.maximum_ground_height_m", 0.40);
+    merge_config.vertical_ground_cleanup.minimum_elevated_cluster_points =
+        checked_positive_uint32_size(
+            declare_parameter<std::int64_t>(
+                "merge.vertical_ground_cleanup.minimum_elevated_cluster_points",
+                1),
+            "merge.vertical_ground_cleanup.minimum_elevated_cluster_points");
 
     if (declare_parameter<bool>("merge.front_left.enabled", true)) {
       merge_config.seams.push_back(SeamDefinition{
@@ -1931,7 +1956,8 @@ private:
               "sdk_existence_probability_minimum_uint8");
     add_value(status, "merged_vertical_ground_cleanup_policy",
               merger_->config().vertical_ground_cleanup.enabled
-                  ? "post_merge_vertical_span_lt_minimum_reclassify_ground"
+                  ? "post_merge_thin_cluster_low_or_under_supported_"
+                    "reclassify_ground"
                   : "disabled");
     add_value(status, "merged_vertical_ground_cleanup_enabled",
               merger_->config().vertical_ground_cleanup.enabled ? "true"
@@ -1940,6 +1966,15 @@ private:
         status, "merged_minimum_vertical_span_m",
         number_string(
             merger_->config().vertical_ground_cleanup.minimum_vertical_span_m));
+    add_value(
+        status, "merged_maximum_ground_height_m",
+        number_string(
+            merger_->config().vertical_ground_cleanup.maximum_ground_height_m));
+    add_value(
+        status, "merged_minimum_elevated_cluster_points",
+        count_string(
+            merger_->config()
+                .vertical_ground_cleanup.minimum_elevated_cluster_points));
     add_value(
         status, "minimum_existence_probability_uint8",
         count_string(cloud_adapter_.minimum_existence_probability_percent()));
@@ -2425,7 +2460,15 @@ RCLCPP_COMPONENTS_REGISTER_NODE(lidar_detection::LagunaSegmentationNode)
 int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
   try {
-    rclcpp::spin(std::make_shared<lidar_detection::LagunaSegmentationNode>());
+    auto node = std::make_shared<lidar_detection::LagunaSegmentationNode>();
+    // Three independent LiDAR callback groups, odometry, and the default
+    // service group must be able to make progress concurrently during 1x bag
+    // replay. The component build remains governed by its container executor.
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions{},
+                                                      5U);
+    executor.add_node(node);
+    executor.spin();
+    executor.remove_node(node);
   } catch (const std::exception &error) {
     RCLCPP_FATAL(rclcpp::get_logger("laguna_segmentation"), "Fatal error: %s",
                  error.what());

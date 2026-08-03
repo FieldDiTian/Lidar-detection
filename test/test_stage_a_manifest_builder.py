@@ -21,7 +21,7 @@ def _write_evidence_prefix(tmp_path: Path, name: str) -> Path:
         "_normal_primary.json",
         "_opponent.json",
         *(
-            f"_sensitivity_{variant}.json"
+            f"_normal_sensitivity_{variant}.json"
             for variant in builder.SENSITIVITY_VARIANTS
         ),
     ):
@@ -70,7 +70,10 @@ def test_manifest_builder_binds_exact_dual_dataset_cohort(tmp_path: Path):
     assert manifest["vertical_ground_cleanup"] == {
         "enabled": True,
         "minimum_vertical_span_m": 0.03,
+        "maximum_ground_height_m": 0.40,
+        "minimum_elevated_cluster_points": 3,
     }
+    assert manifest["schema_version"] == 3
     assert manifest["shared_evidence"]["ground_pair_dataset_id"] == (
         "laguna_jul26_run1"
     )
@@ -81,6 +84,7 @@ def test_manifest_builder_binds_exact_dual_dataset_cohort(tmp_path: Path):
     assert [
         Path(reference["path"])
         .name.removeprefix("run2_sensitivity_")
+        .removeprefix("run2_normal_sensitivity_")
         .removesuffix(".json")
         for reference in manifest["datasets"][0]["normal_sensitivity"]
     ] == list(builder.SENSITIVITY_VARIANTS)

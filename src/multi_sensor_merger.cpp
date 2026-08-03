@@ -317,6 +317,15 @@ MultiSensorMerger::MultiSensorMerger(MultiSensorMergeConfig config)
         "vertical_ground_cleanup.minimum_vertical_span_m must be finite and "
         "positive");
   }
+  if (!std::isfinite(config_.vertical_ground_cleanup.maximum_ground_height_m)) {
+    throw std::invalid_argument(
+        "vertical_ground_cleanup.maximum_ground_height_m must be finite");
+  }
+  if (config_.vertical_ground_cleanup.minimum_elevated_cluster_points < 1U) {
+    throw std::invalid_argument(
+        "vertical_ground_cleanup.minimum_elevated_cluster_points must be at "
+        "least one");
+  }
 }
 
 MultiSensorMergeResult
@@ -540,8 +549,16 @@ MultiSensorMerger::merge(const std::vector<SensorSegmentation> &sensors,
         continue;
       }
       const auto vertical_span = maximum_z[label] - minimum_z[label];
-      if (vertical_span <
-          config_.vertical_ground_cleanup.minimum_vertical_span_m) {
+      const bool is_thin =
+          vertical_span <
+          config_.vertical_ground_cleanup.minimum_vertical_span_m;
+      const bool is_low =
+          maximum_z[label] <
+          config_.vertical_ground_cleanup.maximum_ground_height_m;
+      const bool is_under_supported =
+          point_counts[label] <
+          config_.vertical_ground_cleanup.minimum_elevated_cluster_points;
+      if (is_thin && (is_low || is_under_supported)) {
         ++output.stats.vertical_ground_cleanup_reclassified_clusters;
         output.stats.vertical_ground_cleanup_reclassified_points +=
             point_counts[label];
