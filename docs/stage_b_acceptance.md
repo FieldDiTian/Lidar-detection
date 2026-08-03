@@ -1,14 +1,15 @@
 # Stage B acceptance: Vehicle Detection and Pose Estimation
 
-Status: **engineering PASS on Laguna Jul26 run_1 and run_2; Section V
-comparison shortfall remains.**
+Status: **engineering PASS on Laguna Jul26 run_1 and run_2; paper Section V is
+not observable from Stage B alone. Local project-gate shortfalls remain.**
 
 ```text
 engineering_checkpoint_passed = true
 commit_allowed = true
-section_v_verdict = COMPARISON_SHORTFALL
+section_v_verdict = NOT_OBSERVABLE
 section_v_reproduced = false
 final_pipeline_acceptance_passed = false
+project_gates.status = PROJECT_GATE_SHORTFALL
 ```
 
 This checkpoint accepts the current Stage B implementation and permits a new
@@ -36,6 +37,26 @@ There is no global, front, rear, side, or per-frame target-count cap. Knowledge
 that these recordings contain at most two external vehicles is used only for
 offline interpretation. The Cybertruck has no ground truth and is never
 labelled a semantic false positive.
+
+### Section V evidence boundary
+
+Stage B cannot by itself reproduce the paper's complete Section V. Its overall
+paper status is therefore `NOT_OBSERVABLE`, independent of whether the local
+project thresholds pass or fail:
+
+| Paper result | Stage-B status | Evidence boundary |
+|---|---|---|
+| Fig. 9, comparison with the 2.5D benchmark | `NOT_REPRODUCED` | No same-reference 2.5D benchmark was run, so TPR, PPV, and F1 comparisons are unavailable. |
+| Fig. 10, clusters per vehicle and mixed vehicle/wall clusters | `NOT_FULLY_OBSERVABLE` | Laguna is open-world: id=10 is the only telemetered opponent and the Cybertruck has no GT. Exhaustive per-vehicle and wall-cluster truth is unavailable. |
+| Fig. 11, detection probability versus signed longitudinal distance | `NOT_OBSERVABLE` from this staged report | The paper reports distance-bin probabilities and range behavior. Global recall and `abs(x)<=40 m` recall are local project gates, not substitutes for that curve. Full continuous A+B+C evaluation is separate. |
+| Fig. 12, signed planar pose and speed-error distributions | `MEASURED_NO_NUMERIC_PAPER_GATE` | Stage B reports planar position/yaw diagnostics only. The paper does not publish a `3 m` radial-position pass limit, and speed requires Stage C. |
+
+Consequently, none of the local `70%`, `75%`, Wilson-lower, or `3 m` checks can
+produce a paper `COMPARISON_SHORTFALL` or a paper `PASS`. They retain their
+original values and outcomes under `project_gates`. The legacy
+`comparison_shortfalls` field remains only as a deprecated compatibility alias
+with scope
+`LEGACY_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V`.
 
 ## Reused Laguna inputs
 
@@ -78,20 +99,25 @@ The formal result identities are:
 | run_1 | `e8ab59c35aad941c6fb79583eb61d78e6d53bac1ebc42eb2c4443e398d47e76e` | `aacdded3af68f6185af3dbff479625bb9b284d1e743787e6479c3c9c03896cfd` |
 | run_2 | `c19502b0b15d7c587a09067c9a1365fab6aeaa44d040568fafa7d94b90c0e5d1` | `3cd685d44feaff25d5cf7aa343fd17017eddc73829711e4fc1c6637828b27839` |
 
-## Detection, pose, and latency
+## Local project gates, engineering gates, and measured values
 
-The paper comparison retains the full `S_ref` denominator. The engineering
-gate separately checks target recall when the raw three-LiDAR input has at
-least three XYZ returns inside the target-oriented ROI. This diagnostic is
-offline, does not create an online minimum-return classifier, and cannot
-replace `S_ref`.
+The global/near recall and `3 m` pose limits below are repository-local project
+gates, not paper requirements. Their full `S_ref` denominators, numerical
+thresholds, and pass/fail outcomes are retained unchanged. The engineering gate
+separately checks target recall when the raw three-LiDAR input has at least
+three XYZ returns inside the target-oriented ROI. This diagnostic is offline,
+does not create an online minimum-return classifier, and cannot replace
+`S_ref`.
 
 | Metric | run_1 | run_2 | Gate |
 |---|---:|---:|---:|
-| all `S_ref` recall | 262/588 = 44.56% | 431/590 = 73.05% | 70%; run_1 shortfall |
-| `abs(x)<=40 m` recall | 201/298 = 67.45% | 420/579 = 72.54% | 75%; both shortfall |
+| all `S_ref` recall | 262/588 = 44.56% | 431/590 = 73.05% | local project >=70%; run_1 `PROJECT_GATE_SHORTFALL` |
+| all `S_ref` Wilson lower | 40.59% | 69.33% | local project >=55%; run_1 `PROJECT_GATE_SHORTFALL` |
+| `abs(x)<=40 m` recall | 201/298 = 67.45% | 420/579 = 72.54% | local project >=75%; both `PROJECT_GATE_SHORTFALL` |
+| `abs(x)<=40 m` Wilson lower | 61.94% | 68.76% | local project >=60%; pass |
 | raw ROI points >=3 conditional recall | 261/290 = 90.00% | 311/335 = 92.84% | >=80%; pass |
-| position error median / P95 | 0.375 / 1.193 m | 0.891 / 2.043 m | <=1.5 / 3.0 m; pass |
+| position error median / P95 | 0.375 / 1.193 m | 0.891 / 2.043 m | median engineering <=1.5 m; P95 local project <=3.0 m; pass |
+| map-frame position P95 | 1.193 m | 2.043 m | local project <=3.0 m; pass |
 | directed yaw error median / P95 | 1.076 / 6.781 deg | 1.330 / 3.623 deg | <=15 / 45 deg; pass |
 | directed 180-degree flips | 0 | 0 | pass |
 | processing latency P95 / max | 4.954 / 6.603 ms | 6.612 / 9.383 ms | <=20 / 50 ms; pass |
@@ -110,8 +136,9 @@ cluster labels, and Stage B output labels:
 
 Both retention values pass the 95% gate. The assessor also recomputed the full
 lineage and NMS witness directly from each result bag and obtained exact report
-matches. The engineering verdict is `PASS`; the unmodified Section V verdict
-remains `COMPARISON_SHORTFALL`.
+matches. The engineering verdict is `PASS`; local project-gate shortfalls do
+not block the Stage B commit. The paper Section V verdict remains
+`NOT_OBSERVABLE` and `section_v_reproduced=false`.
 
 ## Duplicate suppression and open-world diagnostics
 
@@ -177,9 +204,13 @@ default skips: 1 fixed-map opt-in + 33 exact optional Stage C recording tests
 exact laguna26_master_consistent.pcd: 1/1 passed and completed
 ```
 
-The final combined assessor returned `PASS`, zero blocking failures, and
-`commit_allowed=true`. Its SHA-256 is
+The archived final combined assessor returned engineering `PASS`, zero blocking
+failures, and `commit_allowed=true`. Its SHA-256 is
 `bce1ae73d86ac7fb4bfe9f425412f42d641d14ea22317b513d3da48519d57dc9`.
+That archived artifact predates the paper/project terminology migration; its
+numeric values and engineering verdict remain authoritative, while its legacy
+`COMPARISON_SHORTFALL` label is superseded by this document and the current
+assessor contract (`NOT_OBSERVABLE` plus local `project_gates`).
 The full report and its immutable companions are archived at:
 
 ```text

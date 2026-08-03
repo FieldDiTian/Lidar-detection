@@ -280,7 +280,7 @@
   },
   "paper_results_boundary": {
     "stage_c_engineering_verdict": "PASS",
-    "section_v_verdict": "COMPARISON_SHORTFALL",
+    "section_v_verdict": "NOT_OBSERVABLE",
     "section_v_reproduced": false,
     "final_pipeline_acceptance_passed": false,
     "foxglove_acceptance_does_not_change_section_v_verdict": true,
@@ -306,18 +306,37 @@
       "pipeline_latency_ms": {
         "mean": 26.087437,
         "p95": 33.826929,
-        "maximum": 41.546776
+        "maximum": 41.546776,
+        "paper_reported_approximate_mean_ms": 26.0,
+        "paper_hard_gate": false,
+        "hardware_and_scan_regime_comparable": false,
+        "status": "DESCRIPTIVE_RELATION_ONLY"
       },
       "tracking_probability": {
         "measured": 0.644558,
-        "comparison": 0.666667
+        "project_gate_threshold": 0.666667
       },
       "id_switches": 0,
       "fragmentations": 2
     },
+    "paper_results": {
+      "overall_status": "NOT_OBSERVABLE",
+      "figure_9": "NOT_REPRODUCED",
+      "figure_10": "NOT_FULLY_OBSERVABLE",
+      "figure_11": "NOT_OBSERVABLE",
+      "figure_12": "MEASURED_NO_NUMERIC_PAPER_GATE",
+      "paper_defined_shortfalls": []
+    },
+    "project_gates": {
+      "scope": "LOCAL_PROJECT_GATES_NOT_PAPER_SECTION_V",
+      "status": "PROJECT_GATE_SHORTFALL",
+      "shortfalls": [
+        "raw confirmed tracking probability 0.644558 < 0.666667"
+      ]
+    },
     "comparison_shortfalls": [
-      "raw confirmed tracking probability 0.644558 < 0.666667",
-      "pipeline mean 26.087437 ms is 0.087437 ms above the paper's 26 ms report"
-    ]
+      "raw confirmed tracking probability 0.644558 < 0.666667"
+    ],
+    "comparison_shortfalls_scope": "DEPRECATED_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V"
   }
 }

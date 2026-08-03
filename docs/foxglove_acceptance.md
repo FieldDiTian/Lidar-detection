@@ -5,8 +5,11 @@ rendering.**
 
 This checkpoint accepts the Foxglove deliverable on top of the separately
 committed A, B, and C engineering stages. It does not change the paper-results
-verdict: Section V remains `COMPARISON_SHORTFALL` because the raw confirmed
-tracking probability is still below the comparison target. The
+verdict: Section V remains `NOT_OBSERVABLE`, not `PASS`, because this Laguna
+evidence does not provide the same-reference Figure 9 benchmark, exhaustive
+Figure 10/semantic-false-positive truth, or every Figure 11 distance cohort.
+The raw confirmed tracking-probability threshold is retained separately as a
+local project gate. The
 machine-readable summary is
 [`foxglove_acceptance.json`](foxglove_acceptance.json).
 
@@ -265,7 +268,10 @@ Stage C engineering metrics remain:
 | tracking core latency | 0.201429 ms mean | 0.323475 ms | 0.415404 ms |
 | A+B+C computational latency | 26.087437 ms mean | 33.826929 ms | 41.546776 ms |
 
-Those position/speed/engineering latency gates pass. Section V is still not
-fully reproduced: raw confirmed tracking probability is `0.6446` versus the
-comparison threshold `0.6667`, and the measured pipeline mean is `26.0874 ms`
-versus the paper's reported `26 ms`.
+Those position/speed/engineering latency gates pass. The local tracking
+probability project gate remains short (`0.6446` versus `0.6667`). This does
+not define a paper failure: Figure 12 publishes distributions without a
+numeric pass threshold, while the measured `26.0874 ms` pipeline mean and the
+paper's approximately `26 ms` result use non-equivalent hardware/scan regimes
+and are reported only as a descriptive relation. Paper Section V therefore
+remains `NOT_OBSERVABLE`.

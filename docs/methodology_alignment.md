@@ -10,8 +10,10 @@ re-audited if the bag, `perception-ws`, `race_common`, map, tested binary, or
 configuration changes. See
 `docs/stage_a_acceptance.md`, `docs/stage_b_acceptance.md`, and
 `docs/stage_c_acceptance.md` for the exact evidence and claim boundaries. The
-final Section V verdict remains `COMPARISON_SHORTFALL`; this is not renamed a
-pass.
+paper Section V overall status is `NOT_OBSERVABLE`, with
+`section_v_reproduced=false`; missing paper evidence is not renamed a pass, and
+failures of local project gates do not turn it into a paper comparison
+shortfall.
 
 ## Source
 
@@ -321,9 +323,10 @@ No manually labelled Laguna point cloud is available in this repository.
 Consequently, Stage A has **no human ground truth** and must never describe the
 following evidence as such:
 
-1. `evaluate_stage_a_normal_knn.py` is the primary Section V-like automated
-   geometric proxy. It constructs labels from XYZ-only PCA plane normals and
-   KNN ambiguity resolution before reading the prediction class.
+1. `evaluate_stage_a_normal_knn.py` is the primary local automated geometric
+   proxy inspired by the Section V segmentation analysis, not a reproduction
+   of Figure 9. It constructs labels from XYZ-only PCA plane normals and KNN
+   ambiguity resolution before reading the prediction class.
 2. `evaluate_stage_a_ground_quality.py` is a conservative anchor-connected
    local-plane advisory proxy. Its project thresholds are not paper thresholds
    and its `accepted` field is not, by itself, Stage A acceptance.
@@ -356,9 +359,10 @@ probable-mix frames; run_1 has `43`, `0.653409`, p90 `2`,
 Each dataset's five 12-second windows produces `600/600` synchronized and
 processed sets with zero error/drop. Stage A algorithm latency is
 `25.772 / 36.602 ms` mean/p95 on run_2 and `24.726 / 34.451 ms` on run_1.
-The paper Section V value of about `26 ms` is for the complete pipeline, so
-these Stage A-only numbers are timing context rather than a claim that A+B+C
-Section V latency has already been reproduced.
+The paper Section V value of about `26 ms` is a descriptive mean for the
+complete pipeline on a different hardware and scan regime. It is not a numeric
+hard gate directly comparable to these Stage A-only values, which remain timing
+context rather than a claim that A+B+C Section V latency has been reproduced.
 
 The paper does not publish the normal-component, PCA-quality, or KNN thresholds
 used by its offline labeller. The normal+KNN report must therefore include all
@@ -459,22 +463,26 @@ evidence and EGO pose; it does not subscribe to `/transponder/in`,
 steps are Laguna engineering adaptations, not claims about the paper's
 Algorithm 5.
 
-Stage B has two explicitly separate verdicts. Its commit gate covers only
-observable engineering evidence: complete replay accounting, source/artifact
-integrity, id=10 target association, planar pose estimation, and latency.
-Paper Section V reproduction is a final-pipeline gate deferred to Stage C,
-because it also requires tracking results and exhaustive scene labels that are
-not available at Stage B. A Section V result of `NOT_OBSERVABLE` or
-`COMPARISON_SHORTFALL` remains exactly that; it is never renamed `PASS`, but it
-does not permanently block a Stage B engineering commit.
+Stage B has explicitly separate engineering, local-project, and paper-result
+statuses. Its commit gate covers observable engineering evidence: complete
+replay accounting, source/artifact integrity, id=10 target association, planar
+pose estimation, and latency. The `0.70` all-`S_ref` recall, `0.75` near-field
+recall, and `3 m` position-P95 thresholds are local project gates, not paper
+Section V requirements. Stage B alone cannot reproduce Section V because it
+lacks the final tracker, Figure 9's same-reference 2.5D benchmark, and Figure
+10's closed-world point-semantic truth. Its paper status is therefore
+`NOT_OBSERVABLE`, with `section_v_reproduced=false`; that status is never
+renamed `PASS` and does not permanently block a Stage B engineering commit.
 
 For the current dual-record checkpoint, all-`S_ref` recall is 44.56% on run_1
 and 73.05% on run_2; near `abs(x)<=40 m` recall is 67.45% and 72.54%.
-Accordingly, Section V remains `COMPARISON_SHORTFALL`. The engineering
-observability gate is reported separately: among `S_ref` frames with at least
-three raw XYZ returns in the target-oriented ROI, recall is 90.00% and 92.84%,
-above the project threshold of 80%. This conditional denominator never
-replaces `S_ref` in the paper comparison and is never an online GT feature.
+These values fail one or more local project gates and are reported as
+`PROJECT_GATE_SHORTFALL`; they do not change the paper status from
+`NOT_OBSERVABLE`. The engineering observability gate is reported separately:
+among `S_ref` frames with at least three raw XYZ returns in the target-oriented
+ROI, recall is 90.00% and 92.84%, above the project threshold of 80%. This
+conditional denominator never replaces `S_ref` in the Figure 11 probability
+report and is never an online GT feature.
 
 An independent exact-label lineage audit also starts from point-time-complete
 raw target visibility, joins the corresponding Stage A cluster label, and
@@ -638,13 +646,13 @@ The paper publishes Figure 12 distributions but no `3 m` position-p95,
 explicitly states that its EKF tuning sacrifices x/y precision for smooth
 velocity. Those project p95 targets, the “tracking p95 no worse than raw
 measurement” comparison, and raw tracking-versus-detection probability
-therefore remain visible Section V comparison checks, not paper requirements
-and not Stage C engineering blockers. Engineering acceptance still requires
-real-bag accounting, initialized confirmed tracks, observed M/N persistence,
-ID continuity, median position/velocity checks, latency, exact slow-rate
-equivalence, four replay epochs, and source/binary/config/artifact binding.
-A comparison shortfall remains `COMPARISON_SHORTFALL`; it is never relabelled
-`PASS`.
+therefore remain visible local project gates, not paper requirements and not
+Stage C engineering blockers. Their failures are
+`PROJECT_GATE_SHORTFALL`, not paper Section V comparison shortfalls.
+Engineering acceptance still requires real-bag accounting, initialized
+confirmed tracks, observed M/N persistence, ID continuity, median
+position/velocity checks, latency, exact replay-rate equivalence, four replay
+epochs, and source/binary/config/artifact binding.
 
 The current evidence is split into five deliberately disjoint 12-second replay
 windows, 600 Stage B frames per recording.
@@ -658,7 +666,7 @@ preregistered engineering threshold.
 The run_1/run_2 motion-adaptive final-v4b cycle uses one source/config/binary
 identity. The same five-window cohort was used during development, so this is
 a cross-record engineering regression rather than a held-out claim. Both
-datasets pass all engineering checks, exact slow-rate equivalence, 37/37
+datasets pass all engineering checks, exact 2x/20x replay-rate equivalence, 37/37
 replay-time checks, and four-epoch reset tests. Final position median/P95 is
 `0.325/0.959 m` on run_1 and `0.486/1.505 m` on run_2; absolute speed-error
 median/P95 is `0.298/0.919 m/s` and `0.387/1.261 m/s`. Both have zero feasible
@@ -672,27 +680,47 @@ canonical output to change (30 run_1 frames and 21 run_2 frames). This binds
 the claim to the published all-lifecycle payload; it does not claim equality
 of every private tracker variable or recorder receive timestamp.
 
-The Section V verdict remains `COMPARISON_SHORTFALL`: all-`S_ref` tracking
-probability is 39.80%/48.98%, run_2 paired tracking P95 is slightly worse than
-paired raw Stage B P95, and exhaustive semantic false-positive truth is absent.
-Both datasets have zero `S_ref` samples in the 75--85 m forward bin, so the
-paper's approximately 80 m effect is `NOT_OBSERVABLE`, not PASS.
+The paper Section V overall status is `NOT_OBSERVABLE`, not `PASS`:
+
+- Figure 9 is `NOT_REPRODUCED` because the same-reference 2.5D benchmark was
+  not run.
+- Figure 10 is `NOT_FULLY_OBSERVABLE` because Laguna lacks closed-world
+  vehicle/wall point-semantic and mixed-cluster truth.
+- Figure 11 is `NOT_OBSERVABLE` for exhaustive semantic false-positive
+  probability because the instrumented id=10 vehicle is not complete scene
+  truth and the Cybertruck has no GT. Both datasets also have zero `S_ref`
+  samples in the 75--85 m forward bin, so the paper's approximately 80 m
+  effect is not observable in this cohort.
+- Figure 12 is `MEASURED_NO_NUMERIC_PAPER_GATE`: Laguna reports the position
+  and velocity error distributions, while `3 m`, `3 m/s`, “tracking P95 no
+  worse than raw,” and `P_confirmed >= P_detection` remain local project gates.
+
+The measured all-`S_ref` tracking probabilities of 39.80%/48.98% and run_2's
+paired-P95 relation are retained under those project gates; they do not create
+a paper comparison-shortfall verdict.
 See
 `docs/stage_c_acceptance.md` for the exact per-window evidence and claim
 boundary.
 
-Paper Results targets are comparison targets, not automatic Laguna claims:
+The following are paper-reported observations, not automatic Laguna claims or
+numeric hard acceptance thresholds:
 
-- average full-pipeline processing latency: `26 ms` (about `38 Hz`);
+- average full-pipeline processing latency: approximately `26 ms` (about
+  `38 Hz`) on the paper's hardware and scan regime;
 - detection to `90 m` ahead and `85 m` behind;
-- about 50% detection probability at `80 m` ahead;
-- confirmed tracking to about `80 m` ahead;
+- about 50% detection probability at `80 m` ahead, visually estimated from the
+  reported curve;
+- confirmed tracking to about `80 m` ahead, as a descriptive reach result;
 - segmentation TPR/F1 better than the paper’s 2.5D benchmark;
 - small acceptable vehicle over-segmentation with nearly zero
   vehicle/wall mixed clusters at `thseg=2.5 deg`.
 
-Where Laguna does not contain the required distance, speed, or reference coverage,
-the final report must say “not observable in this dataset,” not “passed.”
+The current Laguna pipeline means may be reported relative to approximately
+`26 ms`, but the hardware and scan regimes are not directly comparable and the
+paper does not define that mean as a hard gate. Where Laguna does not contain
+the required distance, speed, semantic truth, or reference coverage, the final
+report must say “not observable in this dataset,” not “passed” or
+“comparison shortfall.”
 
 ## Laguna reference and map-frame limits for later stages
 

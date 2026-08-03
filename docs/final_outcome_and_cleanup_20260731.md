@@ -82,6 +82,11 @@ LiDAR detection 的理论并集上限为 `403/588 = 0.68537`。相对速度可�
 - 所有主题的最大墙钟到达间隔为 `141.848 ms`，无一次超过 `150 ms`；
 - runner 明确报告 `result_bag_created: false`。
 
+> **历史记录说明：**本文冻结 2026-07-31 当时的数值；论文判定术语已由
+> [`stage_c_acceptance.md`](stage_c_acceptance.md) 取代。下文旧的
+> `COMPARISON_SHORTFALL` 只表示本地项目门差额，当前论文 Section V 判定为
+> `NOT_OBSERVABLE`。
+
 因此该运行路径不存在后端断流。若相同输入和配置下 Foxglove 仍闪烁，应从
 前端 topic 选择、空数组渲染、Fixed frame 和 follow 行为继续排查。
 
@@ -95,7 +100,8 @@ LiDAR detection 的理论并集上限为 `403/588 = 0.68537`。相对速度可�
 - 当前 capture 没有可用于论文 75--85 m 前向结论的标注样本；
 - 论文的硬件、20 Hz 条件和本机 Iris/10 Hz 条件不同。
 
-最终判定保持 `COMPARISON_SHORTFALL`，不是 Section V 全量复现。
+该历史检查点当时记作 `COMPARISON_SHORTFALL`；按当前论文对齐契约应解释为
+本地 `PROJECT_GATE_SHORTFALL`，论文 Section V 为 `NOT_OBSERVABLE`。
 
 ## 分阶段提交
 

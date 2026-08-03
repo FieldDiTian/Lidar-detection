@@ -1,6 +1,9 @@
 {
   "schema_version": 1,
   "artifact_kind": "laguna_backend_composed_performance_acceptance",
+  "historical_snapshot": true,
+  "superseded_by": "docs/stage_c_acceptance.json",
+  "terminology_scope": "COMPARISON_SHORTFALL_FIELDS_ARE_HISTORICAL_LOCAL_PROJECT_GATE_RESULTS_NOT_CURRENT_PAPER_SECTION_V",
   "status": "BACKEND_PERFORMANCE_ACCEPTED",
   "accepted": true,
   "frontend_in_scope": false,

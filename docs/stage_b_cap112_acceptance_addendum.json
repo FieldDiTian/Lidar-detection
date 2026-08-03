@@ -3,6 +3,7 @@
   "report_kind": "stage_b_cap112_acceptance_addendum",
   "historical_snapshot": true,
   "superseded_by": "docs/stage_b_acceptance.json",
+  "terminology_scope": "COMPARISON_SHORTFALL_FIELDS_ARE_HISTORICAL_LOCAL_PROJECT_GATE_RESULTS_NOT_CURRENT_PAPER_SECTION_V",
   "date": "2026-07-30",
   "stage": "B - Vehicle Detection and Pose Estimation",
   "status": "PASS",

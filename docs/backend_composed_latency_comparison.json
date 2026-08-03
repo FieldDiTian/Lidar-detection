@@ -1,6 +1,9 @@
 {
   "schema_version": 1,
   "artifact_kind": "backend_composed_latency_comparison",
+  "historical_snapshot": true,
+  "superseded_by": "docs/stage_c_acceptance.json",
+  "paper_26ms_fields_scope": "HISTORICAL_DESCRIPTIVE_RELATION_NOT_A_PAPER_HARD_GATE",
   "analysis_date": "2026-07-30",
   "artifacts": {
     "standalone": {

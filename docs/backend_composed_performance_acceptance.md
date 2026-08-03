@@ -1,5 +1,9 @@
 # Laguna 组合式后端性能验收
 
+> 历史快照（已由 [`stage_c_acceptance.md`](stage_c_acceptance.md) 取代）：
+> 下文 `COMPARISON_SHORTFALL` 是旧版对本地项目门差额的称呼，不能解释为
+> 论文定义的失败。当前论文 Section V 判定为 `NOT_OBSERVABLE`。
+
 状态：**后端性能改动验收通过；算法精度不变；论文 Section V 仍为
 `COMPARISON_SHORTFALL`；前端未参与本次验收。**
 

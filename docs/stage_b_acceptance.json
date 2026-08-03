@@ -8,9 +8,155 @@
   "engineering_accepted": true,
   "commit_allowed": true,
   "blocking_failures": [],
-  "section_v_verdict": "COMPARISON_SHORTFALL",
+  "section_v_verdict": "NOT_OBSERVABLE",
   "section_v_reproduced": false,
   "final_pipeline_acceptance_passed": false,
+  "paper_section_v": {
+    "status": "NOT_OBSERVABLE",
+    "reproduced": false,
+    "stage_b_only": true,
+    "figure_9": {
+      "status": "NOT_REPRODUCED",
+      "reason": "No same-reference 2.5D benchmark was run, so the paper's relative TPR, PPV, and F1 comparison is unavailable."
+    },
+    "figure_10": {
+      "status": "NOT_FULLY_OBSERVABLE",
+      "reason": "The Laguna capture is open-world: id=10 is the only telemetered opponent and the Cybertruck has no ground truth, so exhaustive per-vehicle and mixed vehicle/wall cluster truth is unavailable."
+    },
+    "figure_11": {
+      "status": "NOT_OBSERVABLE",
+      "reason": "The paper reports detection probability versus signed longitudinal-distance bins. Global recall and abs(x)<=40 m recall are local project gates and cannot substitute for that curve; full continuous A+B+C evaluation is separate.",
+      "local_project_gate_metrics_are_paper_substitutes": false
+    },
+    "figure_12": {
+      "status": "MEASURED_NO_NUMERIC_PAPER_GATE",
+      "reason": "Stage B reports planar position and yaw diagnostics only. The paper does not publish a 3 m radial-position pass threshold, and the speed distribution requires Stage C.",
+      "paper_publishes_numeric_3m_position_limit": false
+    },
+    "semantic_false_positive_probability": {
+      "status": "NOT_OBSERVABLE",
+      "reason": "The id=10 reference is not exhaustive semantic truth and the Cybertruck has no GT."
+    }
+  },
+  "project_gates": {
+    "scope": "LOCAL_PROJECT_GATES_NOT_PAPER_SECTION_V",
+    "affect_stage_b_engineering_commit": false,
+    "status": "PROJECT_GATE_SHORTFALL",
+    "checks": {
+      "laguna_jul26_run1": {
+        "overall_recall": {
+          "value": 0.445578231292517,
+          "operator": ">=",
+          "threshold": 0.7,
+          "passed": false,
+          "status": "PROJECT_GATE_SHORTFALL"
+        },
+        "overall_recall_wilson_lower": {
+          "value": 0.4058868240672985,
+          "operator": ">=",
+          "threshold": 0.55,
+          "passed": false,
+          "status": "PROJECT_GATE_SHORTFALL"
+        },
+        "near_abs_x_le_40_recall": {
+          "value": 0.674496644295302,
+          "operator": ">=",
+          "threshold": 0.75,
+          "passed": false,
+          "status": "PROJECT_GATE_SHORTFALL"
+        },
+        "near_recall_wilson_lower": {
+          "value": 0.6193693480453092,
+          "operator": ">=",
+          "threshold": 0.6,
+          "passed": true,
+          "status": "PROJECT_GATE_PASS"
+        },
+        "p95_position_error_m": {
+          "value": 1.1929936004649804,
+          "operator": "<=",
+          "threshold": 3.0,
+          "passed": true,
+          "status": "PROJECT_GATE_PASS",
+          "paper_requirement": false
+        },
+        "map_p95_position_error_m": {
+          "value": 1.1929956989217492,
+          "operator": "<=",
+          "threshold": 3.0,
+          "passed": true,
+          "status": "PROJECT_GATE_PASS",
+          "paper_requirement": false
+        }
+      },
+      "laguna_jul26_run2": {
+        "overall_recall": {
+          "value": 0.7305084745762712,
+          "operator": ">=",
+          "threshold": 0.7,
+          "passed": true,
+          "status": "PROJECT_GATE_PASS"
+        },
+        "overall_recall_wilson_lower": {
+          "value": 0.6933002032842368,
+          "operator": ">=",
+          "threshold": 0.55,
+          "passed": true,
+          "status": "PROJECT_GATE_PASS"
+        },
+        "near_abs_x_le_40_recall": {
+          "value": 0.7253886010362695,
+          "operator": ">=",
+          "threshold": 0.75,
+          "passed": false,
+          "status": "PROJECT_GATE_SHORTFALL"
+        },
+        "near_recall_wilson_lower": {
+          "value": 0.6876385419937906,
+          "operator": ">=",
+          "threshold": 0.6,
+          "passed": true,
+          "status": "PROJECT_GATE_PASS"
+        },
+        "p95_position_error_m": {
+          "value": 2.043025379933699,
+          "operator": "<=",
+          "threshold": 3.0,
+          "passed": true,
+          "status": "PROJECT_GATE_PASS",
+          "paper_requirement": false
+        },
+        "map_p95_position_error_m": {
+          "value": 2.043023404553746,
+          "operator": "<=",
+          "threshold": 3.0,
+          "passed": true,
+          "status": "PROJECT_GATE_PASS",
+          "paper_requirement": false
+        }
+      }
+    },
+    "shortfalls": {
+      "laguna_jul26_run1": [
+        "near_abs_x_le_40_recall",
+        "overall_recall",
+        "overall_recall_wilson_lower"
+      ],
+      "laguna_jul26_run2": [
+        "near_abs_x_le_40_recall"
+      ]
+    }
+  },
+  "project_gate_shortfalls": {
+    "laguna_jul26_run1": [
+      "near_abs_x_le_40_recall",
+      "overall_recall",
+      "overall_recall_wilson_lower"
+    ],
+    "laguna_jul26_run2": [
+      "near_abs_x_le_40_recall"
+    ]
+  },
   "comparison_shortfalls": {
     "laguna_jul26_run1": [
       "near_abs_x_le_40_recall",
@@ -21,9 +167,20 @@
       "near_abs_x_le_40_recall"
     ]
   },
+  "comparison_shortfalls_deprecated": true,
+  "comparison_shortfalls_scope": "LEGACY_ALIAS_OF_PROJECT_GATE_SHORTFALLS_NOT_PAPER_SECTION_V",
+  "verdict_contract": {
+    "global_near_recall_and_3m_pose_are_project_gates": true,
+    "project_gate_thresholds_and_outcomes_preserved": true,
+    "project_gate_shortfall_is_not_paper_comparison_shortfall": true,
+    "stage_b_section_v_status_always_not_observable": true,
+    "stage_b_can_claim_section_v_reproduced": false,
+    "not_observable_is_not_pass": true,
+    "section_v_final_acceptance_deferred_to_stage_c": true
+  },
   "claim_boundary": {
     "stage_b_engineering_gate": "Recall among S_ref frames with at least three raw XYZ returns in the target-oriented ROI is at least 0.80 on both datasets; exact Stage-A-to-Stage-B target lineage retention is at least 0.95; pose, latency, runtime, provenance, wire, replay-time, and test gates also pass.",
-    "section_v_denominator": "The paper comparison remains on all S_ref frames and is never replaced by either engineering observability denominator.",
+    "project_gate_denominator": "Local global/near recall project gates remain on all S_ref frames and are never replaced by either engineering observability denominator.",
     "candidate_count_cap": false,
     "scene_vehicle_count_used_as_algorithm_limit": false,
     "online_ground_truth_used": false,
@@ -33,7 +190,7 @@
       "reject short-lived candidates using motion consistency and M/N lifecycle",
       "coast confirmed tracks through short raw-return gaps",
       "estimate stable planar position and velocity without online ground truth",
-      "recompute the final Section V detection-versus-tracking comparison"
+      "report the final paper-aligned distance-bin probabilities and signed pose/speed distributions without inventing paper hard thresholds"
     ]
   },
   "paper_dimensional_contract": {
@@ -119,8 +276,8 @@
       "S_all": 600,
       "S_ref": 588,
       "S_pose": 262,
-      "section_v_recall": 0.445578231292517,
-      "section_v_recall_wilson_95": [
+      "overall_recall": 0.445578231292517,
+      "overall_recall_wilson_95": [
         0.4058868240672985,
         0.48597610806400793
       ],
@@ -188,8 +345,8 @@
       "S_all": 600,
       "S_ref": 590,
       "S_pose": 431,
-      "section_v_recall": 0.7305084745762712,
-      "section_v_recall_wilson_95": [
+      "overall_recall": 0.7305084745762712,
+      "overall_recall_wilson_95": [
         0.6933002032842368,
         0.7647345060810593
       ],
@@ -323,7 +480,10 @@
     "artifact_root": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_b_nms001_v1",
     "full_combined_acceptance": {
       "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_b/stage_b_nms001_v1/combined_acceptance.json",
-      "sha256": "bce1ae73d86ac7fb4bfe9f425412f42d641d14ea22317b513d3da48519d57dc9"
+      "sha256": "bce1ae73d86ac7fb4bfe9f425412f42d641d14ea22317b513d3da48519d57dc9",
+      "terminology_status": "ARCHIVED_PRE_MIGRATION",
+      "numeric_values_and_engineering_verdict_retained": true,
+      "legacy_comparison_shortfall_label_superseded": true
     },
     "external_provenance_sha256": "9f48d1122eb9efe430d9975d6a5d6a997c16d88de49040fa8d4469730947781e",
     "tested_source_artifact_sha256": "612f0bedaf60115022bbb07e50564ba5d724258b6381b0b42276fe2b1cfca79a",

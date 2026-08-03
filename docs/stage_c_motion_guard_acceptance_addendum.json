@@ -3,6 +3,7 @@
   "report_kind": "stage_c_motion_guard_acceptance_addendum",
   "historical_snapshot": true,
   "superseded_by": "docs/stage_c_acceptance.json",
+  "terminology_scope": "COMPARISON_SHORTFALL_FIELDS_ARE_HISTORICAL_LOCAL_PROJECT_GATE_RESULTS_NOT_CURRENT_PAPER_SECTION_V",
   "stage": "C - Target Tracking",
   "generated_on": "2026-07-30",
   "status": "PASS",

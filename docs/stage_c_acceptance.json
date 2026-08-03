@@ -1,18 +1,107 @@
 {
-  "schema_version": 8,
-  "report_kind": "stage_c_dual_dataset_motion_adaptive_acceptance_summary",
+  "schema_version": 9,
+  "report_kind": "stage_c_dual_dataset_paper_aligned_acceptance_summary",
   "stage": "C - Target Tracking",
-  "cycle": "Laguna jul_26(chasing) run_1 + run_2 motion-adaptive final v4b",
-  "artifact_root": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_c/run1_run2_nms001_motion_adaptive_final_v4b",
+  "cycle": "Laguna jul_26(chasing) run_1 + run_2 motion-adaptive final v4b paper-aligned v1",
+  "artifact_root": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/stage_c/run1_run2_nms001_motion_adaptive_final_v4b_paper_aligned_v1",
   "engineering_verdict": "PASS",
   "engineering_checkpoint_passed": true,
   "engineering_accepted": true,
   "commit_allowed": true,
   "blocking_failures": [],
-  "section_v_verdict": "COMPARISON_SHORTFALL",
+  "section_v_verdict": "NOT_OBSERVABLE",
   "section_v_reproduced": false,
   "final_pipeline_acceptance_passed": false,
+  "paper_results": {
+    "overall_status": "NOT_OBSERVABLE",
+    "paper_defined_shortfalls": [],
+    "figures": {
+      "figure_9": {
+        "status": "NOT_REPRODUCED",
+        "reason": "same-reference 2.5D benchmark comparison was not run"
+      },
+      "figure_10": {
+        "status": "NOT_FULLY_OBSERVABLE",
+        "reason": "Laguna has no exhaustive point-semantic vehicle/wall cluster ground truth"
+      },
+      "figure_11": {
+        "status": "NOT_OBSERVABLE",
+        "signed_distance_probability_status": "OBSERVED",
+        "semantic_false_positive_probability_status": "NOT_OBSERVABLE",
+        "formal_forward_75_to_85_m_status": "NOT_OBSERVABLE",
+        "full_continuous_run2_forward_75_to_85_m_status": "OBSERVED_RECORDING_SPECIFIC_PROXY",
+        "reason": "signed-distance curves are reported when covered, but id=10 is not exhaustive scene truth and the Cybertruck has no GT"
+      },
+      "figure_12": {
+        "status": "MEASURED_NO_NUMERIC_PAPER_GATE",
+        "paper_numeric_hard_gate": false,
+        "reason": "signed error distributions are measured; the paper does not publish a numeric pass threshold"
+      },
+      "latency": {
+        "paper_reported_approximate_mean_ms": 26.0,
+        "paper_hard_gate": false,
+        "hardware_and_scan_regime_comparable": false,
+        "datasets": {
+          "laguna_jul26_run1": {
+            "observed_pipeline_mean_ms": 27.869691388333333,
+            "status": "ABOVE_REPORTED_APPROXIMATE_MEAN"
+          },
+          "laguna_jul26_run2": {
+            "observed_pipeline_mean_ms": 30.257413826666664,
+            "status": "ABOVE_REPORTED_APPROXIMATE_MEAN"
+          }
+        }
+      }
+    },
+    "not_observable_claims": [
+      "figure_9.same_reference_2_5d_benchmark",
+      "figure_10.point_semantic_vehicle_wall_cluster_truth",
+      "figure_11.semantic_false_positive_probability",
+      "figure_11.formal_forward_75_to_85_m_probability"
+    ]
+  },
+  "project_gates": {
+    "status": "PROJECT_GATE_SHORTFALL",
+    "blocks_engineering": false,
+    "blocks_paper_results": false,
+    "scope": "project-defined regression targets, not paper Section V requirements",
+    "datasets": {
+      "laguna_jul26_run1": {
+        "status": "PROJECT_GATE_SHORTFALL",
+        "stage_b_shortfalls": [
+          "near_abs_x_le_40_recall",
+          "overall_recall",
+          "overall_recall_wilson_lower"
+        ],
+        "stage_c_shortfalls": [
+          "tracking_probability"
+        ],
+        "shortfalls": [
+          "stage_b:near_abs_x_le_40_recall",
+          "stage_b:overall_recall",
+          "stage_b:overall_recall_wilson_lower",
+          "stage_c:tracking_probability"
+        ]
+      },
+      "laguna_jul26_run2": {
+        "status": "PROJECT_GATE_SHORTFALL",
+        "stage_b_shortfalls": [
+          "near_abs_x_le_40_recall"
+        ],
+        "stage_c_shortfalls": [
+          "paired_tracking_p95_not_worse_than_raw",
+          "tracking_probability"
+        ],
+        "shortfalls": [
+          "stage_b:near_abs_x_le_40_recall",
+          "stage_c:paired_tracking_p95_not_worse_than_raw",
+          "stage_c:tracking_probability"
+        ]
+      }
+    }
+  },
   "comparison_shortfalls": {
+    "scope": "PROJECT_GATE_DEPRECATED_ALIAS",
     "laguna_jul26_run1": [
       "tracking_probability"
     ],
@@ -119,28 +208,50 @@
     "semantic_false_positive_rate": "NOT_OBSERVABLE"
   },
   "shared_source_identity": {
-    "base_commit": "5f7e5207efa4cc45d4d34baf8f26b459f186ed77",
+    "base_commit": "ca1d663ae0dace27b65e4abf813916b36c12877d",
     "git_head_contract": "PRE_COMMIT_PROVENANCE_SOURCE_HASHES_AUTHORITATIVE",
     "source_file_count": 72,
     "compiled_source_file_count": 38,
-    "source_manifest_sha256": "2a965fc8a3d745f99ddb92bfcecb366593e8ca37fe22889e68614427ffe39ebf",
-    "compiled_source_manifest_sha256": "d314d13b71498961d7875055dd481e42560c28d242986d8cc643ecf6f64584a7",
+    "source_manifest_sha256": "e8b6ff1ad8605594d8531879df80b63b3703a5edd8cd2dc473f47f8a2a8a8c84",
+    "compiled_source_manifest_sha256": "9aa17159187fad5236a809ec1f83580742d40c9682814b7648d77187d84faed0",
     "binary_sha256": "ceeddd2eec70a4b55dccba11cfd0360d54a768e01630d368a135cb2168ba2ed3",
     "config_sha256": "69a33b91e9ef3b9d6c6a5e8a7548b78298dca370e877cb83802269b650b9ca50",
-    "runtime_binding_sha256": "f235fc454c8c59b5877a86a346396bc61951583c2acde3f97464803de44a166e",
+    "runtime_binding_sha256": "b5204c9d090d51dab2806d65aca79e1f3ba2e237c014452bfe94bfc122960ab7",
     "binary_fresh_against_compiled_sources": true
   },
   "test_summary": {
-    "registered_targets_passed": 60,
-    "registered_targets_total": 60,
-    "tests": 1489,
+    "scope": "focused Stage C and full-continuous regression suite",
+    "tests_collected": 155,
+    "passed": 134,
+    "skipped": 21,
     "errors": 0,
-    "failures": 0,
-    "skipped": 35
+    "failures": 0
+  },
+  "replay_rate_audit_contract": {
+    "slow_is_accuracy_or_performance_gate": false,
+    "slow_role": "playback-rate invariance audit over the same sealed semantic frames",
+    "formal_rate": 20.0,
+    "slow_rate": 2.0,
+    "slow_compares": "semantic stamps, track IDs, and exact full track payloads",
+    "loop_rate": 20.0,
+    "loop_epochs": 4,
+    "paper_section_v_score_contribution": false
   },
   "datasets": {
     "laguna_jul26_run1": {
       "contract_profile": "laguna-jul26-run1-nms001-v1",
+      "engineering_verdict": "PASS",
+      "engineering_accepted": true,
+      "commit_allowed": true,
+      "section_v_verdict": "NOT_OBSERVABLE",
+      "section_v_reproduced": false,
+      "project_gate_status": "PROJECT_GATE_SHORTFALL",
+      "project_gate_shortfalls": [
+        "stage_b:near_abs_x_le_40_recall",
+        "stage_b:overall_recall",
+        "stage_b:overall_recall_wilson_lower",
+        "stage_c:tracking_probability"
+      ],
       "raw_information_mcap": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_1/rosbag2_2026_07_26-09_29_12_0.mcap",
       "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_3lidar_decoded",
       "reference_topic": "/perception/tracked_objects",
@@ -150,7 +261,7 @@
         "aggregate_sha256": "e8ab59c35aad941c6fb79583eb61d78e6d53bac1ebc42eb2c4443e398d47e76e",
         "semantic_stamp_sha256": "aacdded3af68f6185af3dbff479625bb9b284d1e743787e6479c3c9c03896cfd"
       },
-      "stage_b_handoff_sha256": "1f67e7ebe2ba1a5d0cfac75b25ee0a02db287b87897f206b6856ce7f5ee52ee2",
+      "stage_b_handoff_sha256": "13cbfd3752a69dd0579702ecdaddb5531131ff0177d73969ff2b1ab1dc322fdd",
       "scan_sets": {
         "S_all": 600,
         "S_ref": 588,
@@ -159,6 +270,13 @@
         "S_pair": 232,
         "S_speed": 234
       },
+      "matched_tracks_by_window": [
+        0,
+        0,
+        11,
+        111,
+        112
+      ],
       "tracking_probability": 0.3979591836734694,
       "position_error_m": {
         "median": 0.3252139228723401,
@@ -190,26 +308,22 @@
         "reidentifications_after_gap": 0,
         "same_id_gap_recoveries": 1
       },
-      "canonical_output": {
-        "track_count": 7,
-        "instances": 415,
-        "reappearances_after_hidden_gap": 0,
-        "maximum_consecutive_misses": 7,
-        "frames_over_coasting_limit": 0
-      },
       "latency_ms": {
-        "tracking_core_mean": 0.09302500999999999,
-        "tracking_core_p95": 0.14225544999999998,
-        "tracking_core_maximum": 0.307875,
-        "pipeline_mean": 27.866687698333337,
-        "pipeline_p95": 37.14704355000001,
-        "pipeline_maximum": 61.769888
+        "tracking_core_mean": 0.0960287,
+        "tracking_core_p95": 0.1597638,
+        "tracking_core_maximum": 0.221216,
+        "pipeline_mean": 27.869691388333333,
+        "pipeline_p95": 37.15275305,
+        "pipeline_maximum": 61.773477
       },
       "replay_time": {
         "audit_checks_passed": 37,
         "audit_checks_total": 37,
         "formal_frames": 600,
+        "formal_rate": 20.0,
         "slow_frames": 600,
+        "slow_rate": 2.0,
+        "slow_role": "PLAYBACK_RATE_INVARIANCE_ONLY",
         "slow_full_track_payloads_equal": true,
         "loop_frames": 2400,
         "loop_epochs": 4,
@@ -225,23 +339,33 @@
         "canonical_baseline_payload_stream_sha256": "1058190c23c86def60459b7b3af536f22a0d1f6f00d5c3cace9189f45ee565c0",
         "canonical_candidate_payload_stream_sha256": "bcc0ede8b6a3d7e2d2c6955a1f0e109e7e48a3755dee30e390d335300897fec0"
       },
-      "tested_source_manifest_sha256": "1296e07f8dca31aa0cd3d30434cc6a9630f9266e5b223f3e3d8f38cc862680c4",
+      "tested_source_manifest_sha256": "bda3ef49432cfcc68a9ee19433d2df2ca561cfc5b44e3377255809d07b791406",
       "forward_75_to_85_m": {
         "eligible": 0,
         "tracked": 0,
         "status": "NOT_OBSERVABLE"
       },
       "artifact_sha256": {
-        "acceptance": "d4098af8e89d581a6eb4248e5a6b0b9239484e85120c226221e2c5c60e2d2495",
-        "evaluation": "c031ecb3444bdf32fb4c2f7eb9a4140b58423552e9879c89884691f8ed329a9d",
-        "replay_time": "a6661896dc333762222cc6a16d78224eb0e6980e532546aab04e9bdf46d33bd9",
-        "internal_invariance": "83de120cdc9446aafd02f78c78d93be9cf072a637e8af69a307d48c9c1e5553f",
-        "tested_source": "37ab684ad554a520ae0519c54536efc85f89c0397c5f69c3fd1f79ae9bc69294"
-      },
-      "section_v_verdict": "COMPARISON_SHORTFALL"
+        "acceptance": "0465e8bc4ff539386554f3d7f45f7064836ff0f7876eddbf1896ad7f4fd35a56",
+        "evaluation": "b7d90ee71676b0dfd2cc80232b490d53d8973b27a19fb18a27ca5f5118c22b85",
+        "replay_time": "8d27d0381ff55a165ea5b6ef9cabfdd9c0973e62d2ea00972a0b4e7662396f07",
+        "internal_invariance": "ff122efcd8a11d5a6ac43f94633ab93b2c7b60b7f23d4396cea453460973d325",
+        "tested_source": "7e820d99ad386aa353ab5decba6be3f8db21339c4a2b043cd7c9d099571881c9"
+      }
     },
     "laguna_jul26_run2": {
       "contract_profile": "laguna-jul26-run2-nms001-v1",
+      "engineering_verdict": "PASS",
+      "engineering_accepted": true,
+      "commit_allowed": true,
+      "section_v_verdict": "NOT_OBSERVABLE",
+      "section_v_reproduced": false,
+      "project_gate_status": "PROJECT_GATE_SHORTFALL",
+      "project_gate_shortfalls": [
+        "stage_b:near_abs_x_le_40_recall",
+        "stage_c:paired_tracking_p95_not_worse_than_raw",
+        "stage_c:tracking_probability"
+      ],
       "raw_information_mcap": "/media/roar/data1/rosbags/Laguna/jul_26(chasing)/run_2/rosbag2_2026_07_26-11_02_57_0.mcap",
       "decoded_three_lidar_bag": "/media/roar/data1/rosbags/Laguna/prep_bag/ls_jul_26_chasing_run_2_3lidar_decoded",
       "reference_topic": "/perception/tracked_objects",
@@ -252,7 +376,7 @@
         "aggregate_sha256": "c19502b0b15d7c587a09067c9a1365fab6aeaa44d040568fafa7d94b90c0e5d1",
         "semantic_stamp_sha256": "3cd685d44feaff25d5cf7aa343fd17017eddc73829711e4fc1c6637828b27839"
       },
-      "stage_b_handoff_sha256": "c1e6791b905f5c848d6e86a0a82986cf46862b4fa57f9e186afcaf1ba4aeffef",
+      "stage_b_handoff_sha256": "d8ee0fc8bf2b2e107f87302d80910913c9be6c616642b890ba70f610f9f73822",
       "scan_sets": {
         "S_all": 600,
         "S_ref": 590,
@@ -261,6 +385,13 @@
         "S_pair": 278,
         "S_speed": 289
       },
+      "matched_tracks_by_window": [
+        0,
+        102,
+        112,
+        75,
+        0
+      ],
       "tracking_probability": 0.48983050847457626,
       "position_error_m": {
         "median": 0.4863416997923568,
@@ -293,26 +424,22 @@
         "reidentifications_after_gap": 1,
         "same_id_gap_recoveries": 8
       },
-      "canonical_output": {
-        "track_count": 4,
-        "instances": 299,
-        "reappearances_after_hidden_gap": 0,
-        "maximum_consecutive_misses": 7,
-        "frames_over_coasting_limit": 0
-      },
       "latency_ms": {
-        "tracking_core_mean": 0.080830495,
-        "tracking_core_p95": 0.13442679999999999,
-        "tracking_core_maximum": 0.259567,
-        "pipeline_mean": 30.250203451666668,
-        "pipeline_p95": 43.707555449999994,
-        "pipeline_maximum": 60.929956
+        "tracking_core_mean": 0.08804087,
+        "tracking_core_p95": 0.1326381,
+        "tracking_core_maximum": 0.287069,
+        "pipeline_mean": 30.257413826666664,
+        "pipeline_p95": 43.7164927,
+        "pipeline_maximum": 60.996881
       },
       "replay_time": {
         "audit_checks_passed": 37,
         "audit_checks_total": 37,
         "formal_frames": 600,
+        "formal_rate": 20.0,
         "slow_frames": 600,
+        "slow_rate": 2.0,
+        "slow_role": "PLAYBACK_RATE_INVARIANCE_ONLY",
         "slow_full_track_payloads_equal": true,
         "loop_frames": 2400,
         "loop_epochs": 4,
@@ -328,20 +455,103 @@
         "canonical_baseline_payload_stream_sha256": "4dc5a1ea6c0b087025288d4af263b3671836f9cd6783b1a1bde9e5c4d790459e",
         "canonical_candidate_payload_stream_sha256": "7a330a5c093125984eed18f86323a011331ee0cb74918df5fbf8dafbdeaf3116"
       },
-      "tested_source_manifest_sha256": "5ce1d8e0f17df85ad5b730afce2860123a97e7073c0b1cf9120b1dc909182ea6",
+      "tested_source_manifest_sha256": "d5e9b655edc4762a4beed61e91770419cadfd077092436863a4d0ba237453e46",
       "forward_75_to_85_m": {
         "eligible": 0,
         "tracked": 0,
         "status": "NOT_OBSERVABLE"
       },
       "artifact_sha256": {
-        "acceptance": "0520e1d172639c82e7205e17603ba981d27a838c1669ec2d6c342522a10b28be",
-        "evaluation": "089653f50b9604424a92277ee09c3ef82e80aaf6560d90f769eee27216295973",
-        "replay_time": "78be6b1695c22bae12cdbb765de23d7554651d605613db40cc2d846cc571e2b0",
-        "internal_invariance": "17e66330c91903a3140084f374ca9bd1831d0749356e4b31ff3c2c20011a34d9",
-        "tested_source": "377ec4a450d127495d328697acbbd46c5e69687aa921ab92e45c088d80f010d7"
-      },
-      "section_v_verdict": "COMPARISON_SHORTFALL"
+        "acceptance": "0e0b31e90c5673a41ef9d1fd72824eed3b55cedc0bf10711c20efcbe3dd6750d",
+        "evaluation": "b7703a2a5e631af828aad033a6caef81ae124989750970d14a254b48e7ceb261",
+        "replay_time": "a230b0025ed9af9d7a0f580ad59433121d703077f4c5b5b16803e1dd693c3c38",
+        "internal_invariance": "a8d6c897dbc76b75517d1537c9f4fb8f336cf0305038f6099a36588267827736",
+        "tested_source": "c3c69a3800082143d8da54e3301c1e3935bd2b1a03f2697f3453730393a68194"
+      }
+    }
+  },
+  "full_continuous_run2": {
+    "role": "independent full-continuous descriptive Section V evidence",
+    "artifact_kind": "full_continuous_section_v_offline_evaluation",
+    "artifact_path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run2_f359dd7_full_live_1x_v1/run2_full_continuous_section_v.json",
+    "artifact_sha256": "7be1138913356bbde065832fa6521057db4ed1ffe29b7daf248abe3df9c7dc3d",
+    "artifact_size_bytes": 26779,
+    "monitor": {
+      "path": "/media/roar/data1/rosbags/Laguna/lidar_detection_result/full_online/run2_f359dd7_full_live_1x_v1/run2_full_monitor.json",
+      "sha256": "49efc7e432c41526a916656aae54621370dc831e6db99db2ad4c47056e3d98f0",
+      "size_bytes": 50013035,
+      "completion_classification": "SOURCE_LIMITED_COMPLETE",
+      "accepted_complete_online_evidence": true,
+      "repository_head": "f359dd74866503214c49cec550c5730cb2202132",
+      "start_worktree_clean": true,
+      "end_worktree_clean": true
+    },
+    "evaluator": {
+      "path": "/home/roar/Documents/Lidar-detection/scripts/evaluate_full_continuous_section_v.py",
+      "sha256": "ee7790eaecb876bb1e925aa8d1da741af63958139e5b33ed85df52b10fa4f740"
+    },
+    "ground_truth_used_online": false,
+    "reference_usage": "offline_evaluation_only",
+    "scan_sets": {
+      "S_all": 15344,
+      "S_ref": 14021,
+      "S_meas": 9594,
+      "S_track": 9344,
+      "S_pair": 9056
+    },
+    "reference_coverage": {
+      "S_ref_fraction": 0.9137773722627737,
+      "binned_S_ref": 13564,
+      "outside_signed_longitudinal_domain_S_ref": 457,
+      "unresolved_by_reason": {
+        "target_side_gap": 1322,
+        "ego_side_gap": 1
+      }
+    },
+    "overall_probability": {
+      "stage_b_detection": 0.6842593252977677,
+      "stage_c_confirmed_tracking": 0.6664289280365167
+    },
+    "forward_75_to_85_m": {
+      "status": "OBSERVED",
+      "S_ref": 287,
+      "stage_b_detected": 263,
+      "stage_b_detection_probability": 0.9163763066202091,
+      "stage_b_detection_wilson_95": [
+        0.8785906977614404,
+        0.943162847861315
+      ],
+      "stage_c_confirmed": 257,
+      "stage_c_confirmed_tracking_probability": 0.8954703832752613,
+      "stage_c_tracking_wilson_95": [
+        0.8546997866942528,
+        0.9257941666796611
+      ],
+      "hard_pass_claimed": false,
+      "claim_limit": "recording-specific id=10 proxy observability only"
+    },
+    "figure_12": {
+      "status": "DESCRIPTIVE_METRICS_REPORTED",
+      "hard_pass_claimed": false,
+      "position_pair_samples": 9056,
+      "speed_samples": 9344,
+      "absolute_speed_error_mps": {
+        "median": 0.3285590424582443,
+        "p95": 1.8306155150327577,
+        "maximum": 12.518035170581562
+      }
+    },
+    "classification": {
+      "paper_section_v": "DESCRIPTIVE_METRICS_REPORTED",
+      "paper_hard_pass_claimed": false,
+      "project_gate": "NOT_EVALUATED"
+    },
+    "claim_boundary": {
+      "separate_from_sealed_stage_c_engineering_acceptance": true,
+      "id10_is_exhaustive_scene_truth": false,
+      "cybertruck_ground_truth_available": false,
+      "semantic_false_positive_probability": "NOT_OBSERVABLE",
+      "changes_overall_paper_status_to_pass": false
     }
   },
   "internal_invariance_claim_boundary": {
@@ -353,9 +563,12 @@
     "canonical_output_observed_to_differ": true
   },
   "verdict_contract": {
-    "comparison_shortfalls_block_engineering": false,
-    "comparison_shortfall_is_not_relabelled_as_pass": true,
+    "engineering_pass_is_independent_of_project_gate_shortfalls": true,
+    "project_gate_shortfall_is_not_a_paper_shortfall": true,
+    "comparison_shortfall_alias_scope": "PROJECT_GATE_DEPRECATED_ALIAS",
     "not_observable_is_not_pass": true,
-    "full_continuous_online_abc_replay_is_separate_next_gate": true
+    "figure_12_descriptive_measurement_is_not_numeric_paper_pass": true,
+    "full_continuous_run2_evidence_included": true,
+    "full_continuous_recording_specific_75_to_85_m_observation_does_not_supply_semantic_truth": true
   }
 }

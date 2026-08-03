@@ -1,5 +1,9 @@
 # Stage C 后端加固验收
 
+> 历史快照（已由 [`stage_c_acceptance.md`](stage_c_acceptance.md) 取代）：
+> 下文保留当时的数值和术语；其中 `COMPARISON_SHORTFALL` 指当时的本地项目门
+> 差额，不是当前论文 Section V 判定。当前论文判定为 `NOT_OBSERVABLE`。
+
 状态：**后端工程验收通过；论文 Section V 对比仍为
 `COMPARISON_SHORTFALL`；前端未验收。**
 
@@ -130,7 +134,7 @@ opt-in 审计；本次原始双 bag 在线回放已经使用并绑定了 Laguna 
 契约不一致；它们只读取前端 JSON，不涉及 tracker、在线 pipeline 或本验收
 指标，留待后端提交之后单独修复。
 
-## Section V 和前端状态
+## 当时的本地项目门和前端状态
 
 所有工程门均通过，但原始 confirmed tracking probability 为
 `386/588 = 0.65646`，低于 Stage B detection comparison

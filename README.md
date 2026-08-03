@@ -104,8 +104,12 @@ Release binary and `0.01` oriented-IoU NMS configuration, delivered 600/600
 Stage A-to-B frames, and passed raw-observable recall, exact target-lineage,
 pose, latency, replay-time, wire, provenance, and test gates. All-`S_ref`
 recall is `44.56%/73.05%`; raw-ROI-observable recall is `90.00%/92.84%`.
-The Stage B engineering verdict is `PASS`, while Section V remains
-`COMPARISON_SHORTFALL`. See the current
+The Stage B engineering verdict is `PASS`, while the paper Section V status is
+`NOT_OBSERVABLE` and `section_v_reproduced=false`. The `70%` all-`S_ref`,
+`75%` near-field, and `3 m` pose checks are retained as local project gates,
+not paper acceptance thresholds. Stage B alone also lacks the final tracker,
+the Figure 9 same-reference 2.5D benchmark, and Figure 10 closed-world
+point-semantic truth. See the current
 [Stage B acceptance](docs/stage_b_acceptance.md).
 
 Current phased checkpoint: **Stage A was committed at `7103943`, Stage B at
@@ -125,12 +129,13 @@ baseline audit confirms that all 600 serialized `/tracked_vehicles_all`
 payloads are unchanged on both datasets while the intended canonical output
 changes are observed. This does not cap target count or consume GT.
 
-The all-`S_ref` paper comparison remains `COMPARISON_SHORTFALL`: tracking
-probability is `39.80%/48.98%`, run_2 paired tracking P95 is slightly worse than
-paired raw Stage B P95, and the Cybertruck has no GT for exhaustive semantic
-false-positive scoring. See the [Stage A](docs/stage_a_acceptance.md),
-[Stage B](docs/stage_b_acceptance.md), and current
-[Stage C](docs/stage_c_acceptance.md) records.
+The all-`S_ref` tracking probabilities remain `39.80%/48.98%`, and run_2 paired
+tracking P95 is slightly worse than paired raw Stage B P95. Those are visible
+local project-gate outcomes; neither the probability relation nor “tracking
+P95 no worse than detection P95” is a paper requirement. The Cybertruck has no
+GT, so exhaustive semantic false-positive scoring is unavailable. See the
+[Stage A](docs/stage_a_acceptance.md), [Stage B](docs/stage_b_acceptance.md),
+and current [Stage C](docs/stage_c_acceptance.md) records.
 
 The earlier Stage C checkpoint adds separate truth-free low-latency Foxglove topics
 that show a first-hit tentative position and suppress coasting ghosts without
@@ -139,13 +144,22 @@ bag, real bridge subscriptions, advancing ROS clock, exact bag-bound marker
 payloads, and Foxglove Desktop canvases were independently verified. See the
 [Foxglove acceptance record](docs/foxglove_acceptance.md).
 
-The current A+B+C Section V comparison remains `COMPARISON_SHORTFALL`. run_1
-has `0.959 m` position P95 and `27.867 ms` pipeline mean; run_2 has `1.505 m`
-position P95 and `30.250 ms` pipeline mean. Both retain the paper's `Mc=6`
-confirmation delay and report all raw-unobservable reference frames instead of
-hiding them behind the engineering observability denominator. The Laguna-only
-one-sided sparse-update covariance never lowers R below the paper value and
-does not remove any detection from association.
+The current A+B+C paper Section V overall status is `NOT_OBSERVABLE`, not
+`PASS`. Figure 9's same-reference 2.5D benchmark was not run; Figure 10 lacks
+closed-world vehicle/wall point-semantic truth; and Figure 11 lacks exhaustive
+semantic false-positive truth and has no reference sample in the 75--85 m
+forward cohort. Figure 12 error distributions are measured, but the paper does
+not publish `3 m` position-P95, `3 m/s` speed-P95, or
+`P_confirmed >= P_detection` as numeric hard gates.
+
+For context, run_1 has `0.959 m` position P95 and `27.867 ms` pipeline mean;
+run_2 has `1.505 m` position P95 and `30.250 ms` pipeline mean. The paper's
+approximately `26 ms` mean is a descriptive result from a different hardware
+and scan regime, not a directly comparable hard threshold. Both Laguna runs
+retain the paper's `Mc=6` confirmation delay and report all raw-unobservable
+reference frames instead of hiding them behind the engineering observability
+denominator. The Laguna-only one-sided sparse-update covariance never lowers R
+below the paper value and does not remove any detection from association.
 
 ## Foxglove A/B/C replay
 
@@ -438,7 +452,8 @@ measured guard p95/maximum `0.129585% / 0.256115%`, changed-XYZ p95/maximum
 
 ### Three quality evaluators
 
-Primary Section V-like normal/PCA plus KNN automated geometric proxy:
+Primary local normal/PCA plus KNN automated geometric proxy, inspired by the
+Section V segmentation analysis but not a reproduction of Figure 9:
 
 ```bash
 cd "${LIDAR_DETECTION_ROOT}"
