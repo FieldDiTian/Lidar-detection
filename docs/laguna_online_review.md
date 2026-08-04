@@ -1,6 +1,6 @@
 # Laguna online review
 
-Date: 2026-08-03
+Date: 2026-08-04
 
 This is the only supported Foxglove operational entrypoint. The algorithm and
 frontend remain separate: the backend consumes the original information MCAP
@@ -56,13 +56,20 @@ ros2 launch lidar_detection laguna_foxglove_online.launch.py port:=8765
 Connect Foxglove Desktop to `ws://127.0.0.1:8765`, then import:
 
 ```text
-/home/roar/Documents/Lidar-detection/config/foxglove/laguna_lidar_detection_online.json
+/home/roar/Documents/Lidar-detection/config/foxglove/laguna_3lidar_detection_online.json
 ```
 
-The layout uses fixed frame `map` and `followTf=base_link`. It renders one
-frontend-owned cyan ego box, yellow id=10 GT, and every purple canonical track
-with position and velocity. It contains no PointCloud2 layer or vehicle model.
-The bridge allowlist similarly excludes all PointCloud2 and model topics.
+The layout uses fixed frame `map` and `followTf=base_link`. Its single combined
+3D view overlays `/luminar_front/points`, `/luminar_left/points`, and
+`/luminar_right/points` with one frontend-owned cyan ego box, yellow id=10 GT,
+and every purple canonical track with position and velocity. It contains no
+vehicle model. The three raw-cloud layers are only a programmer review aid;
+their display density/quality is not an algorithm acceptance criterion.
+
+Those three already-decoded `perception-ws` input topics are the only
+PointCloud2 topics in the bridge allowlist. Stage A/B/C intermediate and result
+clouds remain excluded. The frontend is read-only, and the yellow GT overlay
+never enters Stage A, B, C, association, filtering, or output selection.
 
 ## Terminal 2: online A/B/C from both MCAPs
 
@@ -114,19 +121,22 @@ does no GT matching, and never filters or caps canonical targets.
 
 ## Current frontend runtime acceptance
 
-On 2026-08-03 the installed frontend and current Foxglove Desktop layout were
-audited during a run_1 `1084:20` live-only window at 1x. The runner closed
-strictly at `200/200` synchronized frames and created no result bag. A
-subscriber started before playback observed 121 frontend marker frames, 113
-with a canonical target, and at most one target in that source window. It found
-zero clear-marker, ego-frame-lock, GT-color, or detection-color errors; the
-largest source-stamp interval was `100.001 ms`, and a live TF lookup from `map`
-to `base_link` succeeded. The active 3D panel showed the cyan ego at a stable
-screen location while yellow id=10 GT and purple detection overlapped in view.
+On 2026-08-04 the installed combined frontend and Foxglove Desktop were audited
+during a run_2 `470:30` live-only window at 1x. The online runner closed
+strictly at `300/300` synchronized frames with `completion_classification=PASS`
+and created no result bag. Foxglove established live subscriptions to all three
+decoded PointCloud2 inputs, the canonical detection overlay, id=10 GT overlay,
+`/tf`, `/tf_static`, canonical poses, all three A/B/C latency series, and target
+tracking diagnostics. The active ego-follow 3D view displayed the three clouds
+with the stable cyan ego box while the adjacent panels updated canonical
+position, latency, and tracking state from the same live replay.
 
-An independent launch on port 8766 was then interrupted with SIGINT. The GT
-overlay, canonical-track overlay, and bridge all exited cleanly. The primary
-port 8765 frontend and Foxglove Desktop were left running.
+The current personal layout is `Laguna 3-LiDAR + Detection LIVE` (Foxglove ID
+`lay_0eX2JaODgwtnbh0x`). The obsolete `Time Sync 3-lidar` layout and three
+duplicate `laguna_lidar_detection_online` layouts were deleted through
+Foxglove's layout manager after the replacement synced. The unrelated personal
+`默认` layout and every organization layout were retained. Foxglove Desktop and
+the independent port 8765 frontend were left open on the accepted final frame.
 
 ## Frozen backend evidence
 

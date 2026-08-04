@@ -12,9 +12,10 @@ Development is intentionally gated:
    then validate and commit independently.
 3. **C — Target Tracking:** start only after B passes, then validate and
    commit independently.
-4. Export and verify a Foxglove layout showing a stable ego box, id=10 GT,
-   canonical detections/tracks, target position/velocity, and A/B/C diagnostics
-   during replay. Point clouds and vehicle meshes are intentionally excluded.
+4. Export and verify one Foxglove 3D view showing the three existing decoded
+   LiDAR clouds together with a stable ego box, id=10 GT, canonical
+   detections/tracks, target position/velocity, and A/B/C diagnostics during
+   replay. Vehicle meshes are intentionally excluded.
 
 The paper is not uniformly “2D” or “3D.” This package follows its stage
 boundary exactly:
@@ -171,9 +172,13 @@ below the paper value and does not remove any detection from association.
 
 The supported frontend is independent of the algorithm and owns no rosbag
 player. It follows `base_link` in fixed frame `map`, renders one cyan ego box,
-yellow id=10 GT, and every purple canonical track with position and speed. It
-has no PointCloud2 layer, vehicle mesh, GT feedback edge, target selector, or
-target-count cap.
+yellow id=10 GT, every purple canonical track with position and speed, and the
+front/left/right decoded LiDAR clouds in the same 3D view. It has no vehicle
+mesh, GT feedback edge, target selector, or target-count cap. The bridge admits
+only `/luminar_front/points`, `/luminar_left/points`, and
+`/luminar_right/points` among PointCloud2 topics; Stage A/B/C intermediate and
+result clouds remain excluded. The raw-cloud layers are a programmer review
+aid, not an algorithm-acceptance signal, and GT never enters A/B/C.
 
 Use one `ROS_DOMAIN_ID` in both terminals. Start the frontend and connect
 Foxglove before starting the backend so the complete replay is visible:
@@ -195,7 +200,7 @@ ros2 launch lidar_detection laguna_foxglove_online.launch.py port:=8765
 ```
 
 Connect Foxglove Desktop to `ws://127.0.0.1:8765` and import
-[`config/foxglove/laguna_lidar_detection_online.json`](config/foxglove/laguna_lidar_detection_online.json).
+[`config/foxglove/laguna_3lidar_detection_online.json`](config/foxglove/laguna_3lidar_detection_online.json).
 Then run the two-input online backend from the
 [online review runbook](docs/laguna_online_review.md). The backend command must
 contain both `--live-only` and `--include-review-topics`: the first forbids a

@@ -13,11 +13,11 @@ LAYOUT = (
     ROOT
     / "config"
     / "foxglove"
-    / "laguna_lidar_detection_online.json"
+    / "laguna_3lidar_detection_online.json"
 )
 
 
-def test_online_launch_is_frontend_only_and_pointcloud_free() -> None:
+def test_online_launch_is_frontend_only_and_exposes_only_sensor_clouds() -> None:
     source = LAUNCH.read_text(encoding="utf-8")
     assert "laguna_gt_overlay_node.py" in source
     assert "laguna_track_box_overlay_node.py" in source
@@ -31,13 +31,16 @@ def test_online_launch_is_frontend_only_and_pointcloud_free() -> None:
         "vehicle_detection_node",
         "robot_state_publisher",
         "pcl_ros",
-        "/luminar_front/points",
-        "/luminar_left/points",
-        "/luminar_right/points",
-        "PointCloud2$",
+        "/lidar_detection/segmented_points",
+        "/lidar_detection/non_ground_points",
+        "/lidar_detection/clustered_non_ground_points",
+        "/lidar_detection/vehicle_detections",
+        "/lidar_detection/tracked_vehicles",
     ):
         assert forbidden not in source
     assert "topic_whitelist" in source
+    assert '"^/luminar_(front|left|right)/points$"' in source
+    assert 'default_value="200000000"' in source
     assert "^/tf$" in source
     assert "^/tf_static$" in source
     assert "^/lidar_detection/ego_vehicle_markers$" not in source
@@ -48,9 +51,15 @@ def test_online_launch_is_frontend_only_and_pointcloud_free() -> None:
     assert '"capabilities": ["connectionGraph"]' in source
 
 
-def test_layout_follows_ego_and_has_only_review_marker_layers() -> None:
+def test_layout_combines_three_sensor_clouds_and_review_markers() -> None:
     document = json.loads(LAYOUT.read_text(encoding="utf-8"))
-    panel = document["configById"]["3D!laguna_online_review"]
+    three_d_panels = [
+        config
+        for panel_id, config in document["configById"].items()
+        if panel_id.startswith("3D!")
+    ]
+    assert len(three_d_panels) == 1
+    panel = three_d_panels[0]
     assert panel["fixedFrame"] == "map"
     assert panel["followMode"] == "follow-pose"
     assert panel["followTf"] == "base_link"
@@ -60,10 +69,39 @@ def test_layout_follows_ego_and_has_only_review_marker_layers() -> None:
     assert panel["synchronize"] is False
     topics = panel["topics"]
     for required in (
+        "/luminar_front/points",
+        "/luminar_left/points",
+        "/luminar_right/points",
         "/reference/id10_markers",
         "/lidar_detection/frontend/canonical_track_boxes",
     ):
         assert topics[required]["visible"] is True
+    assert {
+        topic for topic in topics if topic.startswith("/luminar_")
+    } == {
+        "/luminar_front/points",
+        "/luminar_left/points",
+        "/luminar_right/points",
+    }
+    for topic in (
+        "/luminar_front/points",
+        "/luminar_left/points",
+        "/luminar_right/points",
+    ):
+        assert topics[topic]["pointSize"] == 1
+        assert topics[topic]["decayTime"] == 0.1
+    tabs = document["configById"][
+        "Tab!laguna_3lidar_detection_live"
+    ]["tabs"]
+    assert len(tabs) == 1
+    combined_layout = json.dumps(tabs[0]["layout"], sort_keys=True)
+    for panel_id in (
+        "3D!laguna_3lidar_detection_live",
+        "Plot!canonical_positions_live",
+        "Plot!pipeline_latency_live",
+        "RawMessages!tracking_status_live",
+    ):
+        assert panel_id in combined_layout
     assert "/lidar_detection/ego_vehicle_markers" not in topics
     assert "/lidar_detection/tracked_vehicle_markers" not in topics
     frontend_namespaces = topics[
@@ -82,11 +120,11 @@ def test_layout_follows_ego_and_has_only_review_marker_layers() -> None:
     )
     serialized = json.dumps(document, sort_keys=True)
     for forbidden in (
-        "/luminar_front/points",
-        "/luminar_left/points",
-        "/luminar_right/points",
         "/lidar_detection/segmented_points",
         "/lidar_detection/non_ground_points",
+        "/lidar_detection/clustered_non_ground_points",
+        "/lidar_detection/vehicle_detections",
+        "/lidar_detection/tracked_vehicles",
         "/lidar_detection/vehicle_detection_markers",
         "/lidar_detection/tracked_vehicle_ui_selected_markers",
         "/robot_description",
@@ -100,11 +138,22 @@ def test_layout_follows_ego_and_has_only_review_marker_layers() -> None:
     assert "yaw-unknown tracks retain" in serialized
 
 
-def test_position_plot_uses_semantic_header_time() -> None:
+def test_status_and_plots_use_the_live_detection_topics() -> None:
     document = json.loads(LAYOUT.read_text(encoding="utf-8"))
-    paths = document["configById"]["Plot!canonical_positions"]["paths"]
+    paths = document["configById"]["Plot!canonical_positions_live"]["paths"]
     assert paths
     assert {path["timestampMethod"] for path in paths} == {"headerStamp"}
+    latency_paths = document["configById"][
+        "Plot!pipeline_latency_live"
+    ]["paths"]
+    assert {path["value"] for path in latency_paths} == {
+        "/lidar_detection/segmentation_latency_ms.data",
+        "/lidar_detection/vehicle_detection_latency_ms.data",
+        "/lidar_detection/target_tracking_latency_ms.data",
+    }
+    assert document["configById"][
+        "RawMessages!tracking_status_live"
+    ]["topicPath"] == "/lidar_detection/target_tracking_diagnostics"
 
 
 def test_current_docs_route_only_to_the_dual_mcap_online_entrypoint() -> None:
@@ -114,7 +163,14 @@ def test_current_docs_route_only_to_the_dual_mcap_online_entrypoint() -> None:
 
     for text in (readme, runbook):
         assert "laguna_foxglove_online.launch.py" in text
-        assert "laguna_lidar_detection_online.json" in text
+        assert "laguna_3lidar_detection_online.json" in text
+        assert "laguna_lidar_detection_online.json" not in text
+        for topic in (
+            "/luminar_front/points",
+            "/luminar_left/points",
+            "/luminar_right/points",
+        ):
+            assert topic in text
         assert "--live-only" in text
         assert "--include-review-topics" in text
         assert "jul_26(chasing)/run_1" in text

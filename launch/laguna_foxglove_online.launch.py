@@ -20,6 +20,10 @@ BRIDGE_TOPIC_WHITELIST = [
     "^/tf$",
     "^/tf_static$",
     "^/bmp/(actual_path|left_boundary|right_boundary)$",
+    # These are the only PointCloud2 topics exposed to Foxglove.  They are
+    # the already-decoded perception-ws sensor inputs, not Stage A/B/C
+    # intermediate or result clouds.
+    "^/luminar_(front|left|right)/points$",
     "^/lidar_detection/frontend/canonical_track_boxes$",
     "^/lidar_detection/tracked_vehicle_poses$",
     "^/lidar_detection/(segmentation|vehicle_detection|"
@@ -40,10 +44,10 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("port", default_value="8765"),
             DeclareLaunchArgument(
                 "send_buffer_limit",
-                default_value="50000000",
+                default_value="200000000",
                 description=(
-                    "Markers, paths, TF, diagnostics, and plots only; "
-                    "PointCloud2 is intentionally excluded"
+                    "Headroom for the three decoded Luminar PointCloud2 "
+                    "streams plus markers, paths, TF, diagnostics, and plots"
                 ),
             ),
             DeclareLaunchArgument("use_sim_time", default_value="true"),
