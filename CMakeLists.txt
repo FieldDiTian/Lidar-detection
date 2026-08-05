@@ -12,6 +12,11 @@ option(
   "Build the Stage C tracker, runtime node, and Stage C/Foxglove tests"
   ON
 )
+option(
+  LIDAR_DETECTION_STRICT_PERCEPTION_WS_PROVENANCE
+  "Require the exact small_gicp install and decoder source from PERCEPTION_WS_ROOT"
+  OFF
+)
 
 find_package(ament_cmake REQUIRED)
 find_package(Boost REQUIRED)
@@ -28,37 +33,50 @@ find_package(std_srvs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(PCL REQUIRED COMPONENTS io)
 
-get_filename_component(
-  _DEFAULT_PERCEPTION_WS_ROOT
-  "${CMAKE_CURRENT_SOURCE_DIR}/../perception-ws"
+if(DEFINED ENV{PERCEPTION_WS_ROOT}
+  AND NOT "$ENV{PERCEPTION_WS_ROOT}" STREQUAL "")
+  set(_DEFAULT_PERCEPTION_WS_ROOT "$ENV{PERCEPTION_WS_ROOT}")
+else()
+  set(_DEFAULT_PERCEPTION_WS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../perception-ws")
+endif()
+get_filename_component(_DEFAULT_PERCEPTION_WS_ROOT
+  "${_DEFAULT_PERCEPTION_WS_ROOT}"
   ABSOLUTE
 )
 set(
   PERCEPTION_WS_ROOT
   "${_DEFAULT_PERCEPTION_WS_ROOT}"
   CACHE PATH
-  "Sibling perception-ws checkout that owns the validated Luminar decoder/codec"
+  "perception-ws checkout that owns the validated Luminar decoder/codec"
 )
 set(
-  _PERCEPTION_WS_LUMINAR_SDK
+  LIDAR_DETECTION_LUMINAR_SDK_ROOT
   "${PERCEPTION_WS_ROOT}/src/pcap/thirdparty/luminar_sdk"
+  CACHE PATH
+  "Root of the Luminar SDK headers used by the perception-ws decoder"
 )
-if(NOT EXISTS
-  "${PERCEPTION_WS_ROOT}/src/pcap/src/decoders/luminar_iris_decoder.cpp"
-  OR NOT EXISTS "${_PERCEPTION_WS_LUMINAR_SDK}/lib")
+if(NOT EXISTS "${LIDAR_DETECTION_LUMINAR_SDK_ROOT}/lib")
   message(FATAL_ERROR
-    "PERCEPTION_WS_ROOT=${PERCEPTION_WS_ROOT} does not contain the "
-    "validated perception-ws Luminar decoder and SDK"
+    "LIDAR_DETECTION_LUMINAR_SDK_ROOT="
+    "${LIDAR_DETECTION_LUMINAR_SDK_ROOT} does not contain the Luminar SDK"
+  )
+endif()
+if(LIDAR_DETECTION_STRICT_PERCEPTION_WS_PROVENANCE AND NOT EXISTS
+  "${PERCEPTION_WS_ROOT}/src/pcap/src/decoders/luminar_iris_decoder.cpp")
+  message(FATAL_ERROR
+    "Strict provenance requires the validated perception-ws decoder below "
+    "PERCEPTION_WS_ROOT=${PERCEPTION_WS_ROOT}"
   )
 endif()
 file(GLOB _PERCEPTION_WS_LUMINAR_INCLUDE_DIRS
   LIST_DIRECTORIES true
   CONFIGURE_DEPENDS
-  "${_PERCEPTION_WS_LUMINAR_SDK}/lib/*/include"
+  "${LIDAR_DETECTION_LUMINAR_SDK_ROOT}/lib/*/include"
 )
 if(NOT _PERCEPTION_WS_LUMINAR_INCLUDE_DIRS)
   message(FATAL_ERROR
-    "No Luminar SDK headers found below ${_PERCEPTION_WS_LUMINAR_SDK}"
+    "No Luminar SDK headers found below "
+    "${LIDAR_DETECTION_LUMINAR_SDK_ROOT}"
   )
 endif()
 add_library(perception_ws_luminar_headers INTERFACE)
@@ -67,93 +85,99 @@ target_include_directories(perception_ws_luminar_headers
     ${_PERCEPTION_WS_LUMINAR_INCLUDE_DIRS}
 )
 
-set(_SMALL_GICP_PREFIX "${PERCEPTION_WS_ROOT}/install/small_gicp")
 set(
-  _EXPECTED_SMALL_GICP_DIR
-  "${_SMALL_GICP_PREFIX}/lib/cmake/small_gicp"
+  LIDAR_DETECTION_SMALL_GICP_PREFIX
+  "${PERCEPTION_WS_ROOT}/install/small_gicp"
+  CACHE PATH
+  "Preferred small_gicp install prefix; standard package lookup remains available"
 )
-if(NOT EXISTS "${_EXPECTED_SMALL_GICP_DIR}/small_gicp-config.cmake")
-  message(FATAL_ERROR
-    "Missing perception-ws small_gicp config: ${_EXPECTED_SMALL_GICP_DIR}"
+set(_EXPECTED_SMALL_GICP_DIR
+  "${LIDAR_DETECTION_SMALL_GICP_PREFIX}/lib/cmake/small_gicp"
+)
+
+if(LIDAR_DETECTION_STRICT_PERCEPTION_WS_PROVENANCE)
+  if(NOT EXISTS "${_EXPECTED_SMALL_GICP_DIR}/small_gicp-config.cmake")
+    message(FATAL_ERROR
+      "Strict provenance requires the perception-ws small_gicp config: "
+      "${_EXPECTED_SMALL_GICP_DIR}"
+    )
+  endif()
+
+  # Ignore a caller-provided package directory, an old CMake cache, and the
+  # ambient prefix path. Strict mode exists to reproduce the accepted Laguna
+  # build against the exact perception-ws installation.
+  unset(small_gicp_DIR)
+  unset(small_gicp_DIR CACHE)
+  find_package(small_gicp 1.0.0 EXACT CONFIG REQUIRED
+    PATHS "${LIDAR_DETECTION_SMALL_GICP_PREFIX}"
+    NO_DEFAULT_PATH
+  )
+else()
+  # In a merged Colcon workspace, package.xml makes small_gicp build first and
+  # its install prefix is provided through CMAKE_PREFIX_PATH. The hint keeps
+  # adjacent standalone checkouts convenient without hard-coding that layout.
+  find_package(small_gicp 1.0.0 CONFIG REQUIRED
+    HINTS "${LIDAR_DETECTION_SMALL_GICP_PREFIX}"
   )
 endif()
 
-# HINTS are not exclusive: a caller-provided small_gicp_DIR, an old CMake
-# cache, or CMAKE_PREFIX_PATH can take precedence.  Stage B reuses the exact
-# sibling perception-ws installation, so resolve it fail-closed.
-unset(small_gicp_DIR)
-unset(small_gicp_DIR CACHE)
-find_package(small_gicp 1.0.0 EXACT CONFIG REQUIRED
-  PATHS "${_SMALL_GICP_PREFIX}"
-  NO_DEFAULT_PATH
-)
-get_filename_component(
-  _EXPECTED_SMALL_GICP_DIR_REAL
-  "${_EXPECTED_SMALL_GICP_DIR}"
-  REALPATH
-)
-get_filename_component(
-  _RESOLVED_SMALL_GICP_DIR_REAL
-  "${small_gicp_DIR}"
-  REALPATH
-)
-if(NOT
-  "${_RESOLVED_SMALL_GICP_DIR_REAL}"
-  STREQUAL
-  "${_EXPECTED_SMALL_GICP_DIR_REAL}"
-)
-  message(FATAL_ERROR
-    "small_gicp resolved outside perception-ws: ${small_gicp_DIR}"
-  )
-endif()
 if(NOT TARGET small_gicp::small_gicp)
   message(FATAL_ERROR "Missing small_gicp::small_gicp imported target")
 endif()
-get_target_property(
-  _SMALL_GICP_INCLUDES
-  small_gicp::small_gicp
-  INTERFACE_INCLUDE_DIRECTORIES
-)
-if(NOT
-  "${_SMALL_GICP_INCLUDES}"
-  STREQUAL
-  "${_SMALL_GICP_PREFIX}/include"
-)
-  message(FATAL_ERROR
-    "Unexpected small_gicp includes: ${_SMALL_GICP_INCLUDES}"
-  )
-endif()
-get_filename_component(
-  _EXPECTED_SMALL_GICP_LIBRARY_REAL
-  "${_SMALL_GICP_PREFIX}/lib/libsmall_gicp.so"
-  REALPATH
-)
-foreach(_CFG RELEASE RELWITHDEBINFO)
-  get_target_property(
-    _SMALL_GICP_LOCATION
-    small_gicp::small_gicp
-    "IMPORTED_LOCATION_${_CFG}"
-  )
-  get_filename_component(
-    _SMALL_GICP_LOCATION_REAL
-    "${_SMALL_GICP_LOCATION}"
+
+if(LIDAR_DETECTION_STRICT_PERCEPTION_WS_PROVENANCE)
+  get_filename_component(_EXPECTED_SMALL_GICP_DIR_REAL
+    "${_EXPECTED_SMALL_GICP_DIR}"
     REALPATH
   )
-  if(NOT
-    "${_SMALL_GICP_LOCATION_REAL}"
-    STREQUAL
-    "${_EXPECTED_SMALL_GICP_LIBRARY_REAL}"
+  get_filename_component(_RESOLVED_SMALL_GICP_DIR_REAL
+    "${small_gicp_DIR}"
+    REALPATH
   )
+  if(NOT "${_RESOLVED_SMALL_GICP_DIR_REAL}" STREQUAL
+    "${_EXPECTED_SMALL_GICP_DIR_REAL}")
     message(FATAL_ERROR
-      "Unexpected small_gicp ${_CFG} library: ${_SMALL_GICP_LOCATION}"
+      "small_gicp resolved outside the strict prefix: ${small_gicp_DIR}"
     )
   endif()
-endforeach()
-message(STATUS "Pinned small_gicp_DIR=${small_gicp_DIR}")
-message(STATUS "Pinned small_gicp includes=${_SMALL_GICP_INCLUDES}")
-message(STATUS
-  "Pinned small_gicp library=${_EXPECTED_SMALL_GICP_LIBRARY_REAL}"
-)
+  get_target_property(_SMALL_GICP_INCLUDES
+    small_gicp::small_gicp
+    INTERFACE_INCLUDE_DIRECTORIES
+  )
+  if(NOT "${_SMALL_GICP_INCLUDES}" STREQUAL
+    "${LIDAR_DETECTION_SMALL_GICP_PREFIX}/include")
+    message(FATAL_ERROR
+      "Unexpected small_gicp includes: ${_SMALL_GICP_INCLUDES}"
+    )
+  endif()
+  get_filename_component(_EXPECTED_SMALL_GICP_LIBRARY_REAL
+    "${LIDAR_DETECTION_SMALL_GICP_PREFIX}/lib/libsmall_gicp.so"
+    REALPATH
+  )
+  foreach(_CFG RELEASE RELWITHDEBINFO)
+    get_target_property(_SMALL_GICP_LOCATION
+      small_gicp::small_gicp
+      "IMPORTED_LOCATION_${_CFG}"
+    )
+    get_filename_component(_SMALL_GICP_LOCATION_REAL
+      "${_SMALL_GICP_LOCATION}"
+      REALPATH
+    )
+    if(NOT "${_SMALL_GICP_LOCATION_REAL}" STREQUAL
+      "${_EXPECTED_SMALL_GICP_LIBRARY_REAL}")
+      message(FATAL_ERROR
+        "Unexpected small_gicp ${_CFG} library: ${_SMALL_GICP_LOCATION}"
+      )
+    endif()
+  endforeach()
+  message(STATUS "Strict small_gicp_DIR=${small_gicp_DIR}")
+  message(STATUS "Strict small_gicp includes=${_SMALL_GICP_INCLUDES}")
+  message(STATUS
+    "Strict small_gicp library=${_EXPECTED_SMALL_GICP_LIBRARY_REAL}"
+  )
+else()
+  message(STATUS "Resolved small_gicp_DIR=${small_gicp_DIR}")
+endif()
 
 add_library(lidar_detection_core
   src/ego_motion_deskewer.cpp
@@ -401,6 +425,10 @@ install(
 )
 install(
   DIRECTORY config launch
+  DESTINATION share/${PROJECT_NAME}
+)
+install(
+  FILES CHANGELOG.rst LICENSE
   DESTINATION share/${PROJECT_NAME}
 )
 install(

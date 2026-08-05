@@ -70,8 +70,31 @@ This repository does **not** contain another raw-PCAP decoder. It consumes the
 exact 18-field Luminar `PointCloud2` contract emitted by
 `perception-ws/src/pcap/src/decoders/luminar_iris_decoder.cpp` and reuses that
 checkout's vendored Luminar `CombinedData`/field registration headers. CMake
-derives the dependency as `../perception-ws`; an alternate sibling location can
-be supplied with `-DPERCEPTION_WS_ROOT=/absolute/path/to/perception-ws`.
+uses `$PERCEPTION_WS_ROOT` when set and otherwise checks `../perception-ws`.
+An alternate location can always be supplied with
+`-DPERCEPTION_WS_ROOT=/absolute/path/to/perception-ws`.
+
+`small_gicp` is declared in `package.xml`, so a clean merged Colcon workspace
+builds it before this package and resolves it through the normal
+`CMAKE_PREFIX_PATH`. The adjacent standalone checkout remains supported. For
+the exact accepted Laguna build, enable the fail-closed provenance checks:
+
+```bash
+colcon build \
+  --packages-select lidar_detection \
+  --cmake-args \
+  -DPERCEPTION_WS_ROOT=/absolute/path/to/perception-ws \
+  -DLIDAR_DETECTION_STRICT_PERCEPTION_WS_PROVENANCE=ON
+```
+
+Nonstandard repository layouts can provide the two build dependencies
+independently with `-DLIDAR_DETECTION_LUMINAR_SDK_ROOT=...` and
+`-DLIDAR_DETECTION_SMALL_GICP_PREFIX=...`. The latter is a preference in the
+normal mode; `small_gicp_DIR` and `CMAKE_PREFIX_PATH` remain authoritative.
+
+The source code is Apache-2.0; see [`LICENSE`](LICENSE). The included research
+paper and the externally supplied Luminar SDK retain their own copyright and
+license terms and are not relicensed by this repository.
 
 The only Laguna map authorized for Stage B and later is referenced in place,
 not copied into this repository:
@@ -244,7 +267,9 @@ source "${RACE_COMMON_ROOT}/install/setup.bash"
 colcon build \
   --symlink-install \
   --packages-select lidar_detection \
-  --cmake-args "-DPERCEPTION_WS_ROOT=${PERCEPTION_WS_ROOT}"
+  --cmake-args \
+  "-DPERCEPTION_WS_ROOT=${PERCEPTION_WS_ROOT}" \
+  -DLIDAR_DETECTION_STRICT_PERCEPTION_WS_PROVENANCE=ON
 
 source "${LIDAR_DETECTION_ROOT}/install/setup.bash"
 colcon test \
@@ -255,6 +280,23 @@ colcon test-result --verbose
 
 Do not accept Stage A unless `colcon test` and `colcon test-result --verbose`
 finish with no failures.
+
+### Workspace cleanup before integration or release
+
+Builds and replays must leave generated output only in ignored directories.
+Preview the cleanup first, then remove ignored process output without touching
+tracked reports or source files:
+
+```bash
+git status --short --branch
+git clean -ndX
+git clean -fdX
+git status --short --branch
+```
+
+This removes local Colcon output, Python/test caches, MCAP/DB3 recordings, and
+Stage A/B/C/Foxglove artifact directories. It does not rewrite the repository
+history or remove the tracked acceptance evidence under `docs/`.
 
 ### Audit the decoded-bag and extrinsic contract
 

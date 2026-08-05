@@ -649,6 +649,23 @@ def test_reuses_perception_ws_decoder_contract_without_duplicate_decoder(paramet
     assert "src/pointcloud2_decoder.cpp" not in cmake
 
 
+def test_release_metadata_and_workspace_dependency_contract():
+    package = ET.parse(REPOSITORY_ROOT / "package.xml").getroot()
+    assert (REPOSITORY_ROOT / "LICENSE").is_file()
+    assert package.findtext("license") == "Apache-2.0"
+    assert package.findtext("maintainer") == "FieldDiTian"
+    assert package.findtext("maintainer").strip()
+    assert any(
+        element.text == "small_gicp" for element in package.findall("depend")
+    )
+
+    cmake = (REPOSITORY_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "LIDAR_DETECTION_STRICT_PERCEPTION_WS_PROVENANCE" in cmake
+    assert "LIDAR_DETECTION_LUMINAR_SDK_ROOT" in cmake
+    assert "LIDAR_DETECTION_SMALL_GICP_PREFIX" in cmake
+    assert 'find_package(small_gicp 1.0.0 CONFIG REQUIRED' in cmake
+
+
 def test_installed_script_runtime_dependencies_are_declared():
     package = ET.parse(REPOSITORY_ROOT / "package.xml").getroot()
     declared = {

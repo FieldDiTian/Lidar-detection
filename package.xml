@@ -6,8 +6,10 @@
     Paper-aligned multi-LiDAR vehicle segmentation, detection, and tracking for
     the Laguna AV-24 dataset.
   </description>
-  <maintainer email="roar@example.com">ROAR</maintainer>
+  <maintainer email="tian_di@berkeley.edu">FieldDiTian</maintainer>
   <license>Apache-2.0</license>
+
+  <url type="repository">https://github.com/FieldDiTian/Lidar-detection</url>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
@@ -20,6 +22,7 @@
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
   <depend>sensor_msgs</depend>
+  <depend>small_gicp</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>tf2_ros</depend>

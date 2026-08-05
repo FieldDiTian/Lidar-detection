@@ -2994,6 +2994,44 @@ def test_cli_requires_versioned_manifest_and_hashes_every_input(
     }
     assert required_destinations == {"evidence_manifest"}
 
+    # Keep this manifest-integrity test self-contained. The production
+    # constants intentionally bind the accepted Laguna evidence to exact
+    # external repository paths, but a source release must be testable without
+    # recreating the maintainer's /home/roar checkout layout.
+    external_root = (tmp_path / "external-contracts").resolve()
+    external_root.mkdir()
+    decoder_path = external_root / "luminar_iris_decoder.cpp"
+    decoder_path.write_text("// test decoder contract\n", encoding="utf-8")
+    run1_config_path = external_root / "run1_decode.yaml"
+    run1_config_path.write_text("label: run1\n", encoding="utf-8")
+    run2_config_path = external_root / "run2_decode.yaml"
+    run2_config_path.write_text("label: run2\n", encoding="utf-8")
+    urdf_path = external_root / "av24.urdf"
+    urdf_path.write_text("<robot name=\"av24\"/>\n", encoding="utf-8")
+    monkeypatch.setattr(
+        stage_a_acceptance,
+        "EXPECTED_PERCEPTION_WS_DECODER_PATH",
+        decoder_path,
+    )
+    monkeypatch.setattr(
+        stage_a_acceptance,
+        "EXPECTED_PERCEPTION_WS_DECODER_SHA256",
+        hashlib.sha256(decoder_path.read_bytes()).hexdigest(),
+    )
+    monkeypatch.setattr(
+        stage_a_acceptance,
+        "EXPECTED_DECODE_CONFIG_PATHS",
+        {
+            "laguna_jul26_run1": run1_config_path,
+            "laguna_jul26_run2": run2_config_path,
+        },
+    )
+    monkeypatch.setattr(
+        stage_a_acceptance,
+        "EXPECTED_AV24_URDF_PATH",
+        urdf_path,
+    )
+
     manifest, evidence = cross_dataset_manifest_and_evidence()
 
     def replace_exact_paths(value, replacements):
